@@ -1064,3 +1064,65 @@ def test_no_offered_module_reexports_a_dangerous_object():
         f"not neutralised: {offenders}. Add the module name to DANGEROUS_BARE_NAMES "
         "with its reason, or stop offering it."
     )
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_completed_stream_is_bounded_when_progress_stalls(real_sage_manager, monkeypatch):
+    from sagemath_mcp import channel, monitoring
+    from sagemath_mcp.tools import core
+
+    monkeypatch.setattr(channel, "_STDOUT_DRAIN_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(core, "_PROGRESS_DELIVERY_TIMEOUT_SECONDS", 0.1)
+    monitoring.reset_metrics()
+    sent = asyncio.Event()
+    blocked = asyncio.Event()
+
+    class SlowContext(FakeContext):
+        async def report_progress(self, progress, total, message):
+            sent.set()
+            await blocked.wait()
+
+    ctx = SlowContext("bounded-progress-integration")
+    result = await asyncio.wait_for(
+        server.evaluate_sage_streaming("saved = 9\nprint('hello')\n42", ctx=ctx), 20
+    )
+    assert sent.is_set()
+    assert result.result == "42" and "hello" in result.stdout
+    assert monitoring.public_snapshot()["successes"] == 1
+    follow_up = await server.evaluate_sage("saved", ctx=ctx)
+    assert follow_up.result == "9"
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_oversized_helper_input_is_rejected_and_session_remains_usable(real_sage_manager):
+    from fastmcp.exceptions import ToolError
+
+    from sagemath_mcp.policy import SECURITY_POLICY
+
+    ctx = FakeContext("bounded-helper-integration")
+    with pytest.raises(ToolError, match="maximum length"):
+        await server.calculate_expression("1+" * SECURITY_POLICY.max_source_chars, ctx=ctx)
+    assert (await server.calculate_expression("1+1", ctx=ctx))["string"] == "2"
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_real_sage_worker_receives_only_required_server_environment(
+    real_sage_manager, monkeypatch
+):
+    captured = {}
+    spawn = asyncio.create_subprocess_exec
+
+    async def record_spawn(*args, **kwargs):
+        captured.update(kwargs["env"])
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setenv("SAGEMATH_MCP_HTTP_AUTH_TOKEN", "test-secret-only")
+    monkeypatch.setenv("SAGEMATH_TEST_WORKER_MARKER", "retained")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record_spawn)
+    result = await server.evaluate_sage("2+2", ctx=FakeContext("worker-environment"))
+    assert result.result == "4"
+    assert "SAGEMATH_MCP_HTTP_AUTH_TOKEN" not in captured
+    assert captured["SAGEMATH_TEST_WORKER_MARKER"] == "retained"

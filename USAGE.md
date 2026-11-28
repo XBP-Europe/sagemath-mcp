@@ -103,7 +103,7 @@ All math tools use **SageMath** as the computation backend.
 | Name | Backend | Description |
 | --- | --- | --- |
 | `evaluate_sage` | Sage | Execute SageMath code (the sandbox's mathematical subset) within a persistent session; supports `timeout`, `want_latex`, `capture_stdout`. Specialized tools evaluate in a fresh namespace, so multi-step work that reuses variables belongs here. |
-| `evaluate_sage_streaming` | Sage | Like `evaluate_sage` but emits each stdout line as a progress event for real-time display. |
+| `evaluate_sage_streaming` | Sage | Like `evaluate_sage` but emits stdout as best-effort progress events for real-time display. A stalled receiver does not hold the completed result; captured stdout remains subject to `SAGEMATH_MCP_MAX_STDOUT`. |
 | `calculate_expression` | Sage | Evaluate a Sage expression and return string/numeric results. |
 | `solve_equation` | Sage | Solve a single equation or a system of equations for one or more variables. |
 | `differentiate_expression` | Sage | Symbolic differentiation of any order (set `order` for higher-order derivatives). |

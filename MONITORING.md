@@ -165,3 +165,7 @@ All integration tests should pass, confirming that metrics update correctly unde
 * **Latency**: alert if `max_elapsed_ms` exceeds expected thresholds.
 
 With metrics surfaced, you can correlate spikes with MCP client requests, review blocked code, and maintain a healthy Sage deployment.
+
+Progress notifications are best-effort. If a receiver stops accepting them,
+the server bounds the delivery wait and returns the completed result; captured
+stdout remains subject to the normal output limit.

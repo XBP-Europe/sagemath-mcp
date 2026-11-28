@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- Harden request validation, worker configuration, and progress delivery.
+
 - **In a container, the DNS-rebinding check now actually runs.** The HTTP
   transports checked `Host` and `Origin` only for connections arriving on a
   loopback address (fastmcp's `auto` mode). Docker delivers a connection to a

@@ -34,6 +34,9 @@ _MAX_QUEUED_STDOUT_LINES = 1_000
 # others, so it is truncated rather than stored whole.
 _STDOUT_TRUNCATION_MARKER = "... [truncated]"
 
+# Progress delivery is advisory and must not hold a completed worker forever.
+_STDOUT_DRAIN_TIMEOUT_SECONDS = 5.0
+
 
 class WorkerChannelMixin:
     """Reading the worker's stdout: progress lines and the matching response.
@@ -113,16 +116,19 @@ class WorkerChannelMixin:
     ) -> None:
         """Deliver whatever is queued, then stop the consumer.
 
-        Deliberately not inside the evaluation timeout. Draining waits on the
-        caller's callback, and counting that against the computation clock turned
-        a finished evaluation into a TimeoutError -- which then restarted a worker
-        that had already answered, losing the namespace.
+        This has its own deadline, separate from the computation timeout. A slow
+        callback cannot turn a finished evaluation into a worker restart, or hold
+        the session lock indefinitely after the worker has already answered.
         """
         if queue is None or pump is None:
             return
         queue.put_nowait(None)                  # sentinel: no more lines
         with contextlib.suppress(Exception):
-            await pump
+            try:
+                await asyncio.wait_for(pump, timeout=_STDOUT_DRAIN_TIMEOUT_SECONDS)
+            except TimeoutError:
+                self._dropped_stdout_lines += queue.qsize()
+                LOGGER.warning("Stopped stalled progress delivery for session %s", self.session_id)
 
     async def _pump_stdout(
         self, queue: asyncio.Queue[str | None], on_stdout: Callable[[str], Awaitable[None]]

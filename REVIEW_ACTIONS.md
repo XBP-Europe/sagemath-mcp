@@ -6574,3 +6574,57 @@ chart's own ingress refused. Both are fixed here.
 ### Status
 
 Fixed 2026-11-28.
+
+## 108. Every repeated start issued another live workspace handle — low — DONE
+
+### What was wrong
+
+`start_sage_session` minted a new handle every time it was called, including
+for a workspace that already existed. Each handle went into the manager's alias
+table and stayed valid until the workspace was stopped or culled. Culling
+needs the workspace to sit idle, and any evaluation resets that clock. Nothing
+else removed a handle.
+
+Measured on `main` (84b37eb) with the pure-Python worker: 20,001 calls of
+`start_sage_session("work")` from one client left 20,001 entries in the table,
+all pointing at the same workspace and all accepted as its handle. `tracemalloc`
+put the cost at about 157 bytes per call, held by the server process.
+
+It affected stdio, which scopes every call to the process, and HTTP clients on
+the 2025-11-25 protocol or older, which keep one scope per transport session.
+Over HTTP on the 2026-07-28 protocol, `client_scope` mints a fresh scope for
+each start, so every start creates a new workspace. Admission against
+`max_sessions` bounds those, and culling drops their handles.
+
+### Why low
+
+Only a client that can already reach the server can make the calls: local by
+default, or one holding the bearer token. Every handle is returned to the
+caller who started the workspace and opens only that workspace, so nothing
+reaches another client. What it costs is memory in the server process, shared
+by every client, at a rate of one table entry per call: about 157 bytes each,
+so a gigabyte takes around 6.8 million calls.
+
+### The fix
+
+`mint_workspace_token` returns the handle already pointing at the key, if
+there is one, and mints only when there is none. A live workspace therefore has
+exactly one handle, and the table holds at most one entry per live workspace,
+which `max_sessions` bounds. Stopping the workspace still revokes its handle,
+and the next start mints a new one. Nothing could be revoked by starting again
+before either: an older handle stayed valid regardless.
+
+Found by an automated review (Codex, PR #328).
+
+### How to verify
+
+`tests/test_workspace_handles.py::test_repeated_start_keeps_one_handle_per_workspace`
+starts one workspace 51 times and checks that the same handle comes back each
+time and that the table holds one entry. It then checks that a second
+workspace gets a different handle, that stopping the first revokes its handle,
+and that starting it again issues a new one. Against `main` it fails at the
+second start, which returns a different handle.
+
+### Status
+
+Fixed 2026-11-29.

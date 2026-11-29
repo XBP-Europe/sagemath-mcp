@@ -9,8 +9,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
-- Strengthened worker output handling and workspace handle lifecycle.
-
 - **In a container, the DNS-rebinding check now actually runs.** The HTTP
   transports checked `Host` and `Origin` only for connections arriving on a
   loopback address (fastmcp's `auto` mode). Docker delivers a connection to a
@@ -41,6 +39,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   caller code to the environment is known. The worker and server still run
   as the same OS user, so this is not a process boundary, and `SECURITY.md`
   now says so.
+
+- **Starting a workspace again no longer issues another handle.** Each
+  `start_sage_session` for a workspace that already existed added a new
+  handle to the server's table. Every handle stayed valid until the workspace
+  was stopped or culled, and any evaluation kept the workspace from being
+  culled. A client repeating the call could therefore grow the server's
+  memory without limit: 20,001 starts of one workspace left 20,001 handles,
+  about 157 bytes each. A repeated start now returns the existing handle, so a
+  live workspace has one. Stopping the workspace still revokes it, and the
+  next start issues a new one. This affected stdio, and HTTP clients on the
+  2025-11-25 protocol or older. Over HTTP on the 2026-07-28 protocol, every
+  start already creates a new workspace, and `max_sessions` bounds those.
+  Found by an automated review (PR #328). See `REVIEW_ACTIONS.md` item 108.
 
 ### Added
 
@@ -117,6 +128,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     indefinitely.
 
   From PR #327.
+
+- **Large output no longer breaks the session's next call.** The worker sends
+  each answer as one line, and the server reads at most 8 MiB of a line.
+  - A larger answer, such as a 9 MiB `print` or a 9 MiB result, failed with
+    a raw `ValueError`.
+  - Non-ASCII output grows when JSON-escaped (`é` becomes six characters):
+    printing 3,000,000 `é` made an 18 MB line. The part left in the pipe then
+    failed the next call as well.
+  - The worker now keeps at most 2 MiB of escaped output, plus the
+    "… [output truncated]" marker, and sends at most 1,000 progress lines per
+    call. `SAGEMATH_MCP_MAX_STDOUT` still truncates further.
+  - An answer still larger than 6 MiB, such as a huge result, becomes an
+    ordinary error. The session keeps its variables either way.
+  - With `capture_stdout=false`, output is discarded instead of being
+    buffered in the worker and then dropped.
+
+  From PR #328.
 
 ## [0.11.0] - 2026-11-24
 

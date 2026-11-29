@@ -168,4 +168,7 @@ With metrics surfaced, you can correlate spikes with MCP client requests, review
 
 Progress notifications are best-effort. If a receiver stops accepting them,
 the server bounds the delivery wait and returns the completed result; captured
-stdout remains subject to the normal output limit.
+stdout remains subject to the configured output limit and a 2 MiB
+JSON-encoded worker capture limit. Streaming delivers at most 1,000 stdout
+events per evaluation. A worker response exceeding 6 MiB returns an error and
+is counted as a failure.

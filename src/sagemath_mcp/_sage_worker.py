@@ -864,36 +864,91 @@ def _split_code(
                            is_expr=False, injects=injects, auto_symbols=auto_symbols)
 
 
-class _StreamingStdout(io.StringIO):
-    """Captures stdout while emitting each completed line as it is produced.
+# Bound captured output in the worker, before it reaches the protocol pipe.
+# This is an encoded JSON budget, so non-ASCII and control characters cannot
+# expand a seemingly small response beyond the parent's stream limit.
+_MAX_CAPTURED_STDOUT_JSON_BYTES = 2 * 1024 * 1024
+_MAX_RESPONSE_JSON_BYTES = 6 * 1024 * 1024
+_MAX_STDOUT_EVENTS = 1_000
+_CAPTURE_TRUNCATION_MARKER = "\n… [output truncated]"
 
-    The worker answers one JSON response per request, so a caller previously saw
-    nothing until the computation finished -- the streaming tool split the output
-    only after awaiting the whole evaluation. Emitting line events on the same
-    channel lets the parent forward progress while the computation is still
-    running.
-    """
+
+class _BoundedStdout(io.StringIO):
+    """Capture a bounded prefix while preserving the file write contract."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._remaining = _MAX_CAPTURED_STDOUT_JSON_BYTES
+        self._truncated = False
+
+    def _capture(self, text: str) -> str:
+        if not isinstance(text, str):
+            raise TypeError("write() argument must be str")
+        if self._truncated:
+            return ""
+        candidate = text[:self._remaining]
+        size = len(json.dumps(candidate)) - 2
+        if size > self._remaining:
+            low, high = 0, len(candidate)
+            while low < high:
+                mid = (low + high + 1) // 2
+                if len(json.dumps(candidate[:mid])) - 2 <= self._remaining:
+                    low = mid
+                else:
+                    high = mid - 1
+            candidate = candidate[:low]
+            size = len(json.dumps(candidate)) - 2
+        self._remaining -= size
+        self._truncated |= len(candidate) != len(text)
+        super().write(candidate)
+        return candidate
+
+    def write(self, text: str) -> int:
+        self._capture(text)
+        return len(text)
+
+    def getvalue(self) -> str:
+        text = super().getvalue()
+        return text + _CAPTURE_TRUNCATION_MARKER if self._truncated else text
+
+
+class _DiscardStdout(io.StringIO):
+    """Discard output without buffering it when capture was not requested."""
+
+    def write(self, text: str) -> int:
+        if not isinstance(text, str):
+            raise TypeError("write() argument must be str")
+        return len(text)
+
+
+class _StreamingStdout(_BoundedStdout):
+    """Capture and emit bounded stdout as completed lines."""
 
     def __init__(self, msg_id: str, sink) -> None:
         super().__init__()
         self._msg_id = msg_id
-        self._sink = sink          # the real stdout, captured before redirection
-        self._pending = ""
+        self._sink = sink
+        self._pending = io.StringIO()
+        self._events = 0
 
     def write(self, text: str) -> int:
-        written = super().write(text)   # keep the full text for the final response
-        self._pending += text
-        while "\n" in self._pending:
-            line, self._pending = self._pending.split("\n", 1)
-            self._emit(line)
-        return written
+        captured = self._capture(text)
+        while captured and self._events < _MAX_STDOUT_EVENTS:
+            line, separator, captured = captured.partition("\n")
+            self._pending.write(line)
+            if not separator:
+                break
+            self._emit(self._pending.getvalue())
+            self._pending = io.StringIO()
+        return len(text)
 
     def flush(self) -> None:
-        if self._pending:
-            self._emit(self._pending)
-            self._pending = ""
+        if self._pending.tell() and self._events < _MAX_STDOUT_EVENTS:
+            self._emit(self._pending.getvalue())
+            self._pending = io.StringIO()
 
     def _emit(self, line: str) -> None:
+        self._events += 1
         print(
             json.dumps({"type": "stdout", "id": self._msg_id, "text": line}),
             file=self._sink,
@@ -952,7 +1007,7 @@ def _execute(
     if capture_stdout and stream_id is not None:
         stdout_buffer: io.StringIO | None = _StreamingStdout(stream_id, _protocol_stream())
     elif capture_stdout:
-        stdout_buffer = io.StringIO()
+        stdout_buffer = _BoundedStdout()
     else:
         stdout_buffer = None
     start = time.perf_counter()
@@ -972,7 +1027,7 @@ def _execute(
     # caller already assigned is not overwritten.
     _declare_symbols(namespace, getattr(compiled, "auto_symbols", frozenset()))
     try:
-        with contextlib.redirect_stdout(stdout_buffer or io.StringIO()):
+        with contextlib.redirect_stdout(stdout_buffer or _DiscardStdout()):
             # The sandbox's one execution point: `compiled` passed the validator.
             exec(compile(compiled.prefix, "<sagecell>", "exec"), namespace)  # noqa: S102
             if isinstance(stdout_buffer, _StreamingStdout):
@@ -984,6 +1039,8 @@ def _execute(
                     compile(compiled.tail, "<sagecell>", "eval"), namespace
                 )
                 result_type = "expression"
+            if isinstance(stdout_buffer, _StreamingStdout):
+                stdout_buffer.flush()
         if compiled.injects and not trusted:
             # Only for a snippet that *asked* for an injection, and only for
             # names that were not there before it ran. A namespace diff is not
@@ -1060,6 +1117,23 @@ def _protocol_error(kind: str, message: str, msg_id: object = None) -> dict[str,
     return {"ok": False, "id": msg_id, "error": {"type": kind, "message": message}}
 
 
+def _encode_response(response: dict[str, Any]) -> str:
+    """Keep each protocol line below the reader's bounded frame size."""
+    encoded = json.dumps(response)
+    if len(encoded) <= _MAX_RESPONSE_JSON_BYTES:
+        return encoded
+    limited = _protocol_error(
+        "OutputTooLarge", "Result exceeds the worker response limit", response.get("id")
+    )
+    limited.update({key: response[key] for key in ("names", "symbols") if key in response})
+    encoded = json.dumps(limited)
+    if len(encoded) > _MAX_RESPONSE_JSON_BYTES:
+        return json.dumps(_protocol_error(
+            "OutputTooLarge", "Result exceeds the worker response limit", response.get("id")
+        ))
+    return encoded
+
+
 def _read_frame(line: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Parse one protocol line into `(frame, error)`.
 
@@ -1124,9 +1198,10 @@ def _main() -> int:
                 stream_id=msg_id if message.get("stream") else None,
                 lost=message.get("lost"),
             )
-            response.update(_caller_names(namespace))
+            names = _caller_names(namespace)
+            response.update(names)
             response["id"] = msg_id
-            print(json.dumps(response), file=_protocol_stream(), flush=True)
+            print(_encode_response(response), file=_protocol_stream(), flush=True)
         elif msg_type == "reset":
             namespace = _build_namespace()
             print(json.dumps({"ok": True, "id": msg_id}), file=_protocol_stream(), flush=True)

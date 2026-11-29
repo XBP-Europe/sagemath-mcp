@@ -2608,3 +2608,30 @@ async def test_worker_does_not_inherit_server_bearer_token(monkeypatch):
         assert (await session.evaluate("2+2", want_latex=False, capture_stdout=False)).result == "4"
     finally:
         await session.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_large_worker_output_is_bounded_and_session_remains_usable(stream):
+    from sagemath_mcp.errors import SageEvaluationError
+
+    session = SageSession("large-output", SageSettings(force_python_worker=True))
+    progress = []
+
+    async def on_stdout(line):
+        progress.append(line)
+
+    try:
+        output = await session.evaluate(
+            "print('x'*9000000)", want_latex=False, capture_stdout=True,
+            on_stdout=on_stdout if stream else None,
+        )
+        assert bool(progress) is stream
+        assert len(output.stdout) < 3 * 1024 * 1024
+        assert "[output truncated]" in output.stdout
+        with pytest.raises(SageEvaluationError, match="response limit"):
+            await session.evaluate("saved = 7\n'x'*7000000", want_latex=False, capture_stdout=True)
+        result = await session.evaluate("saved + 1", want_latex=False, capture_stdout=False)
+        assert result.result == "8"
+    finally:
+        await session.shutdown()

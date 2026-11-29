@@ -356,3 +356,22 @@ def test_the_session_resource_never_returns_another_clients_workspace(scope: str
         runtime.SESSION_MANAGER = original
 
     assert "theirs" not in body and "secret" not in body, (scope, body)
+
+
+async def test_repeated_start_keeps_one_handle_per_workspace(manager):
+    ctx = FakeContext("repeated-start")
+    try:
+        first = await server.start_sage_session("work", ctx=ctx)
+        for _ in range(50):
+            again = await server.start_sage_session("work", ctx=ctx)
+            assert again.workspace_token == first.workspace_token
+        assert len(manager._aliases) == 1
+        other = await server.start_sage_session("other", ctx=ctx)
+        assert other.workspace_token != first.workspace_token
+        await server.stop_sage_session("work", ctx=ctx)
+        with pytest.raises(SageProcessError):
+            manager.resolve_key(ctx.session_id, first.workspace_token)
+        restarted = await server.start_sage_session("work", ctx=ctx)
+        assert restarted.workspace_token != first.workspace_token
+    finally:
+        await manager.shutdown()

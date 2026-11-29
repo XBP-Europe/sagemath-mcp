@@ -147,7 +147,11 @@ class SageSessionManager:
         return self.key_for(scope, candidate)
 
     def mint_workspace_token(self, key: str) -> str:
-        """Issue an unguessable portable handle addressing `key`."""
+        """Return the workspace's unguessable portable handle, creating it once."""
+        # Repeated starts must not grow the handle table without bound.
+        for token, target in self._aliases.items():
+            if target == key:
+                return token
         token = WORKSPACE_TOKEN_PREFIX + secrets.token_urlsafe(24)
         self._aliases[token] = key
         return token

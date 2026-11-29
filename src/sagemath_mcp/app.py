@@ -17,6 +17,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 
+import fastmcp
 from fastmcp import FastMCP
 from fastmcp.server.middleware.caching import (
     CallToolSettings,
@@ -102,6 +103,17 @@ async def _lifespan(app: FastMCP) -> AsyncIterator[None]:
         _CULL_TASK = None
         await runtime.SESSION_MANAGER.shutdown()
 
+
+# fastmcp 4.2.5 began serving `subscriptions/listen` on 2026-07-28 connections
+# by default. The server then advertises `listChanged` for tools, prompts and
+# resources and `resources.subscribe`, and each client that supports it holds
+# one request open for as long as it stays connected. This server never sends
+# a change notification: its tools, prompts and resources are fixed when the
+# process starts. So the capabilities would promise something that never
+# happens, and every HTTP client would hold a connection open for nothing,
+# which an ingress or proxy timeout then cuts. fastmcp reads the setting when
+# the server is constructed, so it is set here, before `FastMCP(...)`.
+fastmcp.settings.enable_subscriptions_listen = False
 
 mcp = FastMCP(
     name="sagemath-mcp",

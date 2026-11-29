@@ -174,3 +174,27 @@ async def test_final_progress_failure_does_not_mask_result(sage_manager):
 
     with pytest.raises(ToolError, match="division by zero"):
         await server.evaluate_sage("1/0", ctx=ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_the_server_advertises_no_change_notifications_it_never_sends(mode):
+    """fastmcp 4.2.5 began serving `subscriptions/listen` on 2026-07-28 connections
+    by default, advertising `listChanged` everywhere and `resources.subscribe`.
+    This server's tools, prompts and resources never change while it runs, so
+    it turns that off in app.py, and each client would otherwise hold a request
+    open for nothing. `mode="auto"` negotiates 2026-07-28 against this server;
+    the handshake era (`legacy`) is unaffected by the setting either way.
+    """
+    from fastmcp import Client
+
+    async with Client(server.mcp, mode=mode) as client:
+        capabilities = client.server_capabilities
+        era = client.protocol_version
+    assert capabilities.resources.subscribe is False
+    if mode == "auto":
+        assert era == "2026-07-28"
+        assert capabilities.tools.list_changed is False
+        assert capabilities.prompts.list_changed is False
+        assert capabilities.resources.list_changed is False
+    assert server.mcp._mcp_server.subscriptions is None

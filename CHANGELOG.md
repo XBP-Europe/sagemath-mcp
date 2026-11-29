@@ -86,6 +86,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     now suggests `A.solve_right(b)` (or `A.solve_left(b)`). A literal
     backslash-`n` pair keeps the double-escape hint.
 
+- **fastmcp 4.2.6, with change notifications kept off.** fastmcp 4.2.5 began
+  serving `subscriptions/listen` on 2026-07-28 connections by default. The
+  server then advertised `listChanged` for its tools, prompts and resources
+  and `resources.subscribe`, and every client that supports it held a request
+  open for as long as it stayed connected. This server never sends a change
+  notification, because its tools, prompts and resources are fixed when it
+  starts. So the setting is off, and the server advertises what it did on
+  4.2.4. fastmcp 4.2.6 no longer depends on authlib, so the passagemath image
+  no longer installs it. CI's pinned uv moves to 0.13.10, which exports
+  `requirements-passagemath.txt` identically.
+
 ### Fixed
 
 - **`distribution_operation` handles Poisson and Student's t at their edges.**

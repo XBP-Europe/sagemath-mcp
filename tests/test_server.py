@@ -197,4 +197,27 @@ async def test_the_server_advertises_no_change_notifications_it_never_sends(mode
         assert capabilities.tools.list_changed is False
         assert capabilities.prompts.list_changed is False
         assert capabilities.resources.list_changed is False
-    assert server.mcp._mcp_server.subscriptions is None
+    # No listen bus. Older fastmcp has no such attribute, which means the same.
+    assert getattr(server.mcp._mcp_server, "subscriptions", None) is None
+
+
+def test_the_listen_setting_is_skipped_where_fastmcp_lacks_it() -> None:
+    """fastmcp 4.2.4 and older have no `enable_subscriptions_listen`, and
+    `pyproject.toml` allows them. Assigning it there raised a ValidationError
+    at import, so the server could not start (found by the 0.12.0 release run,
+    on fastmcp 4.1.4). They have no listen streams, so nothing is turned off."""
+    from pydantic import BaseModel, ConfigDict
+
+    class OlderSettings(BaseModel):
+        model_config = ConfigDict(validate_assignment=True, extra="forbid")
+        log_level: str = "INFO"
+
+    class NewerSettings(OlderSettings):
+        enable_subscriptions_listen: bool = True
+
+    older = OlderSettings()
+    app._disable_listen_streams(older)
+    assert older.model_dump() == {"log_level": "INFO"}
+    newer = NewerSettings()
+    app._disable_listen_streams(newer)
+    assert newer.enable_subscriptions_listen is False

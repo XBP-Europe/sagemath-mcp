@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator
+from typing import Any
 
 import fastmcp
 from fastmcp import FastMCP
@@ -113,7 +114,21 @@ async def _lifespan(app: FastMCP) -> AsyncIterator[None]:
 # happens, and every HTTP client would hold a connection open for nothing,
 # which an ingress or proxy timeout then cuts. fastmcp reads the setting when
 # the server is constructed, so it is set here, before `FastMCP(...)`.
-fastmcp.settings.enable_subscriptions_listen = False
+def _disable_listen_streams(settings: Any) -> None:
+    """Turn off `subscriptions/listen` where this fastmcp has it.
+
+    The setting exists from fastmcp 4.2.5, and `pyproject.toml` allows 4.0.8
+    and later. Assigning it unconditionally raised a pydantic ValidationError on
+    4.2.4 and older, at import, so the server could not start at all. Found by
+    the 0.12.0 release run, whose Sage container still had fastmcp 4.1.4: an
+    upgrade with pip leaves an older fastmcp in place when it satisfies the
+    requirement. Before 4.2.5 there are no listen streams to turn off.
+    """
+    if "enable_subscriptions_listen" in type(settings).model_fields:
+        settings.enable_subscriptions_listen = False
+
+
+_disable_listen_streams(fastmcp.settings)
 
 mcp = FastMCP(
     name="sagemath-mcp",

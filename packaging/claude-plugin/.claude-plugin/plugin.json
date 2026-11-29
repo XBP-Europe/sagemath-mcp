@@ -1,7 +1,7 @@
 {
   "name": "sagemath-mcp",
   "displayName": "SageMath MCP",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "40 sandboxed SageMath tools for Claude: symbolic calculus, number theory, linear algebra, graphs, groups, elliptic curves, plotting and claim verification, with a persistent Sage session per conversation.",
   "author": {
     "name": "XBP Europe",
@@ -28,7 +28,7 @@
         "--python",
         "3.12",
         "--from",
-        "sagemath-mcp[passagemath]==0.11.0",
+        "sagemath-mcp[passagemath]==0.12.0",
         "sagemath-mcp"
       ]
     }

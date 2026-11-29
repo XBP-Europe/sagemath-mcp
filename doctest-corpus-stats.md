@@ -6,9 +6,9 @@ The most important functional test of the security guardrails: every
 the mathematics Sage itself documents. Generated on every run of
 `tests/test_sage_doctest_corpus.py`; counts only, never corpus text.
 
-- Generated: 2026-10-28 17:20:20 UTC
+- Generated: 2026-11-29 19:00:38 UTC
 - SageMath: 10.10 (`/home/sage/sage/local/var/lib/sage/venv-python3.12/lib/python3.12/site-packages/sage`)
-- Verdict fingerprint: `8879089b18cf24c41ed404ab1aa7cf44a0260c4adcf8dc5cec218d3662cb102f`
+- Verdict fingerprint: `40dbc9f94918c3ea199ced0c1702cff19cf15ded9f4ae7abf604fbde8bf972e8`
 
 The fingerprint is a SHA-256 over every example's outcome, refusal
 messages in full. It changes whenever any single verdict changes, even

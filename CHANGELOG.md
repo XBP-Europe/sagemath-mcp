@@ -7,6 +7,29 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-29
+
+**The hardening release.** Its main fix closes a hole in the configuration
+this project recommends most. In the README's `docker run`, the check that keeps
+a DNS-rebinding web page out of the HTTP transports checked nothing. A page
+the user visited could evaluate Sage code and read the result. The check now
+runs on every connection. An HTTP deployment reached by a DNS name therefore
+has to list that name in `FASTMCP_HTTP_ALLOWED_HOSTS`, or it gets 421 (the
+Helm chart lists its own names). That change, and tools that now return values
+they used to refuse or got wrong, make this a minor release. The automated
+reviews that found it also found:
+- workspace handles that piled up with every repeated start;
+- output too large for one protocol line;
+- progress delivery that could hold a finished result;
+- inputs past a limit refused with a raw exception;
+- the bearer token reaching the worker;
+- Poisson sampling, which had never worked.
+
+fastmcp moves to 4.2.6 with its new change-notification streams turned off.
+Tool names and schemas are unchanged, and so are both allowlists. The
+generated code changes only for Poisson. On SageMath 10.10's own doctests, the
+validator gives the same verdict on every example as 0.11.0 did.
+
 ### Security
 
 - **In a container, the DNS-rebinding check now actually runs.** The HTTP

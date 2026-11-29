@@ -77,6 +77,22 @@ async def test_security_violation_keeps_session_alive():
 
 @requires_sage
 @pytest.mark.asyncio
+async def test_large_output_preserves_real_session_and_records_failure(real_sage_manager):
+    reset_metrics()
+    ctx = FakeContext("integration-large-output")
+    result = await server.evaluate_sage("print('x'*9000000)", ctx=ctx)
+    assert "[output truncated]" in result.stdout
+    with pytest.raises(server.ToolError):
+        await server.evaluate_sage("saved = 7\n'x'*7000000", ctx=ctx)
+    result = await server.evaluate_sage("saved + 1", ctx=ctx)
+    assert result.result == "8"
+    snapshot = json.loads(await server.monitoring_resource("metrics", None))
+    assert snapshot["successes"] >= 2
+    assert snapshot["failures"] >= 1
+
+
+@requires_sage
+@pytest.mark.asyncio
 async def test_server_monitoring_resource_with_real_sage(monkeypatch):
     settings = SageSettings(force_python_worker=False)
     manager = SageSessionManager(settings)

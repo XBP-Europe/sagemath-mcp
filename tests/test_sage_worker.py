@@ -1755,3 +1755,65 @@ def test_a_symbol_named_after_itself_is_not_a_value_on_real_sage():
     assert {"a", "f", "w"} <= set(reported["names"])
     assert "a" in reported["symbols"]
     assert not {"f", "w"} & set(reported["symbols"])
+
+
+def test_stdout_capture_has_an_encoded_budget(monkeypatch):
+    from sagemath_mcp import _sage_worker as worker
+
+    monkeypatch.setattr(worker, "_MAX_CAPTURED_STDOUT_JSON_BYTES", 12)
+    buffer = worker._BoundedStdout()
+    assert buffer.write("ab😀cd") == 5
+    assert buffer.getvalue() == "ab" + worker._CAPTURE_TRUNCATION_MARKER
+    assert buffer.write("xyz") == 3
+    assert buffer.getvalue() == "ab" + worker._CAPTURE_TRUNCATION_MARKER
+    with pytest.raises(TypeError):
+        buffer.write(None)
+
+
+def test_streamed_stdout_stays_within_the_encoded_budget(monkeypatch):
+    from sagemath_mcp import _sage_worker as worker
+
+    monkeypatch.setattr(worker, "_MAX_CAPTURED_STDOUT_JSON_BYTES", 8)
+    sink = _Sink()
+    buffer = worker._StreamingStdout("req", sink)
+    assert buffer.write("abc\ndefghijkl") == 13
+    buffer.flush()
+    assert [event["text"] for event in _events(sink)] == ["abc", "def"]
+    assert buffer.getvalue() == "abc\ndef" + worker._CAPTURE_TRUNCATION_MARKER
+
+
+def test_discarded_stdout_is_not_buffered():
+    from sagemath_mcp._sage_worker import _DiscardStdout
+
+    buffer = _DiscardStdout()
+    assert buffer.write("x" * 10000) == 10000
+    assert buffer.getvalue() == ""
+    with pytest.raises(TypeError):
+        buffer.write(None)
+
+
+def test_streamed_stdout_limits_progress_events(monkeypatch):
+    from sagemath_mcp import _sage_worker as worker
+
+    monkeypatch.setattr(worker, "_MAX_STDOUT_EVENTS", 2)
+    sink = _Sink()
+    buffer = worker._StreamingStdout("req", sink)
+    buffer.write("a\nb\nc\nd\n")
+    buffer.write("e\n")
+    buffer.flush()
+    assert [event["text"] for event in _events(sink)] == ["a", "b"]
+    assert buffer.getvalue() == "a\nb\nc\nd\ne\n"
+
+
+def test_worker_bounds_protocol_responses_without_losing_small_metadata(monkeypatch):
+    from sagemath_mcp import _sage_worker as worker
+
+    monkeypatch.setattr(worker, "_MAX_RESPONSE_JSON_BYTES", 200)
+    small = {"ok": True, "id": "req", "result": "2", "names": ["x"], "symbols": []}
+    assert json.loads(worker._encode_response(small)) == small
+    oversized = {**small, "result": "x" * 1000}
+    limited = json.loads(worker._encode_response(oversized))
+    assert limited["error"]["type"] == "OutputTooLarge"
+    assert limited["names"] == ["x"] and limited["symbols"] == []
+    oversized["names"] = ["x" * 1000]
+    assert "names" not in json.loads(worker._encode_response(oversized))

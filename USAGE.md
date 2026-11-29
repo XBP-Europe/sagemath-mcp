@@ -182,12 +182,13 @@ Its own tool description calls it a **LAST RESORT**, and for a single self-conta
 | `result_type` | `"expression"` or `"statement"` | `"expression"` when the code ends with an expression whose value is captured; `"statement"` when it ends with an assignment or side effect. |
 | `result` | `string` or `null` | The `repr()` of the final expression value, or `null` for statement-type code. |
 | `latex` | `string` or `null` | LaTeX representation of the result (only when `want_latex=true` and the result is non-null). |
-| `stdout` | `string` | Captured stdout output (empty string if nothing was printed or `capture_stdout=false`). Truncated to `SAGEMATH_MCP_MAX_STDOUT` characters. |
+| `stdout` | `string` | Captured stdout output (empty string if nothing was printed or `capture_stdout=false`). Truncated to `SAGEMATH_MCP_MAX_STDOUT` characters and an internal limit of 2 MiB of JSON-encoded output. |
 | `elapsed_ms` | `float` | Wall-clock execution time in milliseconds. |
 
 **Behavior details:**
 
 - While code is running, the server emits **progress heartbeats** roughly every 1.5 seconds so clients can display activity indicators.
+- Captured stdout includes an `[output truncated]` marker when it reaches a limit. Worker responses above 6 MiB return an error; the session remains available.
 - If the evaluation exceeds the timeout, the worker process is restarted and a `TimeoutError` is raised. All session state from prior calls is lost.
 - If the startup code (`from sage.all import *` by default) failed when the worker launched, every subsequent `evaluate_sage` call returns a clear `StartupError` instead of a confusing NameError.
 - **Caller code is checked against an allowlist**, so a name works only if SageMath preloads it for mathematics, it is a safe builtin, or your own code defined it — including earlier in the same session. Anything else is refused, and the message names the fix where there is one: a name models tend to invent (`isprime`, `partitions`, `symbols`, `bessel_J_zeros`) is answered with the SageMath spelling, and a runtime error with a Sage-specific cause carries a hint — a Python `float` from `numerical_integral` has no `.n()` (wrap it in `N(...)`), `QQ('1e-3')` does not parse scientific notation (use `RR('1e-3')`), and a 53-bit value cannot yield 20 digits (compute at higher precision from the start). The AST validator runs on top of that (see [Security model](#security-model)).
@@ -693,6 +694,8 @@ it as a secret. An unknown or revoked handle is refused, never silently turned
 into a fresh workspace, and stopping a workspace invalidates its handles. The
 handle keeps its workspace only while that worker is alive (a server restart or
 an idle cull ends it); it is not a cross-restart recovery token.
+Starting the same workspace again returns its existing handle; after the
+workspace stops, a new start issues a new handle.
 
 **Which identity a plain name uses.** Over **stdio** a server process has one
 client for its whole life, so every call it serves shares one scope, whatever

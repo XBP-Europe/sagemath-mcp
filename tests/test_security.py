@@ -901,3 +901,12 @@ def test_interfaces_is_blocked_as_the_package_not_by_the_denylist():
 
     with pytest.raises(SecurityViolation, match="Access through 'interfaces' is blocked"):
         validate_code("s = 1\ns.interfaces.expect")
+
+
+def test_ast_depth_check_handles_deep_trees_without_recursing():
+    from sagemath_mcp.security import _max_depth
+
+    tree = ast.Constant(value=1)
+    for _ in range(1500):
+        tree = ast.UnaryOp(op=ast.UAdd(), operand=tree)
+    assert _max_depth(tree) == 1500

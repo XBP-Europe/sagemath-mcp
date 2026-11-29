@@ -22,7 +22,7 @@ from dataclasses import replace
 from fastmcp.exceptions import ToolError
 
 from .policy import SECURITY_POLICY, SecurityViolation
-from .security import validate_module
+from .security import check_source_length, validate_module
 
 
 def _normalize_source(value):
@@ -294,6 +294,10 @@ def validated_expression(text: str) -> str:
     """
     if not isinstance(text, str):
         return text
+    try:
+        check_source_length(text, _FRAGMENT_POLICY)
+    except SecurityViolation as exc:
+        raise ToolError(f"Rejected by the security policy: {exc}") from exc
     folded = _normalize_source(text)
     stripped = folded.strip()
     if not stripped:
@@ -301,6 +305,8 @@ def validated_expression(text: str) -> str:
     _reject_statement_smuggling(stripped)
     try:
         parsed = ast.parse(stripped, mode="eval")
+    except RecursionError as exc:
+        raise ToolError("Rejected by the security policy: expression is too complex") from exc
     except SyntaxError:
         # Returning the fragment unvalidated here made "unparseable" a way to
         # skip validation entirely, since it is then interpolated into sage_eval
@@ -312,6 +318,10 @@ def validated_expression(text: str) -> str:
         if equation != stripped:
             try:
                 parsed = ast.parse(equation, mode="eval")
+            except RecursionError as exc:
+                raise ToolError(
+                    "Rejected by the security policy: expression is too complex"
+                ) from exc
             except SyntaxError:
                 _screen_unparseable_fragment(stripped)
                 return folded
@@ -334,6 +344,11 @@ def encode_literal(value: str | Iterable) -> str:
     if isinstance(value, str):
         validated_expression(value)
     elif isinstance(value, (list, tuple)):
+        # Refuse an oversized aggregate before parsing each element separately.
+        try:
+            check_source_length(json.dumps(value), _FRAGMENT_POLICY)
+        except SecurityViolation as exc:
+            raise ToolError(f"Rejected by the security policy: {exc}") from exc
         for item in value:
             if isinstance(item, str):
                 validated_expression(item)

@@ -2557,3 +2557,54 @@ def test_a_session_keeps_the_record_its_predecessor_left():
     assert session.variables_lost_to("stopped") == {
         "earlier": "a timeout restarted the worker", "gone": "idle", "restored": "stopped",
     }
+
+
+@pytest.mark.asyncio
+async def test_completed_streaming_request_releases_a_stalled_callback(monkeypatch):
+    from sagemath_mcp import channel
+
+    monkeypatch.setattr(channel, "_STDOUT_DRAIN_TIMEOUT_SECONDS", 0.1)
+    session = SageSession("bounded-drain", SageSettings(force_python_worker=True))
+    delivered = asyncio.Event()
+    never = asyncio.Event()
+
+    async def stalled(line):
+        delivered.set()
+        await never.wait()
+
+    try:
+        await session.evaluate("saved = 9", want_latex=False, capture_stdout=False)
+        task = asyncio.create_task(session.evaluate(
+            "print('hello')\n42", want_latex=False, capture_stdout=True, on_stdout=stalled
+        ))
+        await asyncio.wait_for(delivered.wait(), 5)
+        result = await asyncio.wait_for(task, 3)
+        assert result.result == "42"
+        assert "hello" in result.stdout
+        saved = await session.evaluate("saved", want_latex=False, capture_stdout=False)
+        assert saved.result == "9"
+    finally:
+        never.set()
+        await session.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_worker_does_not_inherit_server_bearer_token(monkeypatch):
+    captured = {}
+    spawn = asyncio.create_subprocess_exec
+
+    async def record_spawn(*args, **kwargs):
+        captured.update(kwargs["env"])
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setenv("SAGEMATH_MCP_HTTP_AUTH_TOKEN", "test-secret-only")
+    monkeypatch.setenv("SAGEMATH_TEST_WORKER_MARKER", "retained")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record_spawn)
+    session = SageSession("environment-test", SageSettings(force_python_worker=True))
+    try:
+        await session.ensure_started()
+        assert "SAGEMATH_MCP_HTTP_AUTH_TOKEN" not in captured
+        assert captured["SAGEMATH_TEST_WORKER_MARKER"] == "retained"
+        assert (await session.evaluate("2+2", want_latex=False, capture_stdout=False)).result == "4"
+    finally:
+        await session.shutdown()

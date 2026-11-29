@@ -656,3 +656,60 @@ async def test_exact_int_rejects_non_integers():
         numeric.exact_int("twelve", "a")
     with pytest.raises(ToolError, match="boolean"):
         numeric.exact_int(True, "a")
+
+
+def test_oversized_helper_expression_is_rejected_before_parsing(monkeypatch):
+    from sagemath_mcp import gates
+
+    parsed = []
+    monkeypatch.setattr(gates.ast, "parse", lambda *args, **kwargs: parsed.append(args))
+    with pytest.raises(ToolError, match="maximum length"):
+        gates.validated_expression("x" * (gates.SECURITY_POLICY.max_source_chars + 1))
+    assert not parsed
+
+
+def test_deep_helper_expression_has_a_controlled_error():
+    from sagemath_mcp.gates import validated_expression
+
+    with pytest.raises(ToolError, match=r"depth|complex"):
+        validated_expression("1+" * 2000 + "1")
+
+
+def test_equation_parser_recursion_is_reported_safely(monkeypatch):
+    from sagemath_mcp import gates
+
+    calls = 0
+
+    def parse(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise SyntaxError("equation")
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr(gates.ast, "parse", parse)
+    with pytest.raises(ToolError, match="too complex"):
+        gates.validated_expression("x=1")
+
+
+def test_oversized_expression_list_is_rejected_before_validating_items(monkeypatch):
+    from sagemath_mcp import gates
+
+    checked = []
+    monkeypatch.setattr(gates, "validated_expression", lambda value: checked.append(value))
+    values = ["x" * (gates.SECURITY_POLICY.max_source_chars // 2)] * 3
+    with pytest.raises(ToolError, match="maximum length") as exc:
+        gates.encode_literal(values)
+    assert not checked
+    assert "x" * 1000 not in str(exc.value)
+
+
+def test_recursive_expression_parser_failure_is_reported_safely(monkeypatch):
+    from sagemath_mcp import gates
+
+    def parse(*args, **kwargs):
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr(gates.ast, "parse", parse)
+    with pytest.raises(ToolError, match="too complex"):
+        gates.validated_expression("x + 1")

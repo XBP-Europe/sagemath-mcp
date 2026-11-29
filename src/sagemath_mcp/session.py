@@ -193,6 +193,8 @@ class SageSession(JournalMixin, WorkerChannelMixin):
             command = [*launcher, "-m", "sagemath_mcp._sage_worker"]
             sage_dir = os.path.dirname(sage_path)
         env = os.environ.copy()
+        # The worker does not authenticate HTTP requests and does not need this secret.
+        env.pop("SAGEMATH_MCP_HTTP_AUTH_TOKEN", None)
         # Sage expects its environment's programs on PATH. Since 10.10 it runs
         # `gap` while importing sage.all (to read the GAP kernel's root paths),
         # so a worker started off PATH failed at its first import with "No such

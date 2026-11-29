@@ -145,3 +145,32 @@ async def test_the_health_endpoint_answers_with_the_server_state() -> None:
     assert payload["status"] == "ok"
     assert payload["version"] == __version__
     assert "active_sessions" in payload
+
+
+@pytest.mark.asyncio
+async def test_final_progress_delivery_is_bounded(sage_manager, monkeypatch):
+    monkeypatch.setattr(core_tools, "_PROGRESS_DELIVERY_TIMEOUT_SECONDS", 0.1)
+    blocked = asyncio.Event()
+
+    class BlockedContext(FakeContext):
+        async def report_progress(self, progress, total, message):
+            await blocked.wait()
+
+    ctx = BlockedContext("bounded-final-progress")
+    result = await asyncio.wait_for(server.evaluate_sage("42", ctx=ctx), timeout=5)
+    assert result.result == "42"
+
+
+@pytest.mark.asyncio
+async def test_final_progress_failure_does_not_mask_result(sage_manager):
+    class DisconnectedContext(FakeContext):
+        async def report_progress(self, progress, total, message):
+            raise OSError("notification unavailable")
+
+    ctx = DisconnectedContext("broken-progress")
+    result = await server.evaluate_sage("42", ctx=ctx)
+    assert result.result == "42"
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="division by zero"):
+        await server.evaluate_sage("1/0", ctx=ctx)

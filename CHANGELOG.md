@@ -33,6 +33,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   Found by an automated review (PR #324). See `REVIEW_ACTIONS.md` item 107.
 
+- **The Sage worker no longer inherits the HTTP bearer token.** The server
+  removes `SAGEMATH_MCP_HTTP_AUTH_TOKEN` from the worker's environment, since
+  the worker authenticates nothing. This is defence in depth: no path from
+  caller code to the environment is known. The worker and server still run
+  as the same OS user, so this is not a process boundary, and `SECURITY.md`
+  now says so.
+
 ### Added
 
 - **The Claude plugin carries what Anthropic's directory lists it from.** Its
@@ -82,6 +89,32 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     operation. Only the undefined moment is refused now.
 
   Found by an automated review (PR #324).
+
+- **Inputs past a limit get a refusal that names the limit.** These inputs
+  were refused before too, and the session kept its variables.
+  - Deeply nested code now gets "exceeds maximum AST depth (2004 > 75)".
+    Before, it got "maximum recursion depth exceeded", because the depth
+    check itself recursed. In a helper tool's expression, that
+    `RecursionError` escaped the tool as a raw exception.
+  - A tool argument longer than the 128 KiB source limit is refused before it
+    is parsed.
+  - So is a list argument whose JSON is longer than that limit, such as a
+    `statistics_summary` dataset of about 6,500 values or more. The worker
+    already refused the generated snippet, but that refusal escaped the tool
+    as a raw `SageEvaluationError`.
+  - Code refused for its length is no longer written to the log. The log kept
+    the first three lines, and a single long line went in whole.
+- **A client that stops reading progress events no longer holds a finished
+  result.**
+  - `evaluate_sage_streaming` now waits at most 5 seconds to deliver the
+    queued output lines, then returns the result, which still contains the
+    whole output.
+  - `evaluate_sage` waits at most 5 seconds for its final progress event, and
+    an error sending it no longer replaces the result.
+  - Before, a stalled receiver kept the call open and held the session's lock
+    indefinitely.
+
+  From PR #327.
 
 ## [0.11.0] - 2026-11-24
 

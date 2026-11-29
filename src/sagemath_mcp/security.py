@@ -26,10 +26,13 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _max_depth(node: ast.AST, depth: int = 0) -> int:
-    child_depths = [_max_depth(child, depth + 1) for child in ast.iter_child_nodes(node)]
-    if not child_depths:
-        return depth
-    return max(child_depths)
+    maximum = depth
+    pending = [(node, depth)]
+    while pending:
+        current, current_depth = pending.pop()
+        maximum = max(maximum, current_depth)
+        pending.extend((child, current_depth + 1) for child in ast.iter_child_nodes(current))
+    return maximum
 
 
 # Sage's own ways of putting names into the caller's namespace. Each takes them
@@ -357,7 +360,7 @@ def check_source_length(
         _raise_violation(
             f"Sage code exceeds maximum length{where} "
             f"({source_length} > {policy.max_source_chars})",
-            code=code,
+            code=None,
             policy=policy,
         )
 

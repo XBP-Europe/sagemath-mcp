@@ -34,6 +34,8 @@ from .hints import COMPUTES, EVALUATES
 
 LOGGER = logging.getLogger(__name__)
 
+_PROGRESS_DELIVERY_TIMEOUT_SECONDS = 5.0
+
 
 # NOTE ON THIS DESCRIPTION. It used to say "use this for anything not covered by
 # the specialized helpers" and then demonstrate fourteen domains that ARE covered
@@ -160,7 +162,12 @@ async def evaluate_sage(
         progress_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await progress_task
-        await ctx.report_progress(1.0, 1.0, "Sage evaluation complete")
+        # Notification delivery is advisory and must not hide a finished result.
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(
+                ctx.report_progress(1.0, 1.0, "Sage evaluation complete"),
+                timeout=_PROGRESS_DELIVERY_TIMEOUT_SECONDS,
+            )
     monitoring.record_success(worker_result.elapsed_ms)
     return EvaluateResult(
         result_type=worker_result.result_type,

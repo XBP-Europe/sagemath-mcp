@@ -153,7 +153,9 @@ never logged; the `/health` and `/ready` probes stay open for load balancers. It
 is a single shared secret — an API key, not an OAuth server, with no rotation,
 scopes or per-user identity — and it guards the **transport**, not the process:
 it does not replace the container boundary or TLS, which a real deployment still
-fronts. It is off unless set, and the server logs a warning when it binds a
+fronts. The server does not pass this token in the worker environment, but the
+worker and server share an OS identity, so this is not a process isolation
+boundary. It is off unless set, and the server logs a warning when it binds a
 non-loopback host with no token.
 
 **Workspace handles are bearer credentials, not authentication.** A

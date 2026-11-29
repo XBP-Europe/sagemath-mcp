@@ -93,7 +93,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   open for as long as it stayed connected. This server never sends a change
   notification, because its tools, prompts and resources are fixed when it
   starts. So the setting is off, and the server advertises what it did on
-  4.2.4. fastmcp 4.2.6 no longer depends on authlib, so the passagemath image
+  4.2.4. On fastmcp 4.2.4 and older, which have no listen streams, the setting
+  is left alone. fastmcp 4.2.6 no longer depends on authlib, so the passagemath image
   no longer installs it. CI's pinned uv moves to 0.13.10, which exports
   `requirements-passagemath.txt` identically.
 

@@ -231,8 +231,7 @@ Each builds an object once and explores it across calls — the case for
 ## The 40 tools
 
 The math tools use SageMath as the backend; parameters and examples for the
-most-used ones are in **[USAGE.md](USAGE.md#tool-reference)**. Progress events
-are best-effort; completed results remain available if a receiver stalls.
+most-used ones are in **[USAGE.md](USAGE.md#tool-reference)**.
 
 | Category | Tools |
 |----------|-------|

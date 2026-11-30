@@ -13,7 +13,7 @@ schema_version: 1
 
 context:
   name: sagemath-mcp
-  version: "0.11.0"
+  version: "0.12.0"
   # conda-forge's global `python_min` is 3.11, and this package requires 3.12.
   # Without this override the build environment gets 3.11 and pip refuses the
   # install outright: "Package 'sagemath-mcp' requires a different Python:
@@ -28,7 +28,7 @@ package:
 
 source:
   url: https://pypi.org/packages/source/${{ name[0] }}/${{ name }}/sagemath_mcp-${{ version }}.tar.gz
-  sha256: 0ebb04d6047273ec03ae788cb286734c1819f2939da380ada593a21c58506b02
+  sha256: b03c5806c4d4b3f331760a5659fd84aa44f90da1de0a77c72f8424664bc815e8
 
 build:
   noarch: python

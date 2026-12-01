@@ -7,6 +7,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **An import of `scipy.constants` is answered with the constants.** Its
+  refusal used to suggest scipy's numerical tools (`numerical_integral`,
+  `find_root`, ...), which say nothing about constants, and Sage's `units`
+  has none either. In the 0.12.0 release gate, Gemini asked for
+  `from scipy.constants import h, c, k` in the Wien-peak case and needed
+  another call to write them out. The refusal now gives the 2019 SI defining
+  constants as exact rationals: `h = 662607015/10**42`, `c = 299792458`,
+  `k_B = 1380649/10**29`, `q_e = 1602176634/10**28`. The charge is `q_e`,
+  because `e` is Euler's number. Other `scipy` imports keep their advice.
+
 ## [0.12.0] - 2026-11-29
 
 **The hardening release.** Its main fix closes a hole in the configuration

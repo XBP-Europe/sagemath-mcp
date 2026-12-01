@@ -116,7 +116,9 @@ async def resolve_session(client_session_id: str, name: str):
     out of ``server``. Reading the manager here also keeps the lookup late-bound.
     """
     manager = get_session_manager()
-    return await manager.get(manager.resolve_key(client_session_id, name))
+    key = manager.resolve_key(client_session_id, name)
+    token = name.strip() if name.strip().startswith(WORKSPACE_TOKEN_PREFIX) else None
+    return await manager.get(key, token=token) if token else await manager.get(key)
 
 
 def require_context[C](ctx: C | None, purpose: str = "") -> C:

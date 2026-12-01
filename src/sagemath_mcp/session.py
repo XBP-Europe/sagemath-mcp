@@ -149,9 +149,13 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         self._queued_stdout_chars = 0
 
     async def ensure_started(self) -> None:
+        if self._stopped:
+            raise SageProcessError(_STOPPED_MESSAGE)
         if self._process and self._process.returncode is None:
             return
         async with self._startup_lock:
+            if self._stopped:
+                raise SageProcessError(_STOPPED_MESSAGE)
             # Re-check under the lock: the loser of the race arrives here after
             # the winner has already launched, and must not launch a second.
             if self._process and self._process.returncode is None:
@@ -168,6 +172,8 @@ class SageSession(JournalMixin, WorkerChannelMixin):
                 )
                 self._discard_namespace(_LOST_TO_CRASH)
             await self._launch_worker()
+            if self._stopped:
+                raise SageProcessError(_STOPPED_MESSAGE)
 
     async def _launch_worker(self) -> None:
         sage_binary = self.settings.sage_binary
@@ -485,6 +491,10 @@ class SageSession(JournalMixin, WorkerChannelMixin):
 
     async def shutdown(self) -> None:
         self._stopped = True
+        async with self._startup_lock:
+            await self._shutdown_worker()
+
+    async def _shutdown_worker(self) -> None:
         if not self._process or self._process.returncode is not None:
             return
         assert self._process.stdin  # noqa: S101
@@ -533,13 +543,15 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         await self._restart_worker(_LOST_TO_TIMEOUT)
 
     async def _restart_worker(self, reason: str) -> None:
-        await self._terminate_worker()
-        # The namespace died with the worker, so the journal that would rebuild
-        # it goes too. Keeping it (as item 84 deliberately did) let culling save
-        # it and the next call replay it, bringing back the variables a cancel
-        # or a timeout had just reported discarded.
-        self._discard_namespace(reason)
-        await self._launch_worker()
+        async with self._startup_lock:
+            if self._stopped:
+                return
+            await self._terminate_worker()
+            if self._stopped:
+                return
+            # The journal must not rebuild a discarded namespace.
+            self._discard_namespace(reason)
+            await self._launch_worker()
 
     async def _terminate_worker(self) -> None:
         if self._stderr_task:

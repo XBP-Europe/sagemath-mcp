@@ -7,6 +7,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Strengthened session lifecycle isolation during concurrent operations.
+
 ## [0.12.0] - 2026-11-29
 
 **The hardening release.** Its main fix closes a hole in the configuration

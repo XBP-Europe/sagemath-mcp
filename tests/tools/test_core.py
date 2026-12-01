@@ -91,17 +91,16 @@ async def test_evaluate_sage_handles_cancel(monkeypatch):
         async def evaluate(self, *args, **kwargs):
             raise asyncio.CancelledError
 
+        async def cancel(self):
+            self.cancelled = True
+
     fake_session = FakeSession()
 
     async def fake_get(session_id: str) -> FakeSession:
         return fake_session
 
-    async def fake_cancel(session_id: str) -> None:
-        fake_session.cancelled = True
-
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
     monkeypatch.setattr(runtime.SESSION_MANAGER, "get", fake_get)
-    monkeypatch.setattr(runtime.SESSION_MANAGER, "cancel", fake_cancel)
 
     ctx = FakeContext()
     with pytest.raises(asyncio.CancelledError):

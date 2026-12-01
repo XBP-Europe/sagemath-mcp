@@ -93,6 +93,35 @@ async def test_large_output_preserves_real_session_and_records_failure(real_sage
 
 @requires_sage
 @pytest.mark.asyncio
+async def test_cancelled_old_call_preserves_replacement_and_metrics(real_sage_manager, monkeypatch):
+    reset_metrics()
+    ctx = FakeContext("integration-replacement")
+    await server.start_sage_session("work", ctx=ctx)
+    key = real_sage_manager.key_for(ctx.session_id, "work")
+    old = real_sage_manager._sessions[key]
+    entered = asyncio.Event()
+
+    async def blocked(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(old, "evaluate", blocked)
+    call = asyncio.create_task(server.evaluate_sage("1", session="work", ctx=ctx))
+    await entered.wait()
+    await server.stop_sage_session("work", ctx=ctx)
+    await server.evaluate_sage("keeper = 42", session="work", ctx=ctx)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    result = await server.evaluate_sage("keeper + 1", session="work", ctx=ctx)
+    assert result.result == "43"
+    snapshot = json.loads(await server.monitoring_resource("metrics", None))
+    assert snapshot["successes"] >= 2
+    assert snapshot["failures"] >= 1
+
+
+@requires_sage
+@pytest.mark.asyncio
 async def test_server_monitoring_resource_with_real_sage(monkeypatch):
     settings = SageSettings(force_python_worker=False)
     manager = SageSessionManager(settings)

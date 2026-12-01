@@ -2264,13 +2264,48 @@ async def test_stopping_a_running_session_keeps_the_journal_it_saved(tmp_path):
         assert await manager.stop("stopper", "default")
         with pytest.raises(SageProcessError, match="shut down while this computation"):
             await asyncio.wait_for(running, timeout=5)
-        await session.ensure_started()          # a late call on the stopped session
-        await session.shutdown()
+        with pytest.raises(SageProcessError, match="shut down"):
+            await session.ensure_started()      # a late call on the stopped session
 
         restored = await manager.get("stopper")
         assert await _value_of(restored, "secret") == "4242"
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_blocks_pending_start(python_settings):
+    session = SageSession("pending-start", python_settings)
+    await session._startup_lock.acquire()
+    start = asyncio.create_task(session.ensure_started())
+    await asyncio.sleep(0)
+    stop = asyncio.create_task(session.shutdown())
+    await asyncio.sleep(0)
+    session._startup_lock.release()
+    with pytest.raises(SageProcessError, match="shut down"):
+        await start
+    await stop
+    assert not session.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_restart_does_not_launch_worker(python_settings, monkeypatch):
+    session = SageSession("pending-restart", python_settings)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_terminate():
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(session, "_terminate_worker", delayed_terminate)
+    restart = asyncio.create_task(session._restart_worker("cancelled"))
+    await entered.wait()
+    stop = asyncio.create_task(session.shutdown())
+    await asyncio.sleep(0)
+    release.set()
+    await restart
+    await stop
+    assert not session.is_alive()
 
 
 @pytest.mark.asyncio

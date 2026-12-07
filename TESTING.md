@@ -279,7 +279,7 @@ of in-scope examples accepted as of 2026-10-05 (the first measurement read
 97.81%; `docs/sage_doctest_corpus.md` keeps the ledger), every refusal
 attributable to a rule that is named and capped in the file, and no allowlist
 gap in any mathematical name. The passagemath CI lane runs the same sweep on
-its runtime (10.8.14) and reads 98.9733% of 433,827.
+its runtime (10.8.15) and reads 98.9733% of 433,989.
 
 ### The corpus is SageMath's, and is not in this repository
 

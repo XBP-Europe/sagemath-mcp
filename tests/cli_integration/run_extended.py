@@ -40,7 +40,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 
 from .extended_cases import _SUFFIX, ToolForcingCase, cases_for_tier
@@ -115,6 +115,14 @@ class CaseResult:
     error_categories: list[str] = field(default_factory=list)
     recovered: bool = False
     recovery_response_matches: bool = False
+    # Reported, never part of the verdict. Whether the successful responses of
+    # the accepted tools, taken together, contain every number of an expected
+    # answer: evidence the server computed it, not the model's memory. None
+    # where nothing was measured (the no-server arm, a timeout, a lost log).
+    tool_evidence: bool | None = None
+    # The client's final answer, as captured, so that a change to how answers
+    # are matched can be replayed against real answers instead of invented ones.
+    answer: str = ""
 
 
 def proxy_command(log_path: Path, allowed: frozenset[str] | None = None,
@@ -382,6 +390,125 @@ def recovery_diagnostics(
     return len(categories), categories, recovered, bool(recovered and match_after_error)
 
 
+
+# Numbers as a reader sees them. A comma between digit groups of three is a
+# thousands separator; any other comma separates two numbers, so `(77031, 350)`
+# and `31,26` are two each. Gluing them was how #324's check misread 15 correct
+# results; see tool_evidence.
+_EVIDENCE_NUMBER = re.compile(
+    r"(?<![\w.])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?(?!\d)"
+)
+
+
+def _numbers_in(text: str) -> list[Decimal]:
+    """Every number in `text`. A grouped number counts whole and as its groups,
+    because `220,284` in a list written without spaces is two numbers."""
+    found: list[Decimal] = []
+    for token in _EVIDENCE_NUMBER.findall(text):
+        candidates = [token.replace(",", "")]
+        if "," in token:
+            candidates += token.split(",")
+        for candidate in candidates:
+            try:
+                found.append(Decimal(candidate))
+            except InvalidOperation:
+                continue
+    return found
+
+
+def _walk_strings(value: object) -> list[str]:
+    """The scalars of a decoded tool result, each as text, so that a newline is
+    a newline again and not the `\\n` of an escaped string."""
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _walk_strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _walk_strings(v)]
+    if value is None or isinstance(value, bool):
+        return []
+    return [str(value)]
+
+
+def _response_texts(record: dict) -> list[str]:
+    """What a successful response said, decoded as far as it can be."""
+    frame = record.get("frame")
+    result = frame.get("result") if isinstance(frame, dict) else None
+    if result is None:
+        try:
+            result = json.loads(record.get("preview") or "")
+        except (json.JSONDecodeError, TypeError):
+            # A truncated preview is still text a number can be read from.
+            return [str(record.get("preview") or "")]
+    if not isinstance(result, dict):
+        return _walk_strings(result)
+    if "structuredContent" in result:
+        return _walk_strings(result["structuredContent"])
+    texts: list[str] = []
+    for part in result.get("content") or []:
+        if isinstance(part, dict) and isinstance(part.get("text"), str):
+            try:
+                texts += _walk_strings(json.loads(part["text"]))
+            except json.JSONDecodeError:
+                texts.append(part["text"])
+    return texts
+
+
+def _matches(actual: Decimal, target: Decimal) -> bool:
+    """Equal, or for a decimal target within one unit of its last place.
+
+    In a wide context: Decimal's default of 28 significant digits rounds a
+    31-digit prime plus 7 to exactly 10^30, which then "matches" the 10^30 a
+    client passed in.
+    """
+    exponent = target.as_tuple().exponent
+    with localcontext() as context:
+        context.prec = 400
+        return actual == target or (
+            isinstance(exponent, int) and exponent < 0
+            and abs(actual - target) < Decimal(1).scaleb(exponent)
+        )
+
+
+def tool_evidence(log_path: Path, accepted: list[str], expected: list[str]) -> bool | None:
+    """Whether accepted tools' successful responses contain an expected answer.
+
+    Every number of the answer must appear, but not necessarily in one
+    response: `ext-coding-hamming` gets its length and its dimension from two
+    calls. Each number is compared on its own, at the answer's precision.
+
+    Reported only. PR #324 made a check like this decide PASS, and replaying
+    the 2026-11-24 run turned 15 of 64 correct, tool-computed results into
+    UNVERIFIED, because it glued neighbouring numbers together and required the
+    whole answer in a single response. Measuring it first says how often a
+    PASS really lacks evidence before anything is gated on it.
+    """
+    if not log_path.exists():
+        return None
+    calls: dict[object, str] = {}
+    seen: list[Decimal] = []
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if record.get("kind") == "tool_call" and record.get("id") is not None:
+            calls[record["id"]] = record.get("tool", "")
+        elif (record.get("kind") == "response" and not record.get("is_error")
+              and calls.get(record.get("id")) in accepted):
+            for text in _response_texts(record):
+                seen += _numbers_in(text)
+    for answer in expected:
+        wanted = _answer_numbers(answer)
+        if wanted and all(any(_matches(a, t) for a in seen) for t in wanted):
+            return True
+    return False
+
+
+def _answer_numbers(answer: str) -> list[Decimal]:
+    """The numbers an expected answer consists of, each read whole: `31,26` is
+    two, `1,844,349,560` is one."""
+    return [Decimal(token.replace(",", "")) for token in _EVIDENCE_NUMBER.findall(answer)]
+
+
 def normalise(text: str) -> str:
     """Strip separators so 1,844,349,560 matches 1844349560."""
     return text.replace(",", "").replace(" ", "").replace("_", "").lower()
@@ -438,6 +565,18 @@ def accepted_tools_for(case: ToolForcingCase, arm: str) -> list[str]:
     return list(case.accepted_tools)
 
 
+
+# A client's answer is a few lines; what can make it long is a CLI's own
+# logging on stderr. The end is where the answer is, so a long one keeps that.
+_ANSWER_KEPT_CHARS = 16_000
+
+
+def _kept_answer(output: str) -> str:
+    if len(output) <= _ANSWER_KEPT_CHARS:
+        return output
+    return "[... earlier output dropped]\n" + output[-_ANSWER_KEPT_CHARS:]
+
+
 def evaluate(case: ToolForcingCase, output: str, log_path: Path, elapsed: float,
              cli: str, arm: str = "full") -> CaseResult:
     flat = normalise(output)
@@ -449,11 +588,15 @@ def evaluate(case: ToolForcingCase, output: str, log_path: Path, elapsed: float,
         if arm != "none" else (0, [], False, False)
     )
 
+    evidence = (tool_evidence(log_path, accepted, case.expected_answers)
+                if arm != "none" else None)
+
     def result(status: str, detail: str, tools: list[str]) -> CaseResult:
         return CaseResult(cli, case.id, status, detail, tools, elapsed, arm, case.domain,
                           answer_correct=answered, tier=case.tier, error_count=error_count,
                           error_categories=error_categories, recovered=recovered,
-                          recovery_response_matches=response_matches)
+                          recovery_response_matches=response_matches,
+                          tool_evidence=evidence, answer=_kept_answer(output))
 
     if not answered and _is_quota_failure(output):
         tail = output.strip()[-160:].replace("\n", " ")
@@ -681,6 +824,13 @@ def main(argv: list[str] | None = None) -> int:
         categories = Counter(category for r in subset for category in r.error_categories)
         print(f"           {recovered} correct after recovery ({matched} response-matched); "
               f"{sum(categories.values())} tool errors {dict(sorted(categories.items()))}")
+        passes = [r for r in subset if r.status == "PASS" and r.tool_evidence is not None]
+        if passes:
+            # Reported, not judged: see tool_evidence. A PASS without evidence
+            # is worth a look at its trace, not a failure.
+            lacking = sorted(r.case_id for r in passes if not r.tool_evidence)
+            print(f"           tool evidence in {len(passes) - len(lacking)}/{len(passes)} passes"
+                  + (f"; without: {', '.join(lacking)}" if lacking else ""))
         if not subset:
             ran_nothing.append(cli)
 

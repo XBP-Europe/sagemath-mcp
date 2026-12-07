@@ -25,7 +25,12 @@ import pytest
 from sagemath_mcp.policy import SecurityViolation
 from sagemath_mcp.security import validate_module
 from tests.cli_integration.extended_cases import ToolForcingCase, cases_for_tier
-from tests.cli_integration.run_extended import evaluate, prepare_trace, read_wire_log
+from tests.cli_integration.run_extended import (
+    evaluate,
+    prepare_trace,
+    read_wire_log,
+    tool_evidence,
+)
 
 CASE = ToolForcingCase(
     id="unit-case",
@@ -606,3 +611,99 @@ def test_tolerated_faults_are_reported_rather_than_swallowed(tmp_path: Path) -> 
     result = evaluate(CASE, "the answer is 42", log, 1.0, "claude")
     assert result.status == "PASS", result.detail
     assert "2 tolerated" in result.detail, result.detail
+
+
+
+# --- Tool evidence: reported, never part of the verdict ----------------------
+
+
+def _framed(call_id: int, structured: dict, *, is_error: bool = False) -> dict:
+    """A response as the proxy records it with full frames: the decoded result."""
+    return {"kind": "response", "id": call_id, "is_error": is_error,
+            "frame": {"result": {"structuredContent": structured}}}
+
+
+def test_evidence_reads_neighbouring_numbers_apart(tmp_path: Path) -> None:
+    """#324 glued `(77031, 350)` into 77031350 and lost a correct Collatz result."""
+    log = _log(tmp_path, [_call(1, "evaluate_sage"),
+                          _framed(1, {"result": None, "stdout": "(77031, 350)\n"})])
+    assert tool_evidence(log, ["evaluate_sage"], ["77031"]) is True
+    assert tool_evidence(log, ["evaluate_sage"], ["77031350"]) is False
+
+
+def test_evidence_may_come_from_several_calls(tmp_path: Path) -> None:
+    """The Hamming case's length and dimension arrive in two responses."""
+    log = _log(tmp_path, [_call(1, "coding_theory_operation"),
+                          _framed(1, {"operation": "length", "result": 31}),
+                          _call(2, "coding_theory_operation"),
+                          _framed(2, {"operation": "dimension", "result": 26})])
+    accepted = ["coding_theory_operation"]
+    assert tool_evidence(log, accepted, ["31,26", "31, 26"]) is True
+    assert tool_evidence(log, accepted, ["31,27"]) is False
+
+
+def test_evidence_reads_an_escaped_newline_as_a_newline(tmp_path: Path) -> None:
+    """In the text form of a result, stdout's newlines are `\\n`, and a number
+    right after one followed the letter `n`, so no number pattern saw it."""
+    text = json.dumps({"stdout": "fwd: 1.6449330668487264\n1.64493306685e+0\n"})
+    log = _log(tmp_path, [_call(1, "evaluate_sage"),
+                          {"kind": "response", "id": 1, "is_error": False,
+                           "frame": {"result": {"content": [{"type": "text", "text": text}]}}}])
+    assert tool_evidence(log, ["evaluate_sage"], ["1.6449330668"]) is True
+
+
+def test_evidence_compares_at_the_answers_precision(tmp_path: Path) -> None:
+    log = _log(tmp_path, [_call(1, "evaluate_sage"),
+                          _framed(1, {"stdout": "lambda_max (nm): 965.923985062"}),
+                          _call(2, "evaluate_sage"),
+                          _framed(2, {"result": "1,844,349,560"})])
+    accepted = ["evaluate_sage"]
+    assert tool_evidence(log, accepted, ["965.92"]) is True
+    # Within one unit of the last place, as for the response-matched count:
+    # 965.9239... is within 0.01 of 965.93, and not of 965.95.
+    assert tool_evidence(log, accepted, ["965.95"]) is False
+    assert tool_evidence(log, accepted, ["1844349560"]) is True
+
+
+def test_evidence_counts_only_successful_accepted_calls(tmp_path: Path) -> None:
+    log = _log(tmp_path, [_call(1, "evaluate_sage"),
+                          _framed(1, {"result": "42"}, is_error=True),
+                          _call(2, "lookup_sage_doc"),
+                          _framed(2, {"result": "42"})])
+    assert tool_evidence(log, ["evaluate_sage"], ["42"]) is False
+    assert tool_evidence(tmp_path / "missing.jsonl", ["evaluate_sage"], ["42"]) is None
+
+
+def test_a_wide_context_keeps_a_long_integer_exact(tmp_path: Path) -> None:
+    """Decimal's default 28 digits round 10^30 + 64 to 10^30, which a client
+    passes in when it asks for the next prime after 10^30."""
+    log = _log(tmp_path, [_call(1, "number_theory_operation"),
+                          _framed(1, {"n": "1000000000000000000000000000000",
+                                      "result": "1000000000000000000000000000057"})])
+    accepted = ["number_theory_operation"]
+    assert tool_evidence(log, accepted, ["1000000000000000000000000000057"]) is True
+    assert tool_evidence(log, accepted, ["1000000000000000000000000000064"]) is False
+
+
+def test_evidence_and_the_answer_are_reported_without_changing_the_verdict(
+    tmp_path: Path,
+) -> None:
+    case = next(c for c in cases_for_tier("standard") if c.id == "ext-ec-conductor")
+    without = _log(tmp_path, [_call(1, "evaluate_sage"),
+                              _response(1, preview='{"result": "2"}')])
+    result = evaluate(case, "The conductor is 5077.", without, 1.0, "codex")
+    assert result.status == "PASS"
+    assert result.tool_evidence is False
+    assert result.answer == "The conductor is 5077."
+    unmeasured = evaluate(case, "5077", without, 1.0, "codex", arm="none")
+    assert unmeasured.tool_evidence is None
+
+
+def test_a_long_answer_keeps_its_end() -> None:
+    from tests.cli_integration.run_extended import _ANSWER_KEPT_CHARS, _kept_answer
+
+    noisy = "log line\n" * 5000 + "Final answer: 5077"
+    kept = _kept_answer(noisy)
+    assert kept.endswith("Final answer: 5077")
+    assert len(kept) < _ANSWER_KEPT_CHARS + 100
+    assert _kept_answer("5077") == "5077"

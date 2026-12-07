@@ -152,6 +152,20 @@ cases, unstructured responses and truncated previews remain unverified. A match
 is supporting evidence, not proof the model used the result: even an output
 field might echo an input. Full traces allow a closer review.
 
+For every case, the summary also reports **tool evidence**. It says whether
+the successful responses of the case's accepted tools, taken together, contain
+every number of the expected answer, each compared on its own at the answer's
+precision. Its line reads `tool evidence in N/M passes`, and it names any pass
+without it. It is reported, never part of the verdict. Look at the trace of a
+pass without evidence; it is not a failure. In the 2026-11-24 and 2026-11-29
+runs, all 131 passes had evidence, and none of 131 answers moved off by a few
+units of their last place did.
+
+`--json-out` also keeps each client's final answer as `answer`. A change to how
+answers are matched can then be replayed against real answers. Codex's output,
+for example, ends with a token count, so "the last number in the answer" is
+not the answer.
+
 Release readiness uses the **strict result**: every case for each selected
 client must pass. A correct answer after an error is reported separately and
 does not change the exit code. If a maintainer chooses to release with a known

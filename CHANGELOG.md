@@ -18,12 +18,31 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   constants as exact rationals: `h = 662607015/10**42`, `c = 299792458`,
   `k_B = 1380649/10**29`, `q_e = 1602176634/10**28`. The charge is `q_e`,
   because `e` is Euler's number. Other `scipy` imports keep their advice.
-
+- **The client release gate reports tool evidence for every case.** Its
+  summary now says how many passes have the expected answer in the responses
+  of the case's own tools. Each number is compared on its own, and the
+  numbers may come from several calls. It is reported, never part of the
+  verdict. In the 2026-11-24 and 2026-11-29 runs, all 131 passes had
+  evidence. `--json-out` also keeps each client's final answer, so a change to
+  how answers are matched can be tried on real answers first.
+- **passagemath pin moved to 10.8.15** (2026-11-30), with its new CAS interface
+  stripped. 10.8.15 backports fixes from SageMath 11.0.beta8 and adds
+  `mathilda`/`Mathilda` to `sage.interfaces.all`, an interpreter interface to
+  the Mathilda CAS that evaluates whatever input string it is given, through a
+  library rather than a subprocess. Three integration tests caught both names
+  as reachable and not covered by the scrub. They are now in
+  `DANGEROUS_BARE_NAMES` beside `Maxima` and `Mathics3`, and the passagemath
+  allowlist and star exports regenerate byte-identical. The `[passagemath]`
+  extra does not install `passagemath-mathilda`, so the names did not resolve
+  on this runtime; they would wherever someone installs it. The whole suite
+  passes on a cold install, and corpus acceptance is 98.9733% of 433,989
+  examples (3,765 refused). Also in the group: coverage 7.18.0 and hypothesis
+  6.170.27.
 - **fastmcp 4.2.7 and a refreshed lock.** Dependabot moves only direct
-  dependencies, so 36 locked packages had fallen behind; a `uv lock --upgrade`
+  dependencies, so 34 locked packages had fallen behind; a `uv lock --upgrade`
   moves them together, 27 of them in the passagemath image: fastmcp and
   fastmcp-slim 4.2.7, cryptography 51.0.1, tornado 6.6.2, certifi 2026.11.20,
-  uvicorn 0.55.0, httpx2 and httpcore2 2.18.0, sse-starlette 3.7.1,
+  uvicorn 0.56.0, httpx2 and httpcore2 2.18.1, sse-starlette 3.7.1,
   pydantic-settings 2.16.4 and pyyaml 6.0.4 among them. fastmcp 4.2.7 resolves
   a percent-encoded or fragment-carrying resource read to the URI its template
   forwards before authorizing it, so `resource://sagemath/session/al%6C` now
@@ -33,6 +52,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   client on both protocol eras and finds none of the first client's workspace.
   CI's pinned uv moves to 0.13.13, which exports `requirements-passagemath.txt`
   identically to 0.13.10.
+
+### Security
+
+- **filelock 4.3.0.** Thirty advisories published 2026-12-04 failed CI's
+  security job on every pull request, against filelock 4.2.1, the Sage
+  image's floor: lock races, stalls and file overwrites in `ReadWriteLock`,
+  `SoftFileLock` and the async locks (5 moderate, among them
+  GHSA-22wc-j8c9-7gxg, an overwrite of victim-owned files through a directory
+  swap; 25 low, some Windows-only). One is fixed in 4.2.12, the rest in 4.3.0.
+  Not reachable: neither the server nor `sage.all` imports filelock, and only
+  virtualenv, tox and python-discovery in the image use it. The floor in
+  `sage-security-floors.txt` moves to 4.3.0, and `uv.lock` to 4.3.3, where
+  filelock is a development dependency only.
 
 ## [0.12.0] - 2026-11-29
 

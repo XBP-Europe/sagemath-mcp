@@ -57,9 +57,12 @@ passagemath = [
     # 10.8.13 (2026-10-11) moved Maxima to 5.50 and added the HiGHS MILP backend.
     # 10.8.14 (2026-11-16) carries backports from SageMath 11.0.beta6, with the
     # passagemath security artifacts byte-identical to 10.8.13's.
+    # 10.8.15 (2026-11-30) backports from SageMath 11.0.beta8 and adds the Mathilda
+    # CAS interface, which the scrub strips (`mathilda`/`Mathilda`); the artifacts
+    # regenerate byte-identical once it does.
     # The security artifacts dispatch to the passagemath set at import
     # (src/sagemath_mcp/_artifacts.py) when this is installed.
-    "passagemath-standard==10.8.14",
+    "passagemath-standard==10.8.15",
 ]
 dev = [
     "pytest>=9.1.1",

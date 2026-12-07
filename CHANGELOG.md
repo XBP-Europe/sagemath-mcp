@@ -19,6 +19,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `k_B = 1380649/10**29`, `q_e = 1602176634/10**28`. The charge is `q_e`,
   because `e` is Euler's number. Other `scipy` imports keep their advice.
 
+- **fastmcp 4.2.7 and a refreshed lock.** Dependabot moves only direct
+  dependencies, so 36 locked packages had fallen behind; a `uv lock --upgrade`
+  moves them together, 27 of them in the passagemath image: fastmcp and
+  fastmcp-slim 4.2.7, cryptography 51.0.1, tornado 6.6.2, certifi 2026.11.20,
+  uvicorn 0.55.0, httpx2 and httpcore2 2.18.0, sse-starlette 3.7.1,
+  pydantic-settings 2.16.4 and pyyaml 6.0.4 among them. fastmcp 4.2.7 resolves
+  a percent-encoded or fragment-carrying resource read to the URI its template
+  forwards before authorizing it, so `resource://sagemath/session/al%6C` now
+  reaches the handler as `all`. That changes nothing here, because the session
+  resource filters on the caller's own identity and `{scope}` only picks a
+  workspace name within it; a new test reads six spellings from a second
+  client on both protocol eras and finds none of the first client's workspace.
+  CI's pinned uv moves to 0.13.13, which exports `requirements-passagemath.txt`
+  identically to 0.13.10.
+
 ## [0.12.0] - 2026-11-29
 
 **The hardening release.** Its main fix closes a hole in the configuration

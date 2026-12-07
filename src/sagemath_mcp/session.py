@@ -96,6 +96,12 @@ _CRASHED_MESSAGE = (
 # stop_sage_session, idle culling or the server stopping. Not a crash: the
 # journal was saved first, and it belongs to whoever starts the workspace next.
 _STOPPED_MESSAGE = "The session was shut down while this computation was running."
+# What a call reports when its workspace was shut down before a worker could
+# start for it. Launching one anyway is what item 109 was: the manager no longer
+# held the session, so nothing would ever have stopped that worker.
+_SHUT_DOWN_BEFORE_START = (
+    "The workspace was shut down before its worker started. Call again to start a new one."
+)
 
 
 # How a namespace was lost, as the refusal of a later read of one of its
@@ -149,14 +155,20 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         self._queued_stdout_chars = 0
 
     async def ensure_started(self) -> None:
+        if self._stopped:
+            raise SageProcessError(_SHUT_DOWN_BEFORE_START)
         if self._process and self._process.returncode is None:
             return
         async with self._startup_lock:
+            # `shutdown` takes this lock too, so a stop that lands while another
+            # caller is launching waits for the launch and then reaps it.
+            if self._stopped:
+                raise SageProcessError(_SHUT_DOWN_BEFORE_START)
             # Re-check under the lock: the loser of the race arrives here after
             # the winner has already launched, and must not launch a second.
             if self._process and self._process.returncode is None:
                 return
-            if self._process is not None and not self._stopped:
+            if self._process is not None:
                 # The worker died between calls -- the OOM killer picks the
                 # biggest process, which may be an idle one -- and took the
                 # namespace with it. Its journal goes too, or culling would
@@ -168,6 +180,10 @@ class SageSession(JournalMixin, WorkerChannelMixin):
                 )
                 self._discard_namespace(_LOST_TO_CRASH)
             await self._launch_worker()
+            if self._stopped:
+                # Shut down during the spawn: the stop is waiting for this lock
+                # and will reap the worker just launched. Hand back nothing.
+                raise SageProcessError(_SHUT_DOWN_BEFORE_START)
 
     async def _launch_worker(self) -> None:
         sage_binary = self.settings.sage_binary
@@ -485,6 +501,10 @@ class SageSession(JournalMixin, WorkerChannelMixin):
 
     async def shutdown(self) -> None:
         self._stopped = True
+        async with self._startup_lock:
+            await self._shutdown_worker()
+
+    async def _shutdown_worker(self) -> None:
         if not self._process or self._process.returncode is not None:
             return
         assert self._process.stdin  # noqa: S101
@@ -533,13 +553,20 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         await self._restart_worker(_LOST_TO_TIMEOUT)
 
     async def _restart_worker(self, reason: str) -> None:
-        await self._terminate_worker()
-        # The namespace died with the worker, so the journal that would rebuild
-        # it goes too. Keeping it (as item 84 deliberately did) let culling save
-        # it and the next call replay it, bringing back the variables a cancel
-        # or a timeout had just reported discarded.
-        self._discard_namespace(reason)
-        await self._launch_worker()
+        async with self._startup_lock:
+            if self._stopped:
+                return
+            await self._terminate_worker()
+            if self._stopped:
+                # A stop landed while the old worker was being killed. Launching
+                # a replacement here started a worker no one would ever stop.
+                return
+            # The namespace died with the worker, so the journal that would rebuild
+            # it goes too. Keeping it (as item 84 deliberately did) let culling save
+            # it and the next call replay it, bringing back the variables a cancel
+            # or a timeout had just reported discarded.
+            self._discard_namespace(reason)
+            await self._launch_worker()
 
     async def _terminate_worker(self) -> None:
         if self._stderr_task:

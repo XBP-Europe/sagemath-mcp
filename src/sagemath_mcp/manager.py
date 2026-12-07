@@ -33,6 +33,12 @@ _NAME_SEPARATOR = "::"
 WORKSPACE_TOKEN_PREFIX = "wsk_"  # noqa: S105 - a prefix, not a credential
 
 
+def workspace_handle(name: str | None) -> str | None:
+    """The server-issued handle a `session` argument is, or None for a name."""
+    candidate = (name or "").strip()
+    return candidate if candidate.startswith(WORKSPACE_TOKEN_PREFIX) else None
+
+
 # Placeholder id a pre-warmed spare carries until a session adopts it and takes
 # its real key. Never used as a storage key or a journal name.
 _WARM_SPARE_ID = "__warm_spare__"
@@ -135,16 +141,15 @@ class SageSessionManager:
         workspace: a caller cannot fabricate a handle to reach another's state,
         so unguessability is the isolation guarantee.
         """
-        candidate = (name or DEFAULT_SESSION_NAME).strip() or DEFAULT_SESSION_NAME
-        if candidate.startswith(WORKSPACE_TOKEN_PREFIX):
-            key = self._aliases.get(candidate)
+        if (handle := workspace_handle(name)) is not None:
+            key = self._aliases.get(handle)
             if key is None:
                 raise SageProcessError(
                     "Unknown or expired workspace handle. Start a workspace with "
                     "start_sage_session to get a valid one."
                 )
             return key
-        return self.key_for(scope, candidate)
+        return self.key_for(scope, (name or "").strip() or DEFAULT_SESSION_NAME)
 
     def mint_workspace_token(self, key: str) -> str:
         """Return the workspace's unguessable portable handle, creating it once."""
@@ -182,15 +187,17 @@ class SageSessionManager:
 
     async def stop(self, scope: str, name: str) -> bool:
         """Shut down one workspace by name or handle. False if it did not exist."""
-        try:
-            key = self.resolve_key(scope, name)
-        except SageProcessError:
-            # An unknown handle names no live workspace, which is what "False"
-            # says. Stopping is idempotent, so this is not an error.
-            return False
         async with self._lock:
+            # Resolved under the lock: a handle resolved before it could be
+            # revoked by a stop that ran while this one waited.
+            try:
+                key = self.resolve_key(scope, name)
+            except SageProcessError:
+                # An unknown handle names no live workspace, which is what
+                # "False" says. Stopping is idempotent, so this is not an error.
+                return False
             session = self._sessions.pop(key, None)
-        self._forget_aliases_for(key)
+            self._forget_aliases_for(key)
         # Stopping is asked for, like a reset: a culled workspace's record goes.
         self._lost_variables.pop(key, None)
         if session is None:
@@ -310,9 +317,11 @@ class SageSessionManager:
         self._warm_tasks[task] = spare
         task.add_done_callback(lambda t: self._warm_tasks.pop(t, None))
 
-    async def get(self, session_id: str) -> SageSession:
+    async def get(self, session_id: str, *, token: str | None = None) -> SageSession:
         adopted = False
         async with self._lock:
+            if token is not None and self.resolve_key("", token) != session_id:
+                raise SageProcessError("Unknown or expired workspace handle.")
             session = self._sessions.get(session_id)
             if session is None:
                 # The ceiling is checked only when creating: an existing session
@@ -387,21 +396,25 @@ class SageSessionManager:
                     )
                     await session.restore_from_journal(journal)
         # Taken only once the session is up, so a launch that fails keeps it.
+        if self._sessions.get(session_id) is not session:
+            raise SageProcessError("The session was stopped while it was starting.")
         if (record := self._lost_variables.pop(session_id, None)) is not None:
             session.inherit_lost_variables(record)
         return session
 
-    async def reset(self, session_id: str) -> None:
-        session = await self.get(session_id)
+    async def reset(self, session_id: str, *, token: str | None = None) -> None:
+        session = await self.get(session_id, token=token)
         await session.reset()
 
-    async def cancel(self, session_id: str) -> None:
-        session = await self.get(session_id)
+    async def cancel(self, session_id: str, *, token: str | None = None) -> None:
+        session = await self.get(session_id, token=token)
         await session.cancel()
 
-    async def interrupt(self, session_id: str) -> bool:
+    async def interrupt(self, session_id: str, *, token: str | None = None) -> bool:
         """Signal a running computation without creating a session if absent."""
         async with self._lock:
+            if token is not None and self.resolve_key("", token) != session_id:
+                raise SageProcessError("Unknown or expired workspace handle.")
             session = self._sessions.get(session_id)
         if session is None:
             return False
@@ -467,6 +480,7 @@ class SageSessionManager:
         async with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
+            self._aliases.clear()
             # Include in-flight spares: a refill cancelled just above may not have
             # finished its own cleanup, so reclaim its worker here too (shutting
             # a session down twice is harmless).

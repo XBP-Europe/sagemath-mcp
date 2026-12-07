@@ -116,11 +116,11 @@ async def evaluate_sage(
 ) -> EvaluateResult:
     """Run SageMath code, preserving state within the caller's MCP session."""
     ctx = runtime.require_context(ctx, "for stateful execution")
-    # Compute the key once and reuse it. Cancelling used to pass ctx.session_id,
-    # which restarts the DEFAULT workspace: cancelling work in 'curves' destroyed
-    # unrelated default state while the curves worker kept running.
-    session_key = runtime.SESSION_MANAGER.resolve_key(runtime.client_scope(ctx, session), session)
-    sage_session = await runtime.SESSION_MANAGER.get(session_key)
+    # A cancel below restarts this session object, never whatever its key names
+    # by then. Cancelling used to pass ctx.session_id, which restarted the DEFAULT
+    # workspace; then the key, which restarted a workspace stopped and started
+    # again meanwhile, wiping the replacement. A stopped object stays stopped.
+    sage_session = await runtime.session_for(ctx, session)
     progress_task = asyncio.create_task(_progress_heartbeat(ctx))
     try:
         worker_result = await sage_session.evaluate(
@@ -131,7 +131,7 @@ async def evaluate_sage(
         )
     except asyncio.CancelledError:
         monitoring.record_failure("cancelled", is_security=False, details="evaluation cancelled")
-        await runtime.SESSION_MANAGER.cancel(session_key)
+        await sage_session.cancel()
         raise
     except TimeoutError as exc:
         # A timeout escaped raw: no monitoring record, and the client saw an

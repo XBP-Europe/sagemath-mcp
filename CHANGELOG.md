@@ -39,6 +39,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `sage-security-floors.txt` moves to 4.3.0, and `uv.lock` to 4.3.3, where
   filelock is a development dependency only.
 
+- **passagemath pin moved to 10.8.15** (2026-11-30), with its new CAS interface
+  stripped. 10.8.15 backports fixes from SageMath 11.0.beta8 and adds
+  `mathilda`/`Mathilda` to `sage.interfaces.all`, an interpreter interface to
+  the Mathilda CAS that evaluates whatever input string it is given, through a
+  library rather than a subprocess. Three integration tests caught both names
+  as reachable and not covered by the scrub. They are now in
+  `DANGEROUS_BARE_NAMES` beside `Maxima` and `Mathics3`, and the passagemath
+  allowlist and star exports regenerate byte-identical. The `[passagemath]`
+  extra does not install `passagemath-mathilda`, so the names did not resolve
+  on this runtime; they would wherever someone installs it. The whole suite
+  passes on a cold install, and corpus acceptance is 98.9733% of 433,989
+  examples (3,765 refused). Also in the group: coverage 7.18.0 and hypothesis
+  6.170.27.
+
 ## [0.12.0] - 2026-11-29
 
 **The hardening release.** Its main fix closes a hole in the configuration

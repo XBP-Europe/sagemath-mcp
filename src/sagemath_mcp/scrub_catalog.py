@@ -171,6 +171,16 @@ DANGEROUS_BARE_NAMES = (
     "Maxima",
     "Mathics3",
     "mathics3",
+    # passagemath 10.8.15 adds `mathilda`/`Mathilda` to `sage.interfaces.all`: an
+    # interpreter interface to the Mathilda CAS, which evaluates whatever input
+    # string it is given -- through a library rather than a subprocess, the same
+    # class as `maxima_lib`. The derivation keeps a name that fails to resolve, so
+    # it flags both, but the baked list comes from monolithic Sage 10.10, which
+    # has neither. Unresolvable under the `[passagemath]` extra, which does not
+    # install `passagemath-mathilda`; a live CAS interface wherever someone does.
+    # A no-op on monolithic Sage, where the names are absent.
+    "Mathilda",
+    "mathilda",
     # passagemath defines this lazy-import startup helper in `sage.misc.
     # lazy_import` (a dangerous-provenance module), so the derivation flags it;
     # monolithic Sage does not define it at all. A bare-name entry (not the

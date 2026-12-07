@@ -12,7 +12,8 @@ roadmap item "passagemath runtime extra" (field survey, 2026-08-24) asked for.
 **Status 2026-10-13:** the gate this evaluation set before recommending
 passagemath (two consecutive releases passing the cold-install smoke gate on
 first try, §"Not blocking" below) was met by 10.8.12 and 10.8.13 (and held by
-10.8.14 on 2026-11-19), and the
+10.8.14 on 2026-11-19, and by 10.8.15 on 2026-12-07 once the scrub covered its
+new CAS interface), and the
 `[passagemath]` extra became the recommended install. The monolithic container
 image stays the route for isolation and the runtime the release is built and
 smoke-tested on.
@@ -228,6 +229,10 @@ depend only on the stdlib and this package, so no porting was needed.
   layout-aware (attribute names by the value's `__module__`, tolerate a
   provenance module that is legitimately absent from the runtime) before a
   passagemath star-exports artifact is generated rather than accepted at 6/15.
+- **Later releases** add names the same way. 10.8.15 brought `mathilda` and
+  `Mathilda`, the Mathilda CAS interface, now in `DANGEROUS_BARE_NAMES` beside
+  `Maxima`, `Mathics3` and `mathics3`; the integration drift tests are what
+  found them.
 - **Baked denylist**: the worker's scrub runs fine (names absent from the
   namespace are simply not there to strip), but the integration test that
   re-derives the list from the installed Sage needs a passagemath variant for
@@ -350,6 +355,14 @@ and the whole suite passed, and corpus acceptance read 98.9730%. **The counter
 stands at two, so the gate is met.** 10.8.14 (2026-11-16, backports from SageMath
 11.0.beta6) made it three on 2026-11-19: security artifacts byte-identical again,
 the whole suite passed on a cold install, and the corpus read 98.9733% of 433,827
-with the same 3,764 refusals. Making passagemath the recommended install
+with the same 3,764 refusals. 10.8.15 (2026-11-30, backports from SageMath
+11.0.beta8) installed and ran cleanly, but three integration tests failed on
+first try, and rightly: it adds `mathilda`/`Mathilda` to `sage.interfaces.all`,
+an interpreter interface to the Mathilda CAS through a library. The drift tests
+caught both names as reachable and uncovered. With them added to
+`DANGEROUS_BARE_NAMES` (§5) the artifacts regenerate byte-identical, the whole
+suite passes, and the corpus reads 98.9733% of 433,989 (3,765 refused). The
+fault was not passagemath's, so the counter is not reset; it does not advance
+either. Making passagemath the recommended install
 path is now a decision rather than a wait; the pin can track stable with a
 one-release lag.

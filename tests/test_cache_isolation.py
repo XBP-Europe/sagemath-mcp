@@ -187,3 +187,48 @@ async def test_monitoring_resource_is_not_stale(python_manager, era):
         second = json.loads((await client.read_resource("resource://sagemath/monitoring/metrics"))[0].text)
 
     assert second["attempts"] > first["attempts"], "monitoring resource served a stale snapshot"
+
+
+_RESPELLED_SESSION_URIS = (
+    "resource://sagemath/session/all",
+    "resource://sagemath/session/al%6C",
+    "resource://sagemath/session/%61%6C%6C",
+    "resource://sagemath/session/all#x",
+    "resource://sagemath/session/owner_ws_5d1",
+    "resource://sagemath/session/owner_ws_5d%31",
+)
+
+
+@pytest.mark.asyncio
+async def test_a_respelled_resource_uri_reaches_no_other_client(python_manager, era):
+    """Another spelling of a resource URI must not cross from one client to another.
+
+    fastmcp 4.2.7 resolves a percent-encoded or fragment-carrying read to the URI
+    the template forwards before it authorizes, so `.../session/al%6C` now reaches
+    the handler as `all`. This server never relied on fastmcp's resource auth:
+    the session resource filters on the caller's own identity, and `{scope}` only
+    picks a workspace name within it. This pins that through fastmcp's own URI
+    handling, on every spelling, whatever a future release decodes.
+    """
+    import json
+
+    from mcp.shared.exceptions import MCPError
+
+    async with Client(server.mcp, mode="legacy" if era == "legacy" else "auto") as owner, \
+            _connect(era) as (other, _):
+        started = await owner.call_tool("start_sage_session", {"name": "owner_ws_5d1"})
+        token = started.data.workspace_token
+        if era == "legacy":
+            # The probe means something only if the owner can see the workspace.
+            mine = (await owner.read_resource("resource://sagemath/session/all"))[0].text
+            assert "owner_ws_5d1" in mine
+
+        for uri in _RESPELLED_SESSION_URIS:
+            try:
+                contents = await other.read_resource(uri)
+            except MCPError:
+                continue  # refused outright is fine; what must not happen is a leak
+            body = "".join(getattr(block, "text", "") for block in contents)
+            assert "owner_ws_5d1" not in body, (uri, body)
+            assert token not in body, (uri, body)
+            assert isinstance(json.loads(body), list)

@@ -18,6 +18,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   constants as exact rationals: `h = 662607015/10**42`, `c = 299792458`,
   `k_B = 1380649/10**29`, `q_e = 1602176634/10**28`. The charge is `q_e`,
   because `e` is Euler's number. Other `scipy` imports keep their advice.
+- **The client release gate reports tool evidence for every case.** Its
+  summary now says how many passes have the expected answer in the responses
+  of the case's own tools. Each number is compared on its own, and the
+  numbers may come from several calls. It is reported, never part of the
+  verdict. In the 2026-11-24 and 2026-11-29 runs, all 131 passes had
+  evidence. `--json-out` also keeps each client's final answer, so a change to
+  how answers are matched can be tried on real answers first.
 
 ### Security
 

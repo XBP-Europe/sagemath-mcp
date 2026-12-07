@@ -15,7 +15,12 @@ from typing import Any
 from fastmcp.exceptions import ToolError
 
 from .config import DEFAULT_SETTINGS, SageSettings
-from .manager import DEFAULT_SESSION_NAME, WORKSPACE_TOKEN_PREFIX, SageSessionManager
+from .manager import (
+    DEFAULT_SESSION_NAME,
+    WORKSPACE_TOKEN_PREFIX,
+    SageSessionManager,
+    workspace_handle,
+)
 
 SETTINGS: SageSettings = DEFAULT_SETTINGS
 SESSION_MANAGER = SageSessionManager(SETTINGS)
@@ -116,7 +121,11 @@ async def resolve_session(client_session_id: str, name: str):
     out of ``server``. Reading the manager here also keeps the lookup late-bound.
     """
     manager = get_session_manager()
-    return await manager.get(manager.resolve_key(client_session_id, name))
+    # A handle is checked again under the manager's lock: a stop can revoke it
+    # while this call waits there, and the call must not then re-create the
+    # stopped workspace in its owner's scope.
+    key = manager.resolve_key(client_session_id, name)
+    return await manager.get(key, token=workspace_handle(name))
 
 
 def require_context[C](ctx: C | None, purpose: str = "") -> C:

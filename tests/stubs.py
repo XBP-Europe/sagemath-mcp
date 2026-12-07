@@ -44,7 +44,7 @@ class StubSession:
 async def _stub_manager(monkeypatch, session: StubSession):
     manager = SageSessionManager(server.DEFAULT_SETTINGS)
 
-    async def fake_get(session_id: str):
+    async def fake_get(session_id: str, **_):
         return session
 
     async def fake_cancel(session_id: str):

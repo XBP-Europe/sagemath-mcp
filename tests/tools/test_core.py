@@ -37,7 +37,7 @@ async def test_evaluate_sage_reports_progress(monkeypatch):
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
 
-    async def fake_get(session_id: str) -> FakeSession:
+    async def fake_get(session_id: str, **_) -> FakeSession:
         return FakeSession()
 
     async def fake_cancel(session_id: str) -> None:
@@ -71,7 +71,7 @@ async def test_evaluate_sage_with_latex(monkeypatch):
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
 
-    async def fake_get(session_id: str) -> FakeSession:
+    async def fake_get(session_id: str, **_) -> FakeSession:
         return FakeSession()
 
     monkeypatch.setattr(runtime.SESSION_MANAGER, "get", fake_get)
@@ -91,17 +91,16 @@ async def test_evaluate_sage_handles_cancel(monkeypatch):
         async def evaluate(self, *args, **kwargs):
             raise asyncio.CancelledError
 
+        async def cancel(self):
+            self.cancelled = True
+
     fake_session = FakeSession()
 
-    async def fake_get(session_id: str) -> FakeSession:
+    async def fake_get(session_id: str, **_) -> FakeSession:
         return fake_session
-
-    async def fake_cancel(session_id: str) -> None:
-        fake_session.cancelled = True
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
     monkeypatch.setattr(runtime.SESSION_MANAGER, "get", fake_get)
-    monkeypatch.setattr(runtime.SESSION_MANAGER, "cancel", fake_cancel)
 
     ctx = FakeContext()
     with pytest.raises(asyncio.CancelledError):
@@ -116,7 +115,7 @@ async def test_evaluate_sage_process_error(monkeypatch):
         async def evaluate(self, *args, **kwargs):
             raise server.SageProcessError("boom")
 
-    async def fake_get(session_id: str) -> FakeSession:
+    async def fake_get(session_id: str, **_) -> FakeSession:
         return FakeSession()
 
     async def fake_cancel(session_id: str) -> None:
@@ -163,7 +162,7 @@ async def test_evaluate_sage_security_violation(monkeypatch):
 
     manager = SageSessionManager(server.DEFAULT_SETTINGS)
 
-    async def fake_get(session_id: str):
+    async def fake_get(session_id: str, **_):
         return ViolatingSession()
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", manager)
@@ -321,7 +320,7 @@ async def test_evaluate_sage_security_violation_branch(monkeypatch):
                 traceback="traceback info",
             )
 
-    async def fake_get(session_id: str):
+    async def fake_get(session_id: str, **_):
         return FakeSession()
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
@@ -346,7 +345,7 @@ async def test_evaluate_sage_non_security_error_branch(monkeypatch):
                 traceback="",
             )
 
-    async def fake_get(session_id: str):
+    async def fake_get(session_id: str, **_):
         return FakeSession()
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
@@ -367,7 +366,7 @@ async def test_evaluate_sage_process_error_with_cause(monkeypatch):
             except OSError:
                 raise server.SageProcessError("worker died") from OSError("broken pipe")
 
-    async def fake_get(session_id: str):
+    async def fake_get(session_id: str, **_):
         return FakeSession()
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
@@ -420,7 +419,7 @@ async def test_evaluate_sage_streaming(monkeypatch):
                     await on_stdout(line)
             return fake_result
 
-    async def fake_get(session_id):
+    async def fake_get(session_id, **_):
         return FakeSession()
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
@@ -460,7 +459,7 @@ async def test_evaluate_sage_streaming_empty_stdout(monkeypatch):
                     await on_stdout(line)
             return fake_result
 
-    async def fake_get(session_id):
+    async def fake_get(session_id, **_):
         return FakeSession()
 
     monkeypatch.setattr(runtime, "SESSION_MANAGER", SageSessionManager(server.DEFAULT_SETTINGS))
@@ -487,7 +486,7 @@ async def test_calculate_expression_with_sage(monkeypatch):
     settings = SageSettings()
     session = SageSession("sage-integration", settings)
 
-    async def fake_get(session_id: str):
+    async def fake_get(session_id: str, **_):
         return session
 
     async def fake_cancel(session_id: str):

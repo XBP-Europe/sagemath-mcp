@@ -6628,3 +6628,109 @@ second start, which returns a different handle.
 ### Status
 
 Fixed 2026-11-29.
+
+## 109. A stopped workspace could leave its Sage worker running — medium — DONE
+
+### What was wrong
+
+Stopping a workspace removes its session from the manager and shuts its worker
+down. Two paths let a worker start anyway, after the stop, on a session the
+manager no longer held:
+
+- **A stop during the launch.** `SageSession.shutdown` found no process while
+  `_launch_worker` was still awaiting the spawn, and returned. The spawn then
+  finished, and `start_sage_session` returned a handle to a workspace that no
+  longer existed. `ensure_started` would also relaunch a stopped session for any
+  late caller.
+- **A stop during a restart.** `cancel_sage_session` and a timeout restart the
+  worker: kill the old one, launch a new one. A stop that landed in between
+  shut down nothing, and the restart launched the new worker regardless.
+
+A worker started this way was outside `max_sessions`, which counts the
+manager's sessions, outside idle culling, which walks them, and outside the
+manager's shutdown. It ran until the server exited.
+
+Measured on 2026-12-07 against `main` (c9074c8) with real Sage 10.10 in the
+`sage-mcp` container, `max_sessions=2` and no warm pool:
+
+```
+                                                      main                      fixed
+cancel_sage_session + stop_sage_session, concurrent   4 workers left of 4       0
+start_sage_session, stopped once registered           6 workers left of 6,      0, each start refused
+                                                      each start got a handle
+sessions the manager held afterwards                  0                         0
+workers left after manager.shutdown() and gc          all                       0
+```
+
+An idle worker holds about 163 MiB resident.
+
+Three related races went with it:
+
+- Cancelling an `evaluate_sage` call restarted whatever its workspace key named
+  by then. If the workspace had been stopped and started again meanwhile, the
+  cancel wiped the new one's variables.
+- A call holding a handle resolved it before waiting for the manager's lock. If
+  the owner stopped the workspace meanwhile, the call re-created it in the
+  owner's scope after the handle had been revoked.
+- The manager's shutdown left the handle table filled.
+
+### Why medium
+
+Only a client that can already reach the server can do it: local by default,
+or one holding the bearer token. It reaches no other client's state. But the
+cancel-and-stop pair is two ordinary tool calls, sent concurrently, and on real
+Sage it left a worker every time. Each one costs about 163 MiB and escapes
+`max_sessions`, the setting an operator uses to bound exactly that memory. A
+few hundred pairs exhaust a typical host, and every client of the server loses
+it. Item 108 (low) cost 157 bytes per call; this costs a whole Sage process per
+pair.
+
+### The fix
+
+- `shutdown` and `_restart_worker` take the session's startup lock, as
+  `ensure_started` does. A stop that lands during a launch waits for it and
+  reaps the worker it started. A restart launches nothing once the session is
+  stopped. `ensure_started` refuses a stopped session: "The workspace was shut
+  down before its worker started. Call again to start a new one."
+- `SageSessionManager.get` refuses to return a session that the manager
+  dropped while it was starting, so no handle is issued for it.
+- `evaluate_sage` cancels the session object it ran on, not whatever its key
+  names when the cancel arrives.
+- `stop` resolves a handle under the manager's lock. `get`, `reset`, `cancel`
+  and `interrupt` check a handle again under the lock and refuse one that was
+  revoked while they waited. The manager's shutdown clears the handle table.
+
+The two session locks cannot deadlock. `evaluate` calls `ensure_started`
+before it takes its own lock. The only path that holds that lock and then takes
+the startup lock is a timeout's restart, and nothing takes them the other way
+round.
+
+Found by an automated review (Codex, PR #339). Its code was right. Its tests
+injected delays to open the windows. The two tests below open them without
+any, and the measurements above come from real Sage. Corrected here: one
+handle check instead of three copies, the comments the PR deleted, and a
+refusal message that does not speak of a computation when none was running.
+
+### How to verify
+
+- `tests/test_workspace_handles.py`:
+  `test_a_cancel_racing_a_stop_leaves_no_untracked_worker` and
+  `test_a_stop_during_launch_leaves_no_untracked_worker` race the real calls,
+  with no injected delay, and check that no worker survives the stop. Both
+  fail on `main`. The PR's own tests cover the related races:
+  `test_stopping_during_startup_does_not_issue_a_handle`,
+  `test_cancelling_old_call_does_not_reset_replacement`,
+  `test_revoked_handle_cannot_reopen_while_waiting_for_manager`,
+  `test_handle_must_match_requested_key` and
+  `test_removed_session_is_not_returned_after_startup`.
+- `tests/test_session.py`: `test_shutdown_blocks_pending_start` and
+  `test_shutdown_during_restart_does_not_launch_worker`.
+- `tests/test_integration.py`:
+  `test_a_cancel_racing_a_stop_leaves_no_sage_worker_behind` is the first row
+  of the table on real Sage, and fails on `main`.
+  `test_cancelled_old_call_preserves_replacement_and_metrics` is the cancel
+  race on real Sage.
+
+### Status
+
+Fixed 2026-12-07 (PR #339).

@@ -13,6 +13,7 @@ unknown handle cannot be fabricated to reach someone else's state.
 
 from __future__ import annotations
 
+import asyncio
 import string
 from pathlib import Path
 
@@ -24,8 +25,102 @@ from sagemath_mcp import runtime, server
 from sagemath_mcp.config import SageSettings
 from sagemath_mcp.errors import SageProcessError
 from sagemath_mcp.manager import DEFAULT_SESSION_NAME, WORKSPACE_TOKEN_PREFIX, SageSessionManager
+from sagemath_mcp.session import SageSession
 
 from .conftest import FakeContext
+
+
+@pytest.mark.asyncio
+async def test_stopping_during_startup_does_not_issue_a_handle(manager, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    launch = SageSession._launch_worker
+    instances = []
+
+    async def delayed_launch(session):
+        instances.append(session)
+        entered.set()
+        await release.wait()
+        await launch(session)
+
+    monkeypatch.setattr(SageSession, "_launch_worker", delayed_launch)
+    ctx = FakeContext("startup-race")
+    start = asyncio.create_task(server.start_sage_session("work", ctx=ctx))
+    await entered.wait()
+    stop = asyncio.create_task(manager.stop(ctx.session_id, "work"))
+    await asyncio.sleep(0)
+    assert instances[0]._stopped
+    release.set()
+    with pytest.raises(SageProcessError):
+        await start
+    assert await stop
+    assert not instances[0].is_alive()
+    assert not manager._aliases
+
+
+@pytest.mark.asyncio
+async def test_cancelling_old_call_does_not_reset_replacement(manager, monkeypatch):
+    ctx = FakeContext("replacement-race")
+    await server.start_sage_session("work", ctx=ctx)
+    key = manager.key_for(ctx.session_id, "work")
+    old = manager._sessions[key]
+    entered = asyncio.Event()
+
+    async def blocked(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(old, "evaluate", blocked)
+    call = asyncio.create_task(server.evaluate_sage("1", session="work", ctx=ctx))
+    await entered.wait()
+    await server.stop_sage_session("work", ctx=ctx)
+    await server.evaluate_sage("keeper = 42", session="work", ctx=ctx)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    result = await server.evaluate_sage("keeper", session="work", ctx=ctx)
+    assert result.result == "42"
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_revoked_handle_cannot_reopen_while_waiting_for_manager(manager):
+    ctx = FakeContext("revocation-race")
+    token = (await server.start_sage_session("work", ctx=ctx)).workspace_token
+    await manager._lock.acquire()
+    try:
+        stop = asyncio.create_task(manager.stop(ctx.session_id, token))
+        await asyncio.sleep(0)
+        call = asyncio.create_task(runtime.resolve_session("other", token))
+        await asyncio.sleep(0)
+    finally:
+        manager._lock.release()
+    assert await stop
+    with pytest.raises(SageProcessError, match="expired"):
+        await call
+    assert not manager._sessions
+
+
+@pytest.mark.asyncio
+async def test_handle_must_match_requested_key(manager):
+    ctx = FakeContext("scope")
+    token = (await server.start_sage_session("work", ctx=ctx)).workspace_token
+    with pytest.raises(SageProcessError, match="expired"):
+        await manager.get("wrong-key", token=token)
+    with pytest.raises(SageProcessError, match="expired"):
+        await manager.interrupt("wrong-key", token=token)
+    await manager.shutdown()
+    with pytest.raises(SageProcessError, match="expired"):
+        manager.resolve_key(ctx.session_id, token)
+
+
+@pytest.mark.asyncio
+async def test_removed_session_is_not_returned_after_startup(manager, monkeypatch):
+    async def detach(session):
+        manager._sessions.pop(session.session_id)
+
+    monkeypatch.setattr(SageSession, "ensure_started", detach)
+    with pytest.raises(SageProcessError, match="stopped"):
+        await manager.get("detached")
 
 
 @pytest.fixture
@@ -375,3 +470,42 @@ async def test_repeated_start_keeps_one_handle_per_workspace(manager):
         assert restarted.workspace_token != first.workspace_token
     finally:
         await manager.shutdown()
+
+
+async def test_a_cancel_racing_a_stop_leaves_no_untracked_worker(manager):
+    """REVIEW_ACTIONS 109. Cancelling restarts the worker; a stop that lands
+    during the restart shut the old worker down, and the restart then launched
+    a new one for a session the manager no longer held. That worker was outside
+    `max_sessions`, culling and shutdown, and lived until the server exited.
+    Against real Sage, two concurrent calls left one every time."""
+    ctx = FakeContext("racer")
+    await server.evaluate_sage("a = 1", session="work", ctx=ctx)
+    session = manager._sessions[manager.key_for(ctx.session_id, "work")]
+    await asyncio.gather(
+        server.cancel_sage_session("work", ctx=ctx),
+        server.stop_sage_session("work", ctx=ctx),
+    )
+    assert not manager._sessions
+    assert not session.is_alive()
+
+
+async def test_a_stop_during_launch_leaves_no_untracked_worker(manager):
+    """REVIEW_ACTIONS 109. A stop that lands while the worker is being spawned
+    found no process to shut down; the spawn then finished, and the start
+    returned a handle to a workspace that no longer existed, its worker running
+    untracked. No delay injected: the window is the spawn itself."""
+    ctx = FakeContext("racer")
+    key = manager.key_for(ctx.session_id, "work")
+    start = asyncio.create_task(server.start_sage_session("work", ctx=ctx))
+    # Polled every loop turn on purpose: an event would need a hook in the code
+    # under test, and the first turn the session exists on is inside the spawn.
+    async with asyncio.timeout(5):
+        while key not in manager._sessions:  # noqa: ASYNC110
+            await asyncio.sleep(0)
+    session = manager._sessions[key]
+    await server.stop_sage_session("work", ctx=ctx)
+    with pytest.raises(SageProcessError, match="shut down"):
+        await start
+    assert not manager._sessions
+    assert not manager._aliases
+    assert not session.is_alive()

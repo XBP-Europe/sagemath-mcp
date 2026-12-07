@@ -106,7 +106,7 @@ async def test_cancel_sage_session_no_context():
 async def test_reset_sage_session(monkeypatch):
     reset_called = False
 
-    async def fake_reset(session_id: str):
+    async def fake_reset(session_id: str, *, token=None):
         nonlocal reset_called
         reset_called = True
 
@@ -124,7 +124,7 @@ async def test_reset_sage_session(monkeypatch):
 async def test_cancel_sage_session(monkeypatch):
     cancel_called = False
 
-    async def fake_cancel(session_id: str):
+    async def fake_cancel(session_id: str, *, token=None):
         nonlocal cancel_called
         cancel_called = True
 

@@ -20,6 +20,7 @@ from ..manager import (
     DEFAULT_SESSION_NAME,
     WORKSPACE_TOKEN_PREFIX,
     SageSessionManager,
+    workspace_handle,
 )
 from ..models import (
     DocumentationLink,
@@ -51,11 +52,6 @@ DOC_LINKS: list[DocumentationLink] = [
 _loggable = loggable_session
 
 
-def _token(name: str) -> str | None:
-    candidate = name.strip()
-    return candidate if candidate.startswith(WORKSPACE_TOKEN_PREFIX) else None
-
-
 @mcp.tool(
     annotations=DISCARDS,
     description="Reset the SageMath session state for the current MCP session",
@@ -67,7 +63,7 @@ async def reset_sage_session(
     """Reset the Sage session associated with the current MCP session."""
     runtime.require_context(ctx, "to reset state")
     key = runtime.SESSION_MANAGER.resolve_key(runtime.client_scope(ctx, session), session)
-    await runtime.SESSION_MANAGER.reset(key, token=_token(session))
+    await runtime.SESSION_MANAGER.reset(key, token=workspace_handle(session))
     return ResetResponse()
 
 
@@ -87,7 +83,7 @@ async def interrupt_sage_session(
     """
     runtime.require_context(ctx, "to interrupt work")
     key = runtime.SESSION_MANAGER.resolve_key(runtime.client_scope(ctx, session), session)
-    interrupted = await runtime.SESSION_MANAGER.interrupt(key, token=_token(session))
+    interrupted = await runtime.SESSION_MANAGER.interrupt(key, token=workspace_handle(session))
     if not interrupted:
         # No worker to signal: either nothing has run yet in this workspace, or
         # it has already exited. Not an error, but say which.
@@ -110,7 +106,7 @@ async def cancel_sage_session(
     """
     runtime.require_context(ctx, "to cancel work")
     key = runtime.SESSION_MANAGER.resolve_key(runtime.client_scope(ctx, session), session)
-    await runtime.SESSION_MANAGER.cancel(key, token=_token(session))
+    await runtime.SESSION_MANAGER.cancel(key, token=workspace_handle(session))
     return ResetResponse(message="Session cancelled and restarted")
 
 

@@ -470,3 +470,42 @@ async def test_repeated_start_keeps_one_handle_per_workspace(manager):
         assert restarted.workspace_token != first.workspace_token
     finally:
         await manager.shutdown()
+
+
+async def test_a_cancel_racing_a_stop_leaves_no_untracked_worker(manager):
+    """REVIEW_ACTIONS 109. Cancelling restarts the worker; a stop that lands
+    during the restart shut the old worker down, and the restart then launched
+    a new one for a session the manager no longer held. That worker was outside
+    `max_sessions`, culling and shutdown, and lived until the server exited.
+    Against real Sage, two concurrent calls left one every time."""
+    ctx = FakeContext("racer")
+    await server.evaluate_sage("a = 1", session="work", ctx=ctx)
+    session = manager._sessions[manager.key_for(ctx.session_id, "work")]
+    await asyncio.gather(
+        server.cancel_sage_session("work", ctx=ctx),
+        server.stop_sage_session("work", ctx=ctx),
+    )
+    assert not manager._sessions
+    assert not session.is_alive()
+
+
+async def test_a_stop_during_launch_leaves_no_untracked_worker(manager):
+    """REVIEW_ACTIONS 109. A stop that lands while the worker is being spawned
+    found no process to shut down; the spawn then finished, and the start
+    returned a handle to a workspace that no longer existed, its worker running
+    untracked. No delay injected: the window is the spawn itself."""
+    ctx = FakeContext("racer")
+    key = manager.key_for(ctx.session_id, "work")
+    start = asyncio.create_task(server.start_sage_session("work", ctx=ctx))
+    # Polled every loop turn on purpose: an event would need a hook in the code
+    # under test, and the first turn the session exists on is inside the spawn.
+    async with asyncio.timeout(5):
+        while key not in manager._sessions:  # noqa: ASYNC110
+            await asyncio.sleep(0)
+    session = manager._sessions[key]
+    await server.stop_sage_session("work", ctx=ctx)
+    with pytest.raises(SageProcessError, match="shut down"):
+        await start
+    assert not manager._sessions
+    assert not manager._aliases
+    assert not session.is_alive()

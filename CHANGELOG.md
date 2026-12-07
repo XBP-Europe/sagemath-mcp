@@ -28,6 +28,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A stopped workspace could leave its Sage worker running.** A stop that
+  landed while the workspace's worker was starting, or while a cancel or a
+  timeout was restarting it, let the start or the restart finish anyway. The
+  worker then ran outside `max_sessions`, idle culling and shutdown until the
+  server exited, at about 160 MiB each. On real Sage, `cancel_sage_session` and
+  `stop_sage_session` sent together did it every time. A stop now waits for a
+  start or restart in progress and reaps what it launched, and a stopped
+  workspace launches nothing. Three related races are closed with it. Cancelling
+  a call no longer wipes its workspace if that was stopped and started again in
+  the meantime. A handle revoked while a call waited can no longer re-create its
+  workspace. The server's shutdown clears its table of handles.
+  `REVIEW_ACTIONS.md` item 109 (medium), found by an automated review.
 - **filelock 4.3.0.** Thirty advisories published 2026-12-04 failed CI's
   security job on every pull request, against filelock 4.2.1, the Sage
   image's floor: lock races, stalls and file overwrites in `ReadWriteLock`,

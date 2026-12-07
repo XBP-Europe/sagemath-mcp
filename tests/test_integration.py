@@ -122,6 +122,23 @@ async def test_cancelled_old_call_preserves_replacement_and_metrics(real_sage_ma
 
 @requires_sage
 @pytest.mark.asyncio
+async def test_a_cancel_racing_a_stop_leaves_no_sage_worker_behind(real_sage_manager):
+    """REVIEW_ACTIONS 109 on real Sage, where it was measured: four
+    cancel-and-stop pairs left four Sage workers that no session held, outside
+    max_sessions, culling and shutdown."""
+    ctx = FakeContext("integration-cancel-stop")
+    await server.evaluate_sage("a = 1", session="work", ctx=ctx)
+    session = real_sage_manager._sessions[real_sage_manager.key_for(ctx.session_id, "work")]
+    await asyncio.gather(
+        server.cancel_sage_session("work", ctx=ctx),
+        server.stop_sage_session("work", ctx=ctx),
+    )
+    assert not real_sage_manager._sessions
+    assert not session.is_alive()
+
+
+@requires_sage
+@pytest.mark.asyncio
 async def test_server_monitoring_resource_with_real_sage(monkeypatch):
     settings = SageSettings(force_python_worker=False)
     manager = SageSessionManager(settings)

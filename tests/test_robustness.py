@@ -206,7 +206,7 @@ class _StubEval:
 
 
 def _readiness_manager(monkeypatch, stub):
-    async def fake_get(key: str):
+    async def fake_get(key: str, **_):
         assert key == server._READINESS_SESSION_KEY
         return stub
 

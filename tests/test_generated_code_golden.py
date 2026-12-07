@@ -181,7 +181,7 @@ async def _capture() -> dict[str, tuple[list, str | None]]:
         session = _RecordingSession()
         manager = SageSessionManager(server.DEFAULT_SETTINGS)
 
-        async def fake_get(_key: str, _session=session):
+        async def fake_get(_key: str, _session=session, **_):
             return _session
 
         manager.get = fake_get  # type: ignore[method-assign]

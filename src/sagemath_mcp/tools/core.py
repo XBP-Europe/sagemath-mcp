@@ -116,7 +116,10 @@ async def evaluate_sage(
 ) -> EvaluateResult:
     """Run SageMath code, preserving state within the caller's MCP session."""
     ctx = runtime.require_context(ctx, "for stateful execution")
-    # Keep the actual session object for cancellation, even if its key is reused.
+    # A cancel below restarts this session object, never whatever its key names
+    # by then. Cancelling used to pass ctx.session_id, which restarted the DEFAULT
+    # workspace; then the key, which restarted a workspace stopped and started
+    # again meanwhile, wiping the replacement. A stopped object stays stopped.
     sage_session = await runtime.session_for(ctx, session)
     progress_task = asyncio.create_task(_progress_heartbeat(ctx))
     try:

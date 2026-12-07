@@ -19,6 +19,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `k_B = 1380649/10**29`, `q_e = 1602176634/10**28`. The charge is `q_e`,
   because `e` is Euler's number. Other `scipy` imports keep their advice.
 
+### Security
+
+- **filelock 4.3.0.** Thirty advisories published 2026-12-04 failed CI's
+  security job on every pull request, against filelock 4.2.1, the Sage
+  image's floor: lock races, stalls and file overwrites in `ReadWriteLock`,
+  `SoftFileLock` and the async locks (5 moderate, among them
+  GHSA-22wc-j8c9-7gxg, an overwrite of victim-owned files through a directory
+  swap; 25 low, some Windows-only). One is fixed in 4.2.12, the rest in 4.3.0.
+  Not reachable: neither the server nor `sage.all` imports filelock, and only
+  virtualenv, tox and python-discovery in the image use it. The floor in
+  `sage-security-floors.txt` moves to 4.3.0, and `uv.lock` to 4.3.3, where
+  filelock is a development dependency only.
+
 ## [0.12.0] - 2026-11-29
 
 **The hardening release.** Its main fix closes a hole in the configuration

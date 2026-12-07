@@ -7,9 +7,37 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **An import of `scipy.constants` is answered with the constants.** Its
+  refusal used to suggest scipy's numerical tools (`numerical_integral`,
+  `find_root`, ...), which say nothing about constants, and Sage's `units`
+  has none either. In the 0.12.0 release gate, Gemini asked for
+  `from scipy.constants import h, c, k` in the Wien-peak case and needed
+  another call to write them out. The refusal now gives the 2019 SI defining
+  constants as exact rationals: `h = 662607015/10**42`, `c = 299792458`,
+  `k_B = 1380649/10**29`, `q_e = 1602176634/10**28`. The charge is `q_e`,
+  because `e` is Euler's number. Other `scipy` imports keep their advice.
+- **The client release gate reports tool evidence for every case.** Its
+  summary now says how many passes have the expected answer in the responses
+  of the case's own tools. Each number is compared on its own, and the
+  numbers may come from several calls. It is reported, never part of the
+  verdict. In the 2026-11-24 and 2026-11-29 runs, all 131 passes had
+  evidence. `--json-out` also keeps each client's final answer, so a change to
+  how answers are matched can be tried on real answers first.
+
 ### Security
 
-- Strengthened session lifecycle isolation during concurrent operations.
+- **filelock 4.3.0.** Thirty advisories published 2026-12-04 failed CI's
+  security job on every pull request, against filelock 4.2.1, the Sage
+  image's floor: lock races, stalls and file overwrites in `ReadWriteLock`,
+  `SoftFileLock` and the async locks (5 moderate, among them
+  GHSA-22wc-j8c9-7gxg, an overwrite of victim-owned files through a directory
+  swap; 25 low, some Windows-only). One is fixed in 4.2.12, the rest in 4.3.0.
+  Not reachable: neither the server nor `sage.all` imports filelock, and only
+  virtualenv, tox and python-discovery in the image use it. The floor in
+  `sage-security-floors.txt` moves to 4.3.0, and `uv.lock` to 4.3.3, where
+  filelock is a development dependency only.
 
 ## [0.12.0] - 2026-11-29
 

@@ -744,6 +744,72 @@ def test_mpmath_and_functools_imports_name_an_alternative():
         validate_code("import mpmath\nmpmath.mp.dps = 50\nmpmath.pi")
 
 
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "from scipy.constants import h, c, k",
+        "import scipy.constants as sc",
+        "from scipy.constants.codata import value",
+    ],
+)
+def test_physical_constants_are_answered_with_their_values(code):
+    """Gemini asked for `from scipy.constants import h, c, k` in the 0.12.0
+    release gate (Wien's peak). The refusal answered with scipy's numerical
+    tools, which say nothing about constants, and it took another call to write
+    them out. Sage's `units` has no constants either."""
+    with pytest.raises(SecurityViolation) as excinfo:
+        validate_code(code)
+    message = str(excinfo.value)
+    assert "Use plain assignments instead" in message, message
+    assert "h = 662607015/10**42" in message, message
+    assert "numerical_integral" not in message, message
+
+
+def test_the_suggested_constants_are_code_the_server_accepts():
+    """Advice the validator would refuse is worse than none. And each value is
+    the 2019 SI definition, exactly."""
+    from fractions import Fraction
+
+    from sagemath_mcp.refusals import import_alternative
+
+    advice = import_alternative("scipy.constants")
+    assignments = advice.split("so ", 1)[1]
+    code = "\n".join(part.strip() for part in assignments.split(","))
+    validate_code(code)
+    exact = {
+        name.strip(): value.strip()
+        for name, value in (part.split("=") for part in assignments.split(","))
+    }
+
+    def rational(text: str) -> Fraction:
+        numerator, _, power = text.partition("/10**")
+        return Fraction(int(numerator), 10 ** int(power)) if power else Fraction(int(text))
+
+    assert {k: rational(v) for k, v in exact.items()} == {
+        "h": Fraction("6.62607015e-34"),
+        "c": Fraction(299792458),
+        "k_B": Fraction("1.380649e-23"),
+        "q_e": Fraction("1.602176634e-19"),
+    }
+    # A suggestion must not overwrite a name the server provides: `e` is
+    # Euler's number, which is why the charge is not called that.
+    from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
+    from sagemath_mcp.symbols import PREDEFINED_SYMBOLS
+
+    offered = ALLOWED_CALLER_NAMES | set(PREDEFINED_SYMBOLS)
+    assert not set(exact) & offered, set(exact) & offered
+
+
+def test_a_dotted_entry_does_not_capture_the_rest_of_its_package():
+    from sagemath_mcp.refusals import import_alternative
+
+    assert "numerical_integral" in import_alternative("scipy")
+    assert "numerical_integral" in import_alternative("scipy.integrate")
+    assert "numerical_integral" in import_alternative("scipy.constantsx")
+    assert import_alternative("scipyx") is None
+
+
 # --- Call-only names --------------------------------------------------------
 
 

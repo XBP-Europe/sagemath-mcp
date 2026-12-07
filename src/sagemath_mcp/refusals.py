@@ -27,6 +27,16 @@ def format_violation(message: str, code: str | None) -> str:
 # from it -- three physics cases were lost to exactly that.
 _IMPORT_ALTERNATIVES: tuple[tuple[str, str], ...] = (
     ("numpy", "SageMath's own arrays: matrix(RDF, ...), vector(RDF, ...), srange"),
+    # Before "scipy", which would otherwise answer it with numerical tools that
+    # have nothing to do with constants. Gemini lost a call to exactly that in
+    # the 0.12.0 release gate (Wien's peak). Sage's `units` has no constants
+    # either, and the 2019 SI defining constants are exact, so exact rationals
+    # keep the arithmetic exact. The charge is `q_e`, not `e`: `e` is Euler's
+    # number, and assigning it would change every later `e` in the session.
+    ("scipy.constants", "plain assignments instead: SageMath has no table of "
+                        "physical constants, and the 2019 SI ones are exact, so "
+                        "h = 662607015/10**42, c = 299792458, "
+                        "k_B = 1380649/10**29, q_e = 1602176634/10**28"),
     ("scipy", "numerical_integral, find_root, desolve_odeint, minimize"),
     ("sympy", "SageMath is a superset: var(), integrate(), solve(), simplify()"),
     ("matplotlib", "plot(), plot3d(), list_plot(), parametric_plot()"),
@@ -170,9 +180,15 @@ LOST_VARIABLE_HINT = (
 
 
 def import_alternative(module: str) -> str | None:
-    root = (module or "").split(".", 1)[0]
+    """The advice for the first entry naming `module` or a package above it.
+
+    A dotted entry is listed before its package, so the more specific advice
+    wins: `scipy.constants` is answered about constants, `scipy.integrate`
+    about scipy in general.
+    """
+    module = module or ""
     for name, advice in _IMPORT_ALTERNATIVES:
-        if root == name:
+        if module == name or module.startswith(name + "."):
             return advice
     return None
 

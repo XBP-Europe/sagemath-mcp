@@ -7,7 +7,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.13.0] - 2026-12-07
+## [0.13.0] - 2026-12-08
 
 **The worker-leak release.** Its main fix: a workspace stopped while its Sage
 worker was starting, or while a cancel or a timeout was restarting it, left

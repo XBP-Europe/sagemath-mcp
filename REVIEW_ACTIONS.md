@@ -6734,3 +6734,94 @@ refusal message that does not speak of a computation when none was running.
 ### Status
 
 Fixed 2026-12-07 (PR #339).
+
+## 110. On Python 3.13 and later, two builtins the allowlist lacks were readable — low — DONE
+
+### What was wrong
+
+Caller code may read a name the allowlist offers, or a name it binds itself.
+`_bound_names` does not ask whether a binding runs, so a name bound in
+`if False:` counts as the caller's. Every name that is live in the worker but
+not offered is therefore withheld: the worker snapshots them at startup and at
+every reseal, and the validator refuses to read a withheld name whatever the
+code binds (item 37).
+
+The snapshot was taken over the keys of the namespace dict. Builtins live one
+level down, in `ns["__builtins__"]`, so a builtin the allowlist did not name was
+neither offered nor withheld. The allowlist is generated in the SageMath 10.10
+image, on Python 3.12. Python 3.13 added two builtins it does not name, and on
+3.13 and 3.14
+
+```python
+if False:
+    _IncompleteInputError = 1
+_IncompleteInputError                    # -> <class '_IncompleteInputError'>
+```
+
+returned the real class, and the same for `PythonFinalizationError`. Read
+directly, without the binding, both were refused.
+
+Item 37 named this sequence for SageMath: an upgrade landing before the
+allowlist is regenerated. A Python upgrade is the same sequence one level down.
+
+Measured with the pure-Python worker on 3.12.16, 3.13.18 and 3.14.4, and on
+real SageMath 11.0.rc0 (Python 3.14.4) with `main`'s artifacts: both accepted
+on 3.13 and 3.14, nothing on 3.12. Namespace names were already safe. On
+SageMath 11.0.rc0 the 25 names its namespace adds to 10.10's were all withheld,
+and so was the pure-Python worker's `fma` on 3.13.
+
+It affected a worker on Python 3.13 or later. The published images and the
+`uvx` launchers run 3.12 and were not affected. An install into a 3.13 or 3.14
+environment was, and SageMath 11.0, which moves to Python 3.14, would have
+been. CI's Sage lanes run 3.12, so the integration test that compares the
+allowlist with the live namespace never saw either name.
+
+### Why low
+
+Both objects are exception classes: `_IncompleteInputError` is the
+`SyntaxError` subclass the REPL raises for unfinished input, and
+`PythonFinalizationError` a `RuntimeError` subclass. Their non-dunder
+attributes are what every exception has, and dunder access stays refused.
+Nothing they reach is not already offered. The finding is the invariant: a
+builtin that a later Python adds would have been reachable the same way until
+the allowlist was regenerated on that Python.
+
+### The fix
+
+- `_withheld_names` covers the builtins as well as the namespace's own keys,
+  leaving dunders to the rules that already refuse them. The reseal takes its
+  snapshot through the same function, so it cannot drift from the startup one.
+- `_restricted_builtins` drops private builtins: a single leading underscore,
+  not a dunder. The allowlist generator skips leading underscores, so no
+  regeneration would ever offer one, and withholding alone would leave
+  `_IncompleteInputError` live for good. Dunders stay, because Sage needs
+  `__import__` (item 18) and `class` needs `__build_class__`.
+
+`PythonFinalizationError` is now withheld and `_IncompleteInputError` is gone.
+On 3.12 neither change removes or withholds anything.
+
+Found by the SageMath 11.0.rc0 trial (2026-12-07):
+`test_the_caller_allowlist_matches_this_sage` named `_IncompleteInputError` as
+live, off the allowlist and not a dunder.
+
+### How to verify
+
+- `tests/test_security_bypass.py`:
+  - `test_a_builtin_off_the_allowlist_is_withheld` adds a stand-in builtin,
+    then reads it after binding it in dead code. It fails on `main` on every
+    Python.
+  - `test_a_reseal_keeps_withholding_the_builtins` checks that the snapshot
+    still covers it after a reseal.
+  - `test_every_live_builtin_is_offered_or_withheld` checks the real
+    interpreter. It fails on `main` under 3.13 and 3.14, which CI's unit jobs
+    run.
+  - `test_restricted_builtins_exclude_private_ones` checks that a private
+    builtin is dropped and `__build_class__` kept.
+- On SageMath 11.0.rc0, `main` returns both classes from the dead-branch
+  spelling. With the fix, `PythonFinalizationError` is refused as "not a name
+  this server offers", `_IncompleteInputError` fails with a `NameError`, and
+  `factor(2^64 + 1)` still gives `274177 * 67280421310721`.
+
+### Status
+
+Fixed 2026-12-08 (PR #351).

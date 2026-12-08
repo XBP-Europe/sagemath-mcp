@@ -7,6 +7,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-08
+
+**The worker-leak release.** Its main fix: a workspace stopped while its Sage
+worker was starting, or while a cancel or a timeout was restarting it, left
+that worker running outside `max_sessions`, idle culling and shutdown, at
+about 160 MiB each. On real Sage, a cancel and a stop sent together did it
+every time. The refusal of a `scipy.constants` import now gives the
+constants; that change in what a call returns makes this a minor release.
+fastmcp moves to 4.2.7 in a refresh of 34 locked packages, the passagemath pin
+to 10.8.15 with its new Mathilda interface stripped, and the Sage image's
+filelock floor to 4.3.0. Tool names, schemas and descriptions are unchanged,
+and so are both allowlists and the generated code. On SageMath 10.10's own
+doctests, the validator gives the same verdict on every example as 0.12.0 did.
+
 ### Changed
 
 - **An import of `scipy.constants` is answered with the constants.** Its

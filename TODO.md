@@ -14,6 +14,26 @@ removed from here once they ship or are decided against.
       talk to CoCalc (hosted Sage). Lead with the doctest-corpus acceptance
       figure — the strongest single credibility claim.
 
+- [ ] **SageMath 11.0 migration.** 11.0.rc0 was trialled on 2026-12-07; re-run
+      on the final image when it ships. On top of the 10.10 recipe (Dockerfile
+      `FROM`, setup scripts, badge, MONOLITHIC figures):
+      - Python moves to 3.14.4 (10.10 has 3.12.3). The allowlist gains `fma`
+        (from `math`, for the pure-Python worker) and the builtin
+        `PythonFinalizationError`, both harmless. `_IncompleteInputError` is
+        no longer offered to caller code (item 110), so it needs nothing.
+      - Denylist +1: `get_include_dirs`, new in `sage.misc.cython`. Correct.
+      - Allowlist +25, all Sage mathematics: Ed25519 (`sage.crypto.ed25519`:
+        `ed25519_sign`, `ed25519_verify`, ... and the `ED25519_*` integers),
+        `TwistedEdwardsCurve` and `TwistedEdwardsPoint` (`ell_edwards`),
+        `root_sum` (`sage.symbolic.rootsum`), and the two above.
+      - Star exports: `modular_decomposition` gains `graph_from_quotient`,
+        `modular_width` and `quotient_graph`;
+        `sage.structure.set_factories_example` gains `TYPE_CHECKING` and
+        `annotations`, typing plumbing that the generator could filter out.
+      - Corpus with regenerated artifacts: 98.8835% of 441,112 examples
+        accepted (379,419 accepted, 4,284 refused). With 10.10's artifacts it
+        was 98.8671%. The rule shape is unchanged.
+
 - [ ] **Reduce Gemini's intermittent client errors** and compare guidance
       changes using the repeated-run method in [TESTING.md](TESTING.md). A
       single run is not evidence that a change reliably reduces retries; the

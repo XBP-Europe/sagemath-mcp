@@ -138,6 +138,28 @@ def test_restricted_builtins_exclude_the_dangerous_ones() -> None:
         assert needed in available, f"{needed} was removed and normal code will break"
 
 
+def test_restricted_builtins_exclude_private_ones(monkeypatch) -> None:
+    """A builtin named `_like_this` is interpreter plumbing, not mathematics.
+
+    Python 3.13 added `_IncompleteInputError`, a SyntaxError subclass the REPL
+    uses. The allowlist generator skips every name with a leading underscore,
+    so no regeneration will ever offer one, and withholding it (item 110) would
+    leave it live for good. Removing it means the object is not there at all.
+    Dunders stay: `__import__` and `__build_class__` are needed by Sage and by
+    `class`.
+    """
+    import builtins
+
+    from sagemath_mcp._sage_worker import _restricted_builtins
+
+    monkeypatch.setattr(builtins, "_private_builtin", object(), raising=False)
+
+    available = _restricted_builtins()
+
+    assert "_private_builtin" not in available
+    assert "__build_class__" in available
+
+
 # Aliasing a forbidden MODULE, which the first alias fix did not cover: it
 # checked forbidden call names only, so `m = os` still handed over the module.
 MODULE_ALIAS_PAYLOADS = [
@@ -1288,6 +1310,87 @@ def test_withholding_does_not_disturb_ordinary_variables() -> None:
     )
     # Shadowing an offered name is still fine: `x` is predefined and allowlisted.
     validate_module(ast.parse("x = 5\nx + 1"), withheld_names=frozenset({"smuggled"}))
+
+
+def _is_dunder(name: str) -> bool:
+    return name.startswith("__") and name.endswith("__")
+
+
+def test_a_builtin_off_the_allowlist_is_withheld(pure_python_worker, monkeypatch) -> None:
+    """Withholding has to reach the builtins, not only the namespace's own keys.
+
+    The withheld snapshot was taken over the keys of the namespace dict. Builtins
+    live one level down, in `ns["__builtins__"]`, so a builtin the allowlist does
+    not offer was neither offered nor withheld, and a binding in a branch that
+    never runs authorized reading it. Python 3.13 added two builtins that the
+    3.12-generated allowlist does not name, and on 3.13 and 3.14
+
+        if False:
+            _IncompleteInputError = 1
+        _IncompleteInputError                -> <class '_IncompleteInputError'>
+
+    returned the real class, and the same for `PythonFinalizationError`. Both
+    are harmless exception classes; the invariant is what broke. A builtin that
+    a later Python adds is reachable the same way until the allowlist is
+    regenerated on that Python. A stand-in name makes this fail on every
+    interpreter, not only on 3.13 and later. (REVIEW_ACTIONS 110.)
+    """
+    import builtins
+
+    worker = pure_python_worker
+    monkeypatch.setattr(builtins, "smuggled_builtin", object(), raising=False)
+    monkeypatch.setattr(worker, "_WITHHELD_NAMES", worker._WITHHELD_NAMES)
+
+    namespace = worker._build_namespace()
+
+    assert "smuggled_builtin" in namespace["__builtins__"], "premise: the builtin is live"
+    assert "smuggled_builtin" in worker._WITHHELD_NAMES
+    result = worker._execute(
+        "if False:\n    smuggled_builtin = 1\nsmuggled_builtin",
+        want_latex=False, capture_stdout=False, namespace=namespace,
+    )
+    assert not result["ok"], "a dead-branch binding authorized a builtin nobody offered"
+    assert "not a name this server offers" in result["error"]["message"]
+
+
+def test_a_reseal_keeps_withholding_the_builtins(pure_python_worker, monkeypatch) -> None:
+    """Every specialised tool call reseals and re-takes the snapshot.
+
+    A snapshot that covered the builtins at startup and dropped them at the
+    first reseal would reopen the gap after any tool call.
+    """
+    import builtins
+
+    worker = pure_python_worker
+    monkeypatch.setattr(builtins, "smuggled_builtin", object(), raising=False)
+    monkeypatch.setattr(worker, "_WITHHELD_NAMES", worker._WITHHELD_NAMES)
+
+    namespace = worker._build_namespace()
+    worker._reseal_namespace(namespace)
+
+    assert "smuggled_builtin" in worker._WITHHELD_NAMES
+
+
+def test_every_live_builtin_is_offered_or_withheld(pure_python_worker, monkeypatch) -> None:
+    """The same invariant on the interpreter running the suite, unpatched.
+
+    CI runs the unit suite on Python 3.12, 3.13 and 3.14. The allowlist is
+    generated in the 3.12 Sage image, so on 3.13 and 3.14 this is the check that
+    sees the builtins it does not name. The integration test that compares the
+    allowlist with the namespace runs only where Sage is, which is 3.12 too.
+    """
+    worker = pure_python_worker
+    monkeypatch.setattr(worker, "_WITHHELD_NAMES", worker._WITHHELD_NAMES)
+
+    namespace = worker._build_namespace()
+
+    loose = sorted(
+        name for name in namespace["__builtins__"]
+        if not _is_dunder(name)
+        and name not in worker.ALLOWED_CALLER_NAMES
+        and name not in worker._WITHHELD_NAMES
+    )
+    assert not loose, f"live builtins neither offered nor withheld: {loose}"
 
 
 @pytest.mark.asyncio

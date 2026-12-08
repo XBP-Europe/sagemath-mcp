@@ -7,6 +7,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **On Python 3.13 and later, two builtins the allowlist lacks were
+  readable.** A name bound in a branch that never runs counts as the caller's,
+  so the worker withholds every live name the allowlist does not offer. It
+  looked only at the namespace's own names, not at its builtins. Python 3.13
+  added `PythonFinalizationError` and `_IncompleteInputError`, which the
+  allowlist, generated on 3.12, does not name, and `if False:
+  _IncompleteInputError = 1` followed by reading the name returned the real
+  class. Both are harmless exception classes; a builtin a later Python adds
+  would have been reachable the same way. The withheld set now covers the
+  builtins, and private builtins (one leading underscore, not a dunder) are
+  removed from what caller code sees. The published images and `uvx`
+  launchers run 3.12 and were not affected; an install on 3.13 or 3.14 was,
+  and SageMath 11.0 (Python 3.14) would have been. Verified on SageMath
+  11.0.rc0. `REVIEW_ACTIONS.md` item 110 (low).
+
 ## [0.13.0] - 2026-12-08
 
 **The worker-leak release.** Its main fix: a workspace stopped while its Sage

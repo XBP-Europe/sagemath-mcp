@@ -358,10 +358,7 @@ def _reseal_namespace(ns: dict[str, Any], introduced: frozenset[str] = frozenset
     _CALLER_BOUND_NAMES.difference_update(introduced)
     global _WITHHELD_NAMES
     _WITHHELD_NAMES = frozenset(
-        name for name in ns
-        if name not in ALLOWED_CALLER_NAMES
-        and name not in _CALLER_BOUND_NAMES
-        and name not in _OFFERED_SHIM_NAMES
+        name for name in _withheld_names(ns) if name not in _CALLER_BOUND_NAMES
     )
 
 
@@ -472,9 +469,18 @@ def _restricted_builtins() -> dict[str, Any]:
     The AST policy blocks these names too; removing them from the namespace is
     what still holds when the policy cannot see the code at all -- which is the
     case for any string handed to sage_eval at runtime.
+
+    Private builtins go too: a name like `_IncompleteInputError` (Python 3.13)
+    is interpreter plumbing, and the allowlist generator skips every leading
+    underscore, so nothing would ever offer one (REVIEW_ACTIONS 110). Dunders
+    stay: Sage needs `__import__` (below) and `class` needs `__build_class__`.
     """
     source = __builtins__ if isinstance(__builtins__, dict) else vars(__builtins__)
-    return {name: value for name, value in source.items() if name not in _DENIED_BUILTINS}
+    return {
+        name: value for name, value in source.items()
+        if name not in _DENIED_BUILTINS
+        and (not name.startswith("_") or name.startswith("__"))
+    }
 
 
 # Runtime errors with a Sage-specific cause a model does not know, and the fix.
@@ -756,9 +762,23 @@ def _withheld_names(ns: dict[str, Any]) -> frozenset[str]:
     Taken once, before any caller code runs. Recomputing it per call would sweep
     up the caller's own variables: they live in this same namespace, so `total`
     would be withheld on the call after the one that created it.
+
+    The builtins are live too. Caller code reads them through
+    `ns["__builtins__"]`, one level below the keys this used to look at, so a
+    builtin the allowlist does not name was neither offered nor withheld, and
+    binding it in a branch that never runs authorized reading it. Python 3.13
+    added two that the allowlist, generated on 3.12, does not name:
+    `PythonFinalizationError`, withheld here, and `_IncompleteInputError`, which
+    `_restricted_builtins` now drops as private (REVIEW_ACTIONS 110).
+    Dunders among the builtins are left to the rules that already cover them:
+    reading one is refused outright, and `_bound_names` never records one.
     """
+    builtin_names = (
+        n for n in ns.get("__builtins__", {})
+        if not (n.startswith("__") and n.endswith("__"))
+    )
     return frozenset(
-        n for n in ns
+        n for n in (*ns, *builtin_names)
         if n not in ALLOWED_CALLER_NAMES and n not in _OFFERED_SHIM_NAMES
     )
 

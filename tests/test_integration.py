@@ -784,10 +784,12 @@ async def test_the_caller_allowlist_matches_this_sage():
 
     # What is live but not allowlisted must be dunders and nothing else. A
     # caller binding is trusted without consulting the allowlist, so anything
-    # sitting in this gap is reachable by binding the name in a branch that
-    # never runs. Dunders are safe there only because reading one is blocked
-    # outright and `_bound_names` refuses to record them; a non-dunder arriving
-    # here in a future Sage would have neither protection.
+    # sitting in this gap would be reachable by binding the name in a branch
+    # that never runs, if the withheld snapshot (`_withheld_names`) did not
+    # refuse it. It covers the namespace and, since item 110, its builtins, so
+    # this check is the second lock -- and the place a new name gets reviewed.
+    # Dunders are safe here because reading one is blocked outright and
+    # `_bound_names` refuses to record them.
     gap = sorted(n for n in live_including_dunders - ALLOWED_CALLER_NAMES - guarded
                  if not n.startswith("__"))
     assert not gap, (

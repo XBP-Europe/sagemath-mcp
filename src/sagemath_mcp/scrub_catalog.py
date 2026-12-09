@@ -143,6 +143,12 @@ DANGEROUS_BARE_NAMES = (
     # that; the ODE solver the solve_ode tool uses is the separate top-level
     # `desolve`, whose own use of maxima is internal to the module and unaffected.
     "desolvers",
+    # `libgiac` is Giac's own evaluator -- `libgiac("...")` runs a Giac program --
+    # offered as a lazy import of the optional `sagemath_giac` package. Absent
+    # from the images this project builds, so it fails to resolve there, but a
+    # Sage with that package installed would hand it over live, and it is the
+    # same capability as `pari` and `libgap` (REVIEW_ACTIONS 112).
+    "libgiac",
     # `latex` and `operator` were here and are not any more. Both were removed
     # for something they carry rather than something they are, and in both cases
     # the thing they carry is refused by name in its own right:

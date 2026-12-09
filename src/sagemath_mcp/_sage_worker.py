@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import contextlib
+import functools
 import io
 import json
 import os
@@ -15,7 +17,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
-from sagemath_mcp import scrub_catalog
+from sagemath_mcp import boundary, scrub_catalog
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
 from sagemath_mcp.policy import SECURITY_POLICY, trusted_policy
@@ -63,15 +65,35 @@ def _guarded_attrcall(name: object, *args: Any, **kwds: Any) -> Any:
     reason = attrcall_attribute_violation(name)
     if reason is not None:
         raise ValueError(f"Blocked attrcall: {reason}")
+    # The screen above refuses anything but an identifier string.
+    attribute = cast(str, name)
     if PURE_PYTHON:
         def _call(obj: Any) -> Any:
-            # The screen above refuses anything but an identifier string.
-            return getattr(obj, cast(str, name))(*args, **kwds)
+            boundary.reach(obj, attribute)
+            return boundary.hold(getattr(obj, attribute)(*args, **kwds), attribute)
 
         return _call
-    from sage.misc.call import attrcall as _sage_attrcall
+    return _bounded_attrcall_class()(attribute, args, kwds)
 
-    return _sage_attrcall(name, *args, **kwds)
+
+@functools.cache
+def _bounded_attrcall_class() -> type:
+    """Sage's `AttrCallObject`, behind the runtime boundary (item 112).
+
+    `attrcall(name)` reads an attribute by a string and is called from inside
+    `map`, `sorted` and friends, where no inserted guard runs. So the object it
+    is applied to passes `reach`, and what it returns passes `hold`. Built once:
+    Sage's equality compares classes, so `attrcall('x') == attrcall('x')` needs
+    both to be the same one.
+    """
+    from sage.misc.call import AttrCallObject
+
+    class BoundedAttrCall(AttrCallObject):
+        def __call__(self, x: Any, *args: Any) -> Any:
+            boundary.reach(x, self.name)
+            return boundary.hold(super().__call__(x, *args), f"attrcall({self.name!r})")
+
+    return BoundedAttrCall
 
 
 def _noop_set_verbose(*args: Any, **kwargs: Any) -> None:
@@ -282,6 +304,9 @@ def _build_namespace() -> dict[str, Any]:
                 file=sys.stderr,
             )
     ns["__builtins__"] = _restricted_builtins()
+    if not PURE_PYTHON:
+        _secure_pari()
+        _install_guarded_sage_eval()
     _strip_forbidden_modules(ns)
     _strip_dangerous_sage_names(ns)
     # The scrub removed Sage's `attrcall` with the rest of `sage.misc.call`,
@@ -304,6 +329,64 @@ def _build_namespace() -> dict[str, Any]:
     global _WITHHELD_NAMES
     _WITHHELD_NAMES = _withheld_names(ns)
     return ns
+
+
+def _secure_pari() -> None:
+    """Switch PARI to its `secure` mode (REVIEW_ACTIONS 112).
+
+    PARI then refuses `system()`, `extern()`, `install()`, writing files and
+    pointing its path defaults elsewhere. Library mode cannot ask the
+    confirmation PARI wants before switching it back off, so caller code cannot
+    undo it either. A second layer: the boundary keeps PARI values out of caller
+    code, and this holds if one gets past it.
+    """
+    try:
+        from sage.libs.pari import pari
+    except ImportError:
+        return
+    # Setting it when it is already set asks for that confirmation too.
+    if not int(pari.default("secure")):
+        pari.default("secure", 1)
+
+
+def _guarded_sage_eval(
+    source: Any, locals: dict[str, Any] | None = None, cmds: str = "",
+    preparse: bool = True,
+) -> Any:
+    """Sage's `sage_eval`, as the generated templates use it, behind the boundary.
+
+    A tool's caller-supplied fragment is validated by the fragment gate and then
+    evaluated by `sage_eval` from a string, so the guards cannot be written into
+    the template around it. This evaluates the same way -- preparsed, against
+    `sage.all`, with the template's locals -- but compiles the guarded tree, and
+    with the builtins caller code gets. Only the form the templates use: one
+    source string, no `cmds`.
+    """
+    if cmds or not isinstance(source, str):
+        raise TypeError("sage_eval here takes a single source string")
+    import sage.all
+    from sage.repl.preparse import preparse as sage_preparse
+
+    text = (sage_preparse(source) if preparse else source).strip(" \t")
+    tree = boundary.guard_tree(ast.parse(text, mode="eval"), text)
+    scope = dict(vars(sage.all))
+    scope["__builtins__"] = _restricted_builtins()
+    return eval(  # noqa: S307 - a fragment the gate validated, guarded as above
+        compile(tree, "<sage_eval>", "eval"), scope, {} if locals is None else locals
+    )
+
+
+def _install_guarded_sage_eval() -> None:
+    """Make `from sage.all import sage_eval`, which every template does, the guarded one.
+
+    Nothing in Sage imports `sage_eval` from `sage.all`; its own callers import
+    it from `sage.misc.sage_eval`, so only the templates see the replacement.
+    """
+    try:
+        import sage.all
+    except ImportError:
+        return
+    sage.all.sage_eval = _guarded_sage_eval
 
 
 def _strip_dangerous_sage_names(ns: dict[str, Any]) -> int:
@@ -475,12 +558,22 @@ def _restricted_builtins() -> dict[str, Any]:
     underscore, so nothing would ever offer one (REVIEW_ACTIONS 110). Dunders
     stay: Sage needs `__import__` (below) and `class` needs `__build_class__`.
     """
-    source = __builtins__ if isinstance(__builtins__, dict) else vars(__builtins__)
-    return {
+    source = vars(builtins)
+    offered = {
         name: value for name, value in source.items()
         if name not in _DENIED_BUILTINS
         and (not name.startswith("_") or name.startswith("__"))
     }
+    # `hasattr` reads an attribute by a runtime string, and a GAP object
+    # evaluates that string as GAP code (item 112).
+    offered["hasattr"] = boundary.guarded_hasattr
+    # The runtime boundary's guards, under names no caller can spell. Every tree
+    # this worker compiles calls them -- the session namespace's code, and a tool
+    # fragment through `_guarded_sage_eval` -- and both run with these builtins.
+    # Not the process's own builtins: anything that lists those, the allowlist
+    # generator among them, would find the guards there.
+    offered.update(boundary.GUARDS)
+    return offered
 
 
 # Runtime errors with a Sage-specific cause a model does not know, and the fix.
@@ -579,7 +672,11 @@ def _values_called(
         if tree is None:
             continue
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            # The boundary's own guard calls are calls too; they name no variable.
+            if (
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id not in boundary.GUARDS
+            ):
                 name = node.func.id
                 value = namespace.get(name)
                 if name in namespace and f"{type(value).__name__}'" in text:
@@ -868,7 +965,11 @@ def _split_code(
     # so the *next* call can read them too -- which is what makes a session a
     # session rather than a sequence of snippets.
     injects = injects_session_names(module)
-    ast.fix_missing_locations(module)
+    # Validated: now the runtime boundary (item 112), on exactly what will run.
+    # The validator judged the source; the guards judge the values it produces,
+    # which is the only place an interpreter object handed back by an offered
+    # method can be seen.
+    module = boundary.guard_tree(module, code)
     # `bound_here` rides along so _execute can hand it to the reseal.
     if module.body and isinstance(module.body[-1], ast.Expr):
         prefix = ast.Module(
@@ -1040,6 +1141,11 @@ def _execute(
     except Exception as exc:
         return _error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
 
+    # A namespace without builtins would get the interpreter's own from exec --
+    # `open`, `eval` and all -- and none of the boundary's guards, which every
+    # compiled tree calls. The worker's namespaces always carry the restricted
+    # set; this makes that true of any namespace handed in.
+    namespace.setdefault("__builtins__", _restricted_builtins())
     before_trusted = frozenset(namespace) if trusted else frozenset()
     before_execution = set(namespace) if compiled.injects and not trusted else set()
     # Declare the symbol-shaped free names the validator approved, so `w + 1`

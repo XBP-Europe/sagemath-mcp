@@ -12,8 +12,11 @@ from sagemath_mcp.policy import SECURITY_POLICY, SecurityViolation
 
 
 def _run_split(code: str):
+    from sagemath_mcp._sage_worker import _restricted_builtins
+
     compiled = _split_code(code)
-    namespace: dict[str, object] = {"__builtins__": __builtins__}
+    # The builtins the worker runs compiled code with: they carry the guards.
+    namespace: dict[str, object] = {"__builtins__": _restricted_builtins()}
     exec(compile(compiled.prefix, "<test>", "exec"), namespace)
     result = None
     if compiled.is_expr and compiled.tail is not None:
@@ -853,24 +856,6 @@ def test_symbol_auto_declaration_computes_and_respects_session():
     typo = _sage_worker._execute("sinn(x)", want_latex=False, capture_stdout=False,
                                  namespace=_sage_worker._build_namespace(), trusted=False)
     assert typo["ok"] is False
-
-
-def test_guarded_attrcall_delegates_to_sage_when_available(monkeypatch):
-    import sys
-    import types
-
-    from sagemath_mcp import _sage_worker
-
-    real = types.SimpleNamespace(
-        attrcall=lambda name, *args, **kwds: ("sage-attrcall", name, args, kwds)
-    )
-    monkeypatch.setitem(sys.modules, "sage", types.SimpleNamespace(misc=None))
-    monkeypatch.setitem(sys.modules, "sage.misc", types.SimpleNamespace(call=real))
-    monkeypatch.setitem(sys.modules, "sage.misc.call", real)
-    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", False)
-    assert _sage_worker._guarded_attrcall("degree", 2) == (
-        "sage-attrcall", "degree", (2,), {},
-    )
 
 
 def test_attrcall_is_usable_end_to_end_in_a_session(monkeypatch):
@@ -1817,3 +1802,216 @@ def test_worker_bounds_protocol_responses_without_losing_small_metadata(monkeypa
     assert limited["names"] == ["x"] and limited["symbols"] == []
     oversized["names"] = ["x" * 1000]
     assert "names" not in json.loads(worker._encode_response(oversized))
+
+
+# --- item 112: the runtime boundary around interpreter objects -----------------
+
+
+def _bind(worker, namespace, **values):
+    """Put values in the namespace the way a session that bound them would."""
+    namespace.update(values)
+    worker._CALLER_BOUND_NAMES.update(values)
+
+
+def test_the_worker_shows_an_interpreter_value_and_refuses_its_methods(
+    pure_python_worker,
+) -> None:
+    from tests.test_boundary import Curve
+
+    worker = pure_python_worker
+    namespace = worker._build_namespace()
+    _bind(worker, namespace, curve=Curve())
+
+    shown = worker._execute("curve.pari_curve()", False, True, namespace)
+    assert shown["ok"] is True and shown["result"] == "<Gen value>"
+
+    for code in (
+        "curve.pari_curve().Strexpand('x')",
+        "curve.pari_curve() + 'payload'",
+        "hasattr(curve.pari_curve(), 'Strexpand')",
+        "list(map(max, map(type(curve).pari_curve, [curve]), ['payload']))",
+    ):
+        refused = worker._execute(code, False, True, namespace)
+        assert refused["ok"] is False, code
+        assert refused["error"]["type"] == "SecurityViolation", (code, refused)
+    assert worker._execute("curve.order()", False, True, namespace)["result"] == "6"
+
+
+def test_the_previous_result_is_the_view_not_the_object(pure_python_worker) -> None:
+    from sagemath_mcp.boundary import InterpreterView
+    from tests.test_boundary import Curve
+
+    worker = pure_python_worker
+    namespace = worker._build_namespace()
+    _bind(worker, namespace, curve=Curve())
+    worker._execute("curve.pari_curve()", False, True, namespace)
+    assert isinstance(namespace["_"], InterpreterView)
+
+
+def test_generated_code_is_guarded_too(pure_python_worker) -> None:
+    """A tool fragment is interpolated into its template, so the template is guarded."""
+    from tests.test_boundary import Curve
+
+    worker = pure_python_worker
+    namespace = worker._build_namespace()
+    namespace["curve"] = Curve()
+    response = worker._execute(
+        "curve.pari_curve() + 'payload'", False, True, namespace, trusted=True
+    )
+    assert response["error"]["type"] == "SecurityViolation"
+
+
+def test_a_format_field_reading_an_attribute_is_refused_in_the_worker(
+    pure_python_worker,
+) -> None:
+    worker = pure_python_worker
+    namespace = worker._build_namespace()
+    refused = worker._execute("'{0.real}'.format(1)", False, True, namespace)
+    assert refused["error"]["type"] == "SecurityViolation"
+    assert worker._execute("'{0}'.format(1)", False, True, namespace)["result"] == "'1'"
+
+
+def test_caller_builtins_carry_the_guards(pure_python_worker) -> None:
+    from sagemath_mcp import boundary
+
+    builtins_for_callers = pure_python_worker._restricted_builtins()
+    assert builtins_for_callers["hasattr"] is boundary.guarded_hasattr
+    for name, guard in boundary.GUARDS.items():
+        assert builtins_for_callers[name] is guard
+
+
+def test_the_number_called_hint_still_names_the_variable(pure_python_worker) -> None:
+    """The guards wrap the callee; the hint must look through them."""
+    worker = pure_python_worker
+    namespace = worker._build_namespace()
+    worker._execute("N = 10", False, True, namespace)
+    response = worker._execute("N(2)", False, True, namespace)
+    assert "`N` holds 10" in response["error"]["message"]
+
+
+def test_attrcall_holds_what_it_returns_and_reaches_nothing_it_should_not(
+    pure_python_worker,
+) -> None:
+    from tests.test_boundary import Curve, Gen
+
+    worker = pure_python_worker
+    namespace = worker._build_namespace()
+    _bind(worker, namespace, curve=Curve(), gen=Gen())
+    shown = worker._execute("attrcall('pari_curve')(curve)", False, True, namespace)
+    assert shown["result"] == "<Gen value>"
+    # A raw interpreter value that leaked some other way is still not reached.
+    with pytest.raises(SecurityViolation):
+        worker._guarded_attrcall("Strexpand")(Gen())
+
+
+def test_attrcall_on_sage_holds_and_reaches(monkeypatch) -> None:
+    """The Sage branch: Sage's AttrCallObject, behind the same two guards."""
+    from sagemath_mcp import _sage_worker as worker
+    from tests.test_boundary import Curve, Gen
+
+    class AttrCallObject:
+        def __init__(self, name, args, kwds):
+            self.name, self.args, self.kwds = name, args, kwds
+
+        def __call__(self, x, *args):
+            return getattr(x, self.name)(*(self.args + args), **self.kwds)
+
+        def __eq__(self, other):
+            return self.__class__ == other.__class__ and self.__dict__ == other.__dict__
+
+    call_module = types.ModuleType("sage.misc.call")
+    call_module.AttrCallObject = AttrCallObject
+    monkeypatch.setitem(sys.modules, "sage.misc.call", call_module)
+    monkeypatch.setattr(worker, "PURE_PYTHON", False)
+    # Built once per process: drop a class from Sage or another stand-in.
+    worker._bounded_attrcall_class.cache_clear()
+
+    held = worker._guarded_attrcall("pari_curve")(Curve())
+    assert repr(held) == "<Gen value>"
+    # Sage's own object -- sort keys, equality and family mapping are Sage's.
+    degree = worker._guarded_attrcall("order", 2, key=1)
+    assert isinstance(degree, AttrCallObject)
+    assert (degree.name, degree.args, degree.kwds) == ("order", (2,), {"key": 1})
+    # Sage's equality compares classes: one class, so equal calls stay equal.
+    assert worker._guarded_attrcall("order", 2, key=1) == degree
+    worker._bounded_attrcall_class.cache_clear()
+    with pytest.raises(SecurityViolation):
+        worker._guarded_attrcall("Strexpand")(Gen())
+
+
+def _fake_sage_all(monkeypatch):
+    package = types.ModuleType("sage")
+    sage_all = types.ModuleType("sage.all")
+    package.all = sage_all
+    monkeypatch.setitem(sys.modules, "sage", package)
+    sage_all.sage_eval = lambda *args, **kwargs: "the unguarded one"
+    preparse_module = types.ModuleType("sage.repl.preparse")
+    preparse_module.preparse = lambda source: source.replace("^", "**")
+    monkeypatch.setitem(sys.modules, "sage.all", sage_all)
+    monkeypatch.setitem(sys.modules, "sage.repl.preparse", preparse_module)
+    return sage_all
+
+
+def test_the_templates_sage_eval_is_guarded(monkeypatch) -> None:
+    """Tool fragments reach Sage through `sage_eval`, which evaluates a string."""
+    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp.boundary import InterpreterView
+    from tests.test_boundary import Curve
+
+    sage_all = _fake_sage_all(monkeypatch)
+    worker._install_guarded_sage_eval()
+    guarded = sage_all.sage_eval
+    assert guarded is worker._guarded_sage_eval
+
+    assert guarded("2^3") == 8
+    assert isinstance(guarded("E.pari_curve()", locals={"E": Curve()}), InterpreterView)
+    assert guarded(" E.order()", {"E": Curve()}, preparse=False) == 6
+    with pytest.raises(SecurityViolation):
+        guarded("E.pari_curve() + 'payload'", locals={"E": Curve()})
+    # The fragment sees caller builtins, not the worker's own.
+    with pytest.raises(NameError):
+        guarded("open")
+    with pytest.raises(TypeError):
+        guarded(["cmds", "1"])
+    with pytest.raises(TypeError):
+        guarded("1", cmds="x = 1")
+
+
+def test_the_worker_switches_pari_to_secure_mode(monkeypatch) -> None:
+    """PARI's own `secure` default refuses system(), extern(), writes and install()."""
+    from sagemath_mcp import _sage_worker as worker
+
+    class Pari:
+        def __init__(self, secure):
+            self.secure = secure
+            self.calls = []
+
+        def default(self, name, value=None):
+            self.calls.append((name, value))
+            if value is None:
+                return self.secure
+            self.secure = value
+            return None
+
+    pari_module = types.ModuleType("sage.libs.pari")
+    monkeypatch.setitem(sys.modules, "sage.libs.pari", pari_module)
+
+    pari_module.pari = Pari(0)
+    worker._secure_pari()
+    assert pari_module.pari.secure == 1
+
+    # Already secure: setting it again would ask PARI for a confirmation it
+    # cannot get in library mode, so it is left alone.
+    pari_module.pari = Pari(1)
+    worker._secure_pari()
+    assert pari_module.pari.calls == [("secure", None)]
+
+
+def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> None:
+    from sagemath_mcp import _sage_worker as worker
+
+    monkeypatch.setitem(sys.modules, "sage", None)
+    monkeypatch.setitem(sys.modules, "sage.libs.pari", None)
+    monkeypatch.setitem(sys.modules, "sage.all", None)
+    worker._secure_pari()
+    worker._install_guarded_sage_eval()

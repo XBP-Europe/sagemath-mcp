@@ -32,6 +32,26 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sent; PyPI saw the address and the time of the start. `sagemath-mcp` now sets
   FastMCP's `check_for_updates` to `"off"` before the server starts, whatever
   `FASTMCP_CHECK_FOR_UPDATES` says. `REVIEW_ACTIONS.md` item 111 (low).
+- **Offered methods handed caller code the objects of other interpreters.**
+  `E.pari_curve()`, `K.pari_nf()`, `G.gap()`, `x._maxima_()`, `x._sympy_()` and
+  similar return a PARI, GAP, interface or SymPy object, and those objects run
+  their interpreter's own commands: a PARI method read the worker's environment,
+  a Python string meeting a PARI object was parsed as GP, every GAP global was a
+  method of every GAP object, `hasattr` on one handed GAP a string to evaluate,
+  and SymPy evaluates string arguments. The worker now inserts runtime guards
+  after validation, into caller code, generated code and tool fragments alike:
+  such an object is shown as the text it prints and every other use is refused,
+  with advice naming the Sage method that does the same. `hasattr`, `attrcall`
+  and referenced methods are covered, and a format field that reads an attribute
+  (`"{0.real}".format(z)`) is refused. PARI runs in its `secure` mode; the
+  worker no longer inherits the server's environment, only the variables that
+  run Python and Sage; and `libgiac`, Giac's evaluator, is no longer offered.
+  `REVIEW_ACTIONS.md` item 112 (critical).
+- **A class pattern read attributes past every attribute rule.**
+  `case object(__class__=c)` read a dunder the dunder rule refuses everywhere
+  else. Class patterns with keyword sub-patterns are refused; `case int():`,
+  `case str(s):` and sequence patterns are unaffected. `REVIEW_ACTIONS.md`
+  item 113 (critical).
 
 ## [0.13.0] - 2026-12-08
 

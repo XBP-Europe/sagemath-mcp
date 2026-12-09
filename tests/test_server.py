@@ -221,3 +221,34 @@ def test_the_listen_setting_is_skipped_where_fastmcp_lacks_it() -> None:
     newer = NewerSettings()
     app._disable_listen_streams(newer)
     assert newer.enable_subscriptions_listen is False
+
+
+def test_main_switches_off_fastmcp_update_check(monkeypatch):
+    """PRIVACY.md promises no update checks and no outbound connections.
+
+    fastmcp's startup banner asks pypi.org for fastmcp's newest release unless
+    its `check_for_updates` setting is "off", and caches the answer under its
+    data directory (REVIEW_ACTIONS 111). The banner runs inside `mcp.run`, so
+    the stand-in runs the real banner where `mcp.run` would have.
+    """
+    import fastmcp
+    from fastmcp.utilities import cli as fastmcp_cli
+    from fastmcp.utilities import version_check
+
+    monkeypatch.setattr(fastmcp.settings, "check_for_updates", "stable")
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("fastmcp asked PyPI for its newest version")
+
+    monkeypatch.setattr(version_check, "get_latest_version", no_network)
+    ran = []
+
+    def run(**kwargs):
+        fastmcp_cli.log_server_banner(server.mcp)
+        ran.append(kwargs["transport"])
+
+    monkeypatch.setattr(server.mcp, "run", run)
+    monkeypatch.setattr(runtime, "anchor_to_process", lambda: "anchored")
+    server.main(["--transport", "stdio"])
+    assert ran == ["stdio"]
+    assert fastmcp.settings.check_for_updates == "off"

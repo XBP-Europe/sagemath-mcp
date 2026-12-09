@@ -289,6 +289,16 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - CLI entry
 
     logging.basicConfig(level=getattr(logging, args.log_level.upper(), logging.INFO))
 
+    # PRIVACY.md promises no update checks and no outbound connections, but
+    # fastmcp's startup banner asks pypi.org for fastmcp's newest release (at
+    # most every 12 hours, caching the answer under its data directory) unless
+    # this is "off". Set here rather than through the environment, so a
+    # FASTMCP_CHECK_FOR_UPDATES left in a user's shell cannot turn it back on
+    # (REVIEW_ACTIONS 111).
+    from fastmcp import settings as fastmcp_settings
+
+    fastmcp_settings.check_for_updates = "off"
+
     transport_kwargs: dict[str, Any] = {}
     if args.transport == "stdio":
         # One client for the life of the process, so the process is its

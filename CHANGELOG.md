@@ -23,6 +23,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   launchers run 3.12 and were not affected; an install on 3.13 or 3.14 was,
   and SageMath 11.0 (Python 3.14) would have been. Verified on SageMath
   11.0.rc0. `REVIEW_ACTIONS.md` item 110 (low).
+- **The server asked PyPI for FastMCP's newest version at startup.**
+  `PRIVACY.md` and the Claude plugin's README say the server makes no update
+  checks and opens no network connections, but FastMCP's startup banner fetched
+  `https://pypi.org/pypi/fastmcp/json` (at most every 12 hours) and cached the
+  answer under FastMCP's data directory. It did so in every release since
+  `PRIVACY.md` was written (0.9.5) and on every install route. No user data was
+  sent; PyPI saw the address and the time of the start. `sagemath-mcp` now sets
+  FastMCP's `check_for_updates` to `"off"` before the server starts, whatever
+  `FASTMCP_CHECK_FOR_UPDATES` says. `REVIEW_ACTIONS.md` item 111 (low).
 
 ## [0.13.0] - 2026-12-08
 

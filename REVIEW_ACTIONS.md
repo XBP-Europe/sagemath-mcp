@@ -6825,3 +6825,57 @@ live, off the allowlist and not a dunder.
 ### Status
 
 Fixed 2026-12-08 (PR #351).
+
+## 111. The server asked PyPI for FastMCP's newest version at startup — low — DONE
+
+### What was wrong
+
+`PRIVACY.md` says the server contains no update checks and makes no outbound
+network connections; the Claude plugin's README says it opens no network
+connections. FastMCP, the framework the server is built on, shows a banner when
+a server starts, on stdio and HTTP alike, and the banner first calls
+`check_for_newer_version()`. Unless FastMCP's `check_for_updates` setting is
+`"off"` (its default is `"stable"`), that fetches
+`https://pypi.org/pypi/fastmcp/json`, at most once every 12 hours, and writes
+the answer to `version_cache.json` under FastMCP's data directory
+(`~/.local/share/fastmcp` on Linux).
+
+`main()` never set it. FastMCP 4.0.8, the oldest version the package allows,
+already had the check, and 0.9.5, the first release with `PRIVACY.md`, locked
+4.1.0, so the statement was untrue from the day it was written, on every
+install route: the images, `uvx`, pip, conda-forge and the desktop bundle.
+
+Found 2026-12-09 while checking the 0.13.0 conda-forge package: the server's
+log showed `HTTP Request: GET https://pypi.org/pypi/fastmcp/json`.
+
+### Why low
+
+The request carries nothing of the user's: no code, no results, no session
+data. PyPI learns the address the server runs from and when it started, and
+the cache file holds only FastMCP's latest version number. The finding is a
+published privacy statement that was not true.
+
+### The fix
+
+`main()` sets FastMCP's `check_for_updates` to `"off"` before the server
+starts. It is set in code rather than through the environment, so a
+`FASTMCP_CHECK_FOR_UPDATES` left in a user's shell cannot turn the check back
+on. The banner itself is unchanged. `PRIVACY.md` now names the check and says
+that releases up to 0.13.0 left it on.
+
+### How to verify
+
+- `tests/test_server.py::test_main_switches_off_fastmcp_update_check` runs
+  `main()` with `check_for_updates` set to `"stable"`, lets the real FastMCP
+  banner run where `mcp.run` would have, and fails if FastMCP asks PyPI for a
+  version. It fails on `main`.
+- On conda-forge's SageMath 10.10 (Python 3.12.16, FastMCP 4.2.7), started
+  unactivated over stdio: the released 0.13.0 package logged one request to
+  `pypi.org/pypi/fastmcp/json` and wrote `version_cache.json`; with the fix
+  there was no request and no file. Both passed the same probe: 40 tools,
+  `factor`, `integrate_expression`, state kept across calls,
+  `next_prime(10^30)`, and `import os` refused.
+
+### Status
+
+Fixed 2026-12-09.

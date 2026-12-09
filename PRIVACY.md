@@ -10,6 +10,11 @@ Nothing. The server contains no telemetry, analytics or update checks, and makes
 no outbound network connections. `lookup_sage_doc` returns documentation links;
 it does not fetch them.
 
+FastMCP, the framework the server is built on, asks PyPI for its own newest
+release when a server starts. sagemath-mcp switches that check off, whatever
+`FASTMCP_CHECK_FOR_UPDATES` says. Releases up to and including 0.13.0 left it
+on; see [REVIEW_ACTIONS.md](REVIEW_ACTIONS.md) item 111.
+
 Installing it does use the network, through the tool you install with: `uv` or
 `pip` download the package and the Sage runtime from PyPI, conda from
 conda-forge, and Docker the image from GitHub Container Registry. Those services'

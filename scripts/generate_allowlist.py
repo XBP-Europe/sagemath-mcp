@@ -172,7 +172,13 @@ def main() -> int:
         )
 
     names = set(caller_names)
-    names |= {name for name in _restricted_builtins() if not name.startswith("_")}
+    # Only names a caller can write: the restricted builtins also carry the
+    # runtime boundary's guards, bound under dotted names precisely so that no
+    # caller spelling reaches them (REVIEW_ACTIONS 112).
+    names |= {
+        name for name in _restricted_builtins()
+        if not name.startswith("_") and name.isidentifier()
+    }
     # The pure-Python worker used by the unit suite preloads `from math import *`,
     # so log10, comb and friends are legitimate names there. Including them keeps
     # one allowlist valid for both runtimes; they are ordinary maths either way.

@@ -1,0 +1,413 @@
+"""The runtime boundary around interpreter objects (REVIEW_ACTIONS item 112).
+
+Stand-ins carry the module and class names of the real interpreter classes, which
+is all the boundary matches on, so this runs without Sage. The worker-level and
+real-Sage checks are in test_sage_worker.py and test_integration.py.
+"""
+
+from __future__ import annotations
+
+import ast
+import operator
+
+import pytest
+
+from sagemath_mcp import boundary
+from sagemath_mcp.policy import SecurityViolation
+
+
+def _interpreter_class(module: str, name: str) -> type:
+    cls = type(name, (), {"__repr__": lambda self: f"<{name} value>"})
+    cls.__module__ = module
+    return cls
+
+
+Gen = _interpreter_class("cypari2.gen", "Gen")
+GapElement = _interpreter_class("sage.libs.gap.element", "GapElement")
+SymPyBasic = _interpreter_class("sympy.core.basic", "Basic")
+InterfaceElement = _interpreter_class("sage.interfaces.interface", "InterfaceElement")
+
+
+class GapList(GapElement):  # type: ignore[misc, valid-type]
+    """A subclass Sage might define later: matched through the MRO."""
+
+
+class Curve:
+    """An ordinary object with a method that hands back an interpreter value."""
+
+    def pari_curve(self):
+        return Gen()
+
+    def order(self):
+        return 6
+
+
+def _run(code: str, **names):
+    """Validate nothing; guard and run *code*, as the worker does after validation."""
+    tree = boundary.guard_tree(ast.parse(code), code)
+    namespace = {"__builtins__": {**__builtins__, **boundary.GUARDS}} if isinstance(
+        __builtins__, dict
+    ) else {"__builtins__": {**vars(__builtins__), **boundary.GUARDS}}
+    namespace["__builtins__"]["hasattr"] = boundary.guarded_hasattr
+    namespace.update(names)
+    exec(compile(tree, "<test>", "exec"), namespace)
+    return namespace
+
+
+# --- what a held value becomes -------------------------------------------------
+
+
+@pytest.mark.parametrize("cls", [Gen, GapElement, GapList, SymPyBasic, InterfaceElement])
+def test_an_interpreter_value_becomes_a_view_that_prints_as_it_did(cls) -> None:
+    held = boundary.hold(cls(), "E.thing()")
+    assert isinstance(held, boundary.InterpreterView)
+    assert repr(held) == repr(cls())
+
+
+def test_ordinary_values_pass_through_unchanged() -> None:
+    for value in (1, "text", 2.5, Curve(), [1, 2], {"a": 1}, (1, (2, 3)), Curve.order, len):
+        assert boundary.hold(value) is value
+
+
+def test_a_view_refuses_every_use_but_display() -> None:
+    view = boundary.hold(Gen(), "E.pari_curve()")
+    attempts = [
+        lambda: view(1),
+        lambda: view[0],
+        lambda: iter(view),
+        lambda: view + "1",
+        lambda: "1" + view,
+        lambda: view < 1,
+        lambda: -view,
+        lambda: 1 in view,
+    ]
+    for attempt in attempts:
+        with pytest.raises(SecurityViolation, match=r"E\.pari_curve"):
+            attempt()
+    assert str(view) == "<Gen value>"
+    assert bool(view) is True
+
+
+def test_a_view_keeps_nothing_of_the_object() -> None:
+    view = boundary.hold(Gen(), "x")
+    assert not any(isinstance(getattr(view, slot), Gen) for slot in view.__slots__)
+
+
+def test_an_unprintable_interpreter_value_still_becomes_a_view() -> None:
+    def broken(self):
+        raise RuntimeError("no repr")
+
+    Broken = _interpreter_class("cypari2.gen", "Gen")
+    Broken.__repr__ = broken
+    assert repr(boundary.hold(Broken())) == "<PARI object>"
+
+
+def test_an_interpreter_class_is_shown_not_handed_out() -> None:
+    held = boundary.hold(GapElement, "type(G.gap())")
+    assert isinstance(held, boundary.InterpreterView)
+    assert boundary.hold(int) is int
+
+
+@pytest.mark.parametrize(
+    "container",
+    [
+        [1, Gen()],
+        (1, (2, GapElement())),
+        {"k": SymPyBasic()},
+        {SymPyBasic(): 1},
+        {1, InterfaceElement()},
+        frozenset({Gen()}),
+        {"a": [1, {"b": (Gen(),)}]}.values(),
+        [GapElement],
+    ],
+)
+def test_a_container_holding_an_interpreter_value_is_refused(container) -> None:
+    with pytest.raises(SecurityViolation, match="container holding"):
+        boundary.hold(container, "K.data()")
+
+
+def test_a_container_that_contains_itself_is_scanned_once() -> None:
+    loop: list = [1]
+    loop.append(loop)
+    assert boundary.hold(loop) is loop
+
+
+def test_a_container_subclass_is_scanned_without_its_own_iteration() -> None:
+    class Hiding(list):
+        def __iter__(self):
+            return iter([])
+
+    with pytest.raises(SecurityViolation):
+        boundary.hold(Hiding([Gen()]))
+
+
+# --- reaching into a value -----------------------------------------------------
+
+
+def test_an_attribute_of_an_interpreter_value_is_refused() -> None:
+    with pytest.raises(SecurityViolation, match="Attribute 'Strexpand' of a PARI value"):
+        boundary.reach(Gen(), "Strexpand")
+    with pytest.raises(SecurityViolation, match=r"Attribute 'Exec' of `G\.gap\(\)`"):
+        boundary.reach(boundary.hold(GapElement(), "G.gap()"), "Exec")
+    with pytest.raises(SecurityViolation, match="of a GAP class"):
+        boundary.reach(GapList, "anything")
+
+
+def test_an_attribute_of_anything_else_is_reached() -> None:
+    curve = Curve()
+    for value in (curve, [1], Curve.order, Curve, "s"):
+        assert boundary.reach(value, "x") is value
+
+
+def test_hasattr_does_not_probe_an_interpreter_value() -> None:
+    with pytest.raises(SecurityViolation):
+        boundary.guarded_hasattr(GapElement(), "Order")
+    assert boundary.guarded_hasattr(Curve(), "order") is True
+    with pytest.raises(TypeError):
+        boundary.guarded_hasattr(Curve(), 3)
+
+
+# --- format strings ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["{0.real}", "{x.y}", "{0[k].attr}", "{0:{1.width}}", "a {0} b {1.c}"],
+)
+def test_a_format_field_that_reads_an_attribute_is_refused(template) -> None:
+    for method in ("format", "format_map"):
+        with pytest.raises(SecurityViolation, match="reads an attribute"):
+            boundary.attribute(template, method)
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["{0}", "{x}", "{0[1]}", "{0[a.b]}", "{0:>8}", "{0!r:^{1}}", "plain", "{", "{0[1"],
+)
+def test_a_format_field_that_reads_no_attribute_is_left_alone(template) -> None:
+    assert boundary.attribute(template, "format") == template.format
+
+
+def test_unbound_str_format_is_refused_and_other_formats_pass() -> None:
+    with pytest.raises(SecurityViolation, match="unbound"):
+        boundary.attribute(str, "format")
+    formatted = type("Formatted", (), {"format": lambda self: "done"})()
+    assert boundary.attribute(formatted, "format")() == "done"
+
+
+# --- iteration and references -----------------------------------------------------
+
+
+def test_iterating_a_generator_holds_what_it_yields() -> None:
+    yielded = list(boundary.iterate((v for v in [1, Gen()]), "gen()"))
+    assert yielded[0] == 1
+    assert isinstance(yielded[1], boundary.InterpreterView)
+
+
+def test_a_plain_container_is_iterated_as_it_is() -> None:
+    for plain in ([1], (1,), {1: 2}, {1}, "ab", range(2), {1: 2}.items()):
+        assert boundary.iterate(plain) is plain
+
+
+def test_iterating_an_interpreter_value_is_refused() -> None:
+    with pytest.raises(SecurityViolation, match=r"Iterating over `G\.gap\(\)`"):
+        boundary.iterate(GapElement(), "G.gap()")
+
+
+def test_a_method_reference_holds_what_it_returns() -> None:
+    reference = boundary.attribute_reference(Curve, "pari_curve", "type(E).pari_curve")
+    assert isinstance(reference, boundary.HeldRoutine)
+    assert isinstance(reference(Curve()), boundary.InterpreterView)
+    # Still reads, compares and hashes like the method.
+    assert reference == Curve.pari_curve
+    assert reference == boundary.attribute_reference(Curve, "pari_curve")
+    assert hash(reference) == hash(Curve.pari_curve)
+    assert reference.__name__ == "pari_curve"
+    assert repr(reference) == repr(Curve.pari_curve)
+    # A reference to something that is not a routine is only held.
+    holder = type("Holder", (), {"number": 5, "pari": Gen()})()
+    assert boundary.attribute_reference(holder, "number") == 5
+    assert isinstance(boundary.attribute_reference(holder, "pari"), boundary.InterpreterView)
+
+
+def test_a_module_function_keeps_its_identity() -> None:
+    reference = boundary.attribute_reference(operator, "ne")
+    assert reference is operator.ne
+    namespace = _run("same = op is operator.ne", op=operator.ne, operator=operator)
+    assert namespace["same"] is True
+
+
+def test_a_cython_style_method_is_a_routine() -> None:
+    CachedMethodCaller = type("CachedMethodCaller", (), {"__call__": lambda self: Gen()})
+    holder = type("Holder", (), {"method": CachedMethodCaller()})()
+    reference = boundary.attribute_reference(holder, "method")
+    assert isinstance(reference(), boundary.InterpreterView)
+
+
+def test_an_attribute_read_in_place_holds_its_result() -> None:
+    holder = type("Holder", (), {"pari": Gen(), "number": 5, "items": [1]})()
+    assert isinstance(boundary.attribute(holder, "pari"), boundary.InterpreterView)
+    assert boundary.attribute(holder, "number") == 5
+    assert boundary.attribute(holder, "items") == [1]
+    with pytest.raises(SecurityViolation, match="Attribute 'x' of a GAP value"):
+        boundary.attribute(GapElement(), "x")
+
+
+# --- the tree rewrite -------------------------------------------------------------
+
+
+def test_a_call_result_is_held() -> None:
+    namespace = _run("value = E.pari_curve()\nother = E.order()", E=Curve())
+    assert isinstance(namespace["value"], boundary.InterpreterView)
+    assert namespace["other"] == 6
+
+
+def test_an_attribute_and_a_subscript_result_are_held() -> None:
+    class Holder:
+        attr = GapElement()
+        items = (1,)
+
+    namespace = _run("a = H.attr\nb = H.items[0]\nc = L[0]", H=Holder(), L={0: Gen()})
+    assert isinstance(namespace["a"], boundary.InterpreterView)
+    assert namespace["b"] == 1
+    assert isinstance(namespace["c"], boundary.InterpreterView)
+
+
+def test_reaching_into_a_leaked_value_is_refused() -> None:
+    with pytest.raises(SecurityViolation, match="Attribute 'Exec'"):
+        _run("h.Exec", h=GapElement())
+
+
+def test_calling_a_shown_value_is_refused() -> None:
+    with pytest.raises(SecurityViolation):
+        _run("f = E.pari_curve()\nf(1)", E=Curve())
+
+
+def test_a_loop_and_a_comprehension_hold_what_they_iterate() -> None:
+    namespace = _run(
+        "seen = []\nfor v in source():\n    seen.append(v)\nlisted = [w for w in source()]",
+        source=lambda: (v for v in [Gen()]),
+    )
+    assert all(isinstance(v, boundary.InterpreterView) for v in namespace["seen"])
+    assert all(isinstance(v, boundary.InterpreterView) for v in namespace["listed"])
+
+
+def test_a_referenced_method_holds_its_results_inside_a_builtin() -> None:
+    with pytest.raises(SecurityViolation):
+        _run(
+            "list(map(add, map(type(E).pari_curve, [E]), ['payload']))",
+            E=Curve(), add=operator.add,
+        )
+
+
+def test_a_called_method_is_not_wrapped() -> None:
+    namespace = _run("m = E.order\nr = E.order()", E=Curve())
+    assert isinstance(namespace["m"], boundary.HeldRoutine)
+    assert namespace["r"] == 6
+
+
+def test_a_match_subject_is_held() -> None:
+    namespace = _run(
+        "match E.pari_curve():\n"
+        "    case int():\n        kind = 'int'\n"
+        "    case _:\n        kind = 'other'",
+        E=Curve(),
+    )
+    assert namespace["kind"] == "other"
+
+
+def test_stores_and_deletes_reach_but_do_not_hold() -> None:
+    class Box:
+        pass
+
+    namespace = _run("b.v = 1\nb.v += 1\nd = {}\nd['k'] = 2\ndel d['k']", b=Box())
+    assert namespace["b"].v == 2
+    with pytest.raises(SecurityViolation):
+        _run("h.v = 1", h=Gen())
+
+
+def test_format_is_checked_where_it_is_read() -> None:
+    assert _run("s = '{0}-{1[0]}'.format(1, [2])")["s"] == "1-2"
+    with pytest.raises(SecurityViolation):
+        _run("'{0.real}'.format(1)")
+    with pytest.raises(SecurityViolation):
+        _run("f = '{0.real}'.format")
+
+
+def test_hasattr_in_caller_code_is_the_guarded_one() -> None:
+    with pytest.raises(SecurityViolation):
+        _run("hasattr(G.gap(), 'Order')", G=type("G", (), {"gap": lambda self: GapElement()})())
+
+
+def test_an_async_comprehension_is_left_to_python() -> None:
+    code = "async def f(src):\n    return [v async for v in src]"
+    tree = boundary.guard_tree(ast.parse(code), code)
+    comprehension = tree.body[0].body[0].value.generators[0]
+    guarded = isinstance(comprehension.iter, ast.Call)
+    assert not guarded or comprehension.iter.func.id != boundary.ITERATE
+
+
+def test_an_expression_tree_is_guarded_too() -> None:
+    source = "E.pari_curve()"
+    tree = boundary.guard_tree(ast.parse(source, mode="eval"), source)
+    held = eval(compile(tree, "<t>", "eval"), {"__builtins__": boundary.GUARDS, "E": Curve()})
+    assert isinstance(held, boundary.InterpreterView)
+
+
+def test_the_guard_names_are_not_identifiers() -> None:
+    """Written in source, a guard's name is an attribute read, never the guard."""
+    for name in boundary.GUARDS:
+        assert not name.isidentifier()
+        assert isinstance(ast.parse(f"{name}(1)", mode="eval").body.func, ast.Attribute)
+
+
+def test_private_names_are_mangled_as_the_compiler_would() -> None:
+    code = (
+        "class Box:\n"
+        "    def put(self, value):\n"
+        "        self.__kept = value\n"
+        "    def get(self):\n"
+        "        return self.__kept\n"
+        "    class Inner:\n"
+        "        def read(self, box):\n"
+        "            return box._Box__kept\n"
+        "box = Box()\nbox.put(7)\nvalue = box.get()\ninner = Box.Inner().read(box)\n"
+        "class __:\n"
+        "    def read(self, box):\n"
+        "        return box.__dict__\n"
+    )
+    namespace = _run(code)
+    assert namespace["value"] == 7
+    assert namespace["inner"] == 7
+    assert namespace["box"]._Box__kept == 7
+    # A class named only by underscores mangles nothing, as in Python.
+    assert namespace["__"]().read(namespace["box"]) == {"_Box__kept": 7}
+
+
+def test_a_class_s_decorators_and_bases_are_guarded_outside_its_body() -> None:
+    namespace = _run(
+        "@tools.tag\nclass C(tools.Base):\n    pass\nresult = (C.tagged, C.__mro__[1].__name__)",
+        tools=type("Tools", (), {
+            "Base": type("Base", (), {}),
+            "tag": staticmethod(lambda cls: setattr(cls, "tagged", True) or cls),
+        })(),
+    )
+    assert namespace["result"] == (True, "Base")
+
+
+def test_a_refusal_quotes_the_expression_across_lines() -> None:
+    code = "value = E.pari_curve(\n    )\nvalue + 1"
+    with pytest.raises(SecurityViolation, match=r"`E.pari_curve\( \)`"):
+        _run(code, E=Curve())
+
+
+def test_a_long_expression_is_shortened_in_a_refusal() -> None:
+    padding = " + ".join(["1"] * 60)
+    code = f"value = E.pari_curve({padding} and 0)\nvalue + 1"
+    with pytest.raises(SecurityViolation, match=r"\.\.\.`"):
+        _run(code, E=type("E", (), {"pari_curve": lambda self, _: Gen()})())
+
+
+def test_a_node_without_a_position_is_named_by_its_type() -> None:
+    segments = boundary._Segments("x")
+    assert segments.of(ast.Name(id="x", ctx=ast.Load())) == "Name"

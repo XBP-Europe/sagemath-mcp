@@ -789,9 +789,12 @@ async def test_the_caller_allowlist_matches_this_sage():
     # refuse it. It covers the namespace and, since item 110, its builtins, so
     # this check is the second lock -- and the place a new name gets reviewed.
     # Dunders are safe here because reading one is blocked outright and
-    # `_bound_names` refuses to record them.
+    # `_bound_names` refuses to record them. So are names that are not
+    # identifiers: the runtime boundary's guards (`sagemcp.hold`, item 112) are
+    # bound under dotted names precisely so that no caller spelling can write,
+    # bind or read them, and the generator leaves them out for the same reason.
     gap = sorted(n for n in live_including_dunders - ALLOWED_CALLER_NAMES - guarded
-                 if not n.startswith("__"))
+                 if not n.startswith("__") and n.isidentifier())
     assert not gap, (
         f"these names are live in the worker namespace but not on the allowlist, "
         f"and are not dunders: {gap}. Either allowlist them or scrub them from "
@@ -800,7 +803,8 @@ async def test_the_caller_allowlist_matches_this_sage():
     )
 
     live = {name for name in namespace if not name.startswith("_")}
-    live |= {name for name in _restricted_builtins() if not name.startswith("_")}
+    live |= {name for name in _restricted_builtins()
+             if not name.startswith("_") and name.isidentifier()}
     # The generator also covers the pure-Python worker's `from math import *`, so
     # the comparison has to include those or every one of them reads as drift.
     live |= {name for name in vars(math) if not name.startswith("_")}

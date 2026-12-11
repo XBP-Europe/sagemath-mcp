@@ -376,7 +376,7 @@ ALLOWED_CALLER_NAMES: frozenset[str] = frozenset({
     "laplace", "latex", "lattice_polytope", "lazy_attribute", "lazy_class_attribute",
     "lcalc", "lcm", "ldexp", "least_quadratic_nonresidue", "legendre_P", "legendre_Q",
     "legendre_phi", "legendre_symbol", "len", "lfsr_autocorrelation",
-    "lfsr_connection_polynomial", "lfsr_sequence", "lgamma", "li", "libgiac", "license",
+    "lfsr_connection_polynomial", "lfsr_sequence", "lgamma", "li", "license",
     "lie_algebras", "lie_conformal_algebras", "lift", "lift_to_sl2z", "lim", "limit",
     "line", "line2d", "line3d", "linear_relation", "linear_transformation", "list",
     "list_plot", "list_plot3d", "list_plot_loglog", "list_plot_semilogx",

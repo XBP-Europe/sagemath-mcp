@@ -2633,16 +2633,54 @@ async def test_worker_does_not_inherit_server_bearer_token(monkeypatch):
         return await spawn(*args, **kwargs)
 
     monkeypatch.setenv("SAGEMATH_MCP_HTTP_AUTH_TOKEN", "test-secret-only")
-    monkeypatch.setenv("SAGEMATH_TEST_WORKER_MARKER", "retained")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", record_spawn)
     session = SageSession("environment-test", SageSettings(force_python_worker=True))
     try:
         await session.ensure_started()
         assert "SAGEMATH_MCP_HTTP_AUTH_TOKEN" not in captured
-        assert captured["SAGEMATH_TEST_WORKER_MARKER"] == "retained"
         assert (await session.evaluate("2+2", want_latex=False, capture_stdout=False)).result == "4"
     finally:
         await session.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_the_worker_inherits_only_what_sage_needs(monkeypatch):
+    """The server's environment stays with the server (REVIEW_ACTIONS 112).
+
+    The worker used to get a copy of everything, minus one token: an API key or
+    cloud credential in the shell that started the client sat in the process
+    that runs caller code, one escape away -- and a PARI object read it through
+    an environment expansion. It now gets the variables that run Python and
+    Sage, and nothing else.
+    """
+    kept = {
+        "PATH": "/usr/bin:/bin", "HOME": "/home/sage", "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8", "TZ": "UTC", "TMPDIR": "/tmp/w",
+        "SAGE_ROOT": "/opt/sage", "SAGE_NUM_THREADS": "2", "DOT_SAGE": "/tmp/.sage",
+        "MAXIMA_FAS": "/opt/maxima.fas", "GRAPHS_DATA_DIR": "/opt/graphs",
+        "LD_LIBRARY_PATH": "/opt/lib", "VIRTUAL_ENV": "/opt/venv",
+        "CONDA_PREFIX": "/opt/conda", "MPLCONFIGDIR": "/tmp/mpl",
+        "OMP_NUM_THREADS": "1", "SAGEMATH_MCP_SECURITY_MAX_SOURCE": "5000",
+        "SAGEMATH_MCP_STARTUP": "from sage.all import *",
+    }
+    dropped = {
+        "SAGEMATH_TEST_WORKER_MARKER": "x", "OPENAI_API_KEY": "sk-test",
+        "AWS_SECRET_ACCESS_KEY": "secret", "GITHUB_TOKEN": "ghp", "HTTPS_PROXY": "p",
+        "SAGEMATH_MCP_HTTP_AUTH_TOKEN": "t", "SAGEMATH_MCP_PERSIST_DIR": "/data",
+        "SHELL": "/bin/bash", "PWD": "/somewhere",
+    }
+    for name, value in {**kept, **dropped}.items():
+        monkeypatch.setenv(name, value)
+
+    env = await _launch_env(monkeypatch, "/opt/sage/bin/sage")
+
+    for name, value in kept.items():
+        if name == "PATH":
+            assert env[name].endswith(value)
+        else:
+            assert env.get(name) == value, name
+    for name in dropped:
+        assert name not in env, name
 
 
 @pytest.mark.asyncio

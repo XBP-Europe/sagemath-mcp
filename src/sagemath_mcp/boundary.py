@@ -1,0 +1,598 @@
+"""The runtime boundary around objects that belong to another interpreter.
+
+Some offered methods hand back an object owned by another interpreter rather than
+a Sage value: `E.pari_curve()` a PARI `Gen`, `G.gap()` a libgap `GapElement`,
+`x._maxima_()` a Maxima interface element, `x._sympy_()` a SymPy expression. The
+validator judges source text, and none of those spellings names anything it
+refuses -- but each object is a door into its interpreter:
+
+- a `GapElement` resolves any attribute name by *evaluating it as GAP code*, so
+  `hasattr(G.gap(), "...")` was GAP source evaluated from a string;
+- a PARI `Gen`'s methods are GP functions, including ones that read the
+  environment and write files, and a Python string meeting one in arithmetic is
+  parsed and evaluated as GP;
+- an interface element evaluates a string operand in its program, and Maxima's
+  `system()` is a shell;
+- SymPy turns a string argument into code with `eval`.
+
+The attribute rules cannot see any of this, because the dangerous name is chosen
+at runtime or is not a name at all. So the check moves to runtime, where the
+type is known: after validation, `guard_tree` rewrites the code the worker is
+about to compile so that
+
+- every value a call, an attribute read, a subscript, a `for` loop or a `match`
+  produces passes through `hold`, which replaces an interpreter object with an
+  inert `InterpreterView` -- it prints as the object does, and refuses every
+  other use -- and refuses a container holding one;
+- an attribute read (`attribute`) refuses an interpreter object, a view or an
+  interpreter class as its object, before holding what it read;
+- a method referenced rather than called (`map(type(E).pari_curve, curves)`) is
+  wrapped by `attribute_reference`, so what it returns is held too;
+- `"{0.attr}".format(...)`, which reads an attribute by a name in a runtime
+  string, is refused where `.format` is read.
+
+The guards are bound under names that are not Python identifiers (`sagemcp.hold`),
+so caller code cannot spell them, and `var()`, ring generators and every other
+name-injecting helper refuse them. See REVIEW_ACTIONS.md item 112.
+
+This module imports nothing from Sage: interpreter classes are recognised by
+the module and name of a class in the value's MRO, so the table matches a class
+whether or not its module has been imported yet, and the unit suite can exercise
+all of it with stand-ins.
+"""
+
+from __future__ import annotations
+
+import ast
+import string
+import types
+from collections.abc import Callable, Iterator
+from typing import Any
+
+from .policy import SecurityViolation
+
+# (module, class name) -> the interpreter the class is a handle on. A class
+# matches when it or any class in its MRO is listed, so a subclass Sage defines
+# later is covered.
+INTERPRETER_CLASSES: dict[tuple[str, str], str] = {
+    ("cypari2.gen", "Gen"): "PARI",
+    ("cypari2.pari_instance", "Pari"): "PARI",
+    ("sage.libs.gap.element", "GapElement"): "GAP",
+    ("sage.libs.gap.libgap", "Gap"): "GAP",
+    ("sage.interfaces.interface", "Interface"): "interface",
+    ("sage.interfaces.interface", "InterfaceElement"): "interface",
+    ("sage.interfaces.interface", "InterfaceFunction"): "interface",
+    ("sage.interfaces.interface", "InterfaceFunctionElement"): "interface",
+    ("sage.interfaces.maxima_abstract", "MaximaWrapper"): "interface",
+    ("sage.libs.ecl", "EclObject"): "ECL",
+    ("sympy.core.basic", "Basic"): "SymPy",
+}
+
+# Why each kind is withheld, and what to use instead. The subject of a refusal
+# says what was refused; the advice is the part that ends the exchange.
+_WHY: dict[str, str] = {
+    "PARI": "A PARI object runs PARI's own commands, which read the environment "
+            "and files",
+    "GAP": "A GAP object evaluates GAP code, which reaches files and other programs",
+    "interface": "An interface object runs commands in an external program, which "
+                 "can reach the shell",
+    "ECL": "An ECL object evaluates Lisp, which can reach files and the shell",
+    "SymPy": "A SymPy object evaluates strings as Python code",
+}
+_ADVICE: dict[str, str] = {
+    "PARI": "the Sage object's own methods call PARI for you: E.conductor(), "
+            "E.an(10), K.discriminant(), K.class_number(), factor(n)",
+    "GAP": "the group's own methods call GAP for you: G.order(), G.is_abelian(), "
+           "G.conjugacy_classes_representatives(), G.character_table()",
+    "interface": "the Sage functions call it for you: integrate(), solve(), "
+                 "limit(), simplify_full()",
+    "ECL": "the Sage functions that use it call it for you: integrate(), solve(), "
+           "limit()",
+    "SymPy": "SageMath does the same natively: simplify(), integrate(), solve(), "
+             "series()",
+}
+
+# Names the guards are bound under. A dot makes each one an impossible identifier:
+# no caller spelling reaches it, and var(), ring generators and every other
+# injection helper refuse it.
+HOLD = "sagemcp.hold"
+ATTRIBUTE = "sagemcp.attribute"
+ATTRIBUTE_REFERENCE = "sagemcp.attribute_reference"
+REACH = "sagemcp.reach"
+ITERATE = "sagemcp.iterate"
+
+# Verdicts cached per class; anything else in the cache is the kind of an
+# interpreter class (a str). Small ints, compared with `is` on the hot path:
+# CPython keeps one object for each.
+_CLEAN = 0       # an ordinary value
+_CONTAINER = 1   # a builtin container: look inside
+_CLASS = 2       # a class: is it an interpreter class?
+_ROUTINE = 3     # a function or method: what it returns needs holding
+_VIEW = 4        # an InterpreterView
+
+_VERDICTS: dict[type, Any] = {}
+_verdict_of = _VERDICTS.get
+# Types whose values a container may hold without a closer look: everything
+# that is neither an interpreter object, a container nor a class.
+_HARMLESS: set[type] = set()
+
+_CONTAINER_TYPES: tuple[type, ...] = (
+    list, tuple, dict, set, frozenset,
+    type({}.keys()), type({}.values()), type({}.items()),
+)
+# Iterated as they are: their contents were held when they were produced.
+_PLAIN_ITERABLES: frozenset[type] = frozenset(
+    {list, tuple, dict, set, frozenset, str, bytes, bytearray, range,
+     type({}.keys()), type({}.values()), type({}.items())}
+)
+_ROUTINE_TYPES: tuple[type, ...] = (
+    types.FunctionType, types.MethodType, types.BuiltinFunctionType,
+    types.MethodWrapperType, types.MethodDescriptorType,
+    types.WrapperDescriptorType, types.ClassMethodDescriptorType,
+)
+# Callables that are methods without being one of the types above: Cython's
+# functions, and Sage's cached methods, which most Sage methods are.
+_ROUTINE_CLASS_NAMES = frozenset({
+    "cython_function_or_method", "fused_cython_function",
+    "CachedMethodCaller", "CachedMethodCallerNoArgs", "CachedFunction",
+    "CachedInParentMethod", "CachedSpecialMethod", "WeakCachedFunction",
+})
+_FORMAT_METHODS = frozenset({"format", "format_map"})
+_FORMATTER = string.Formatter()
+_MAX_SHOWN = 80
+
+# Read through `type`'s own descriptors, so a metaclass cannot answer for them.
+_MODULE_OF = type.__dict__["__module__"].__get__
+_QUALNAME_OF = type.__dict__["__qualname__"].__get__
+_NAME_OF = type.__dict__["__name__"].__get__
+_MRO_OF = type.__dict__["__mro__"].__get__
+
+
+def _classify(cls: type) -> Any:
+    """The verdict for values of type *cls*, computed once and cached."""
+    verdict: Any = _CLEAN
+    for base in _MRO_OF(cls):
+        kind = INTERPRETER_CLASSES.get((_MODULE_OF(base), _QUALNAME_OF(base)))
+        if kind is not None:
+            verdict = kind
+            break
+    else:
+        if cls is InterpreterView:
+            verdict = _VIEW
+        elif issubclass(cls, type):
+            verdict = _CLASS
+        elif issubclass(cls, _CONTAINER_TYPES):
+            verdict = _CONTAINER
+        elif issubclass(cls, _ROUTINE_TYPES) or _NAME_OF(cls) in _ROUTINE_CLASS_NAMES:
+            verdict = _ROUTINE
+    _VERDICTS[cls] = verdict
+    if verdict is _CLEAN or verdict is _ROUTINE or verdict is _VIEW:
+        _HARMLESS.add(cls)
+    return verdict
+
+
+def _verdict(value: Any) -> Any:
+    verdict = _verdict_of(type(value))
+    return _classify(type(value)) if verdict is None else verdict
+
+
+def _class_kind(cls: type) -> str | None:
+    """The interpreter whose class *cls* is, or None: values of it are handles."""
+    verdict = _verdict_of(cls)
+    if verdict is None:
+        verdict = _classify(cls)
+    return verdict if isinstance(verdict, str) else None
+
+
+def _shown(where: str) -> str:
+    where = " ".join(where.split())
+    return where if len(where) <= _MAX_SHOWN else where[: _MAX_SHOWN - 3] + "..."
+
+
+def _refusal(kind: str, subject: str) -> SecurityViolation:
+    return SecurityViolation(
+        f"{subject} is not offered. {_WHY[kind]}, so this server shows such a "
+        f"value and hands out nothing else of it. Instead, {_ADVICE[kind]}"
+    )
+
+
+class InterpreterView:
+    """What caller code gets in place of an interpreter object: its text.
+
+    Printing `G.gap()` or `E.pari_curve()` is ordinary and harmless, and
+    SageMath's own documentation does it hundreds of times, so the value is
+    shown. Nothing else of the object is kept -- not even a reference -- so no
+    later spelling can reach it, and every other use is refused with the same
+    advice.
+    """
+
+    __slots__ = ("_kind", "_text", "_where")
+
+    def __init__(self, kind: str, text: str, where: str) -> None:
+        self._kind = kind
+        self._text = text
+        self._where = where
+
+    def __repr__(self) -> str:
+        return self._text
+
+    def _refuse(self, *args: Any, **kwargs: Any) -> Any:
+        raise _refusal(self._kind, f"Using the value of `{_shown(self._where)}`")
+
+    __call__ = __getitem__ = __iter__ = _refuse
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = _refuse
+    __truediv__ = __rtruediv__ = __floordiv__ = __rfloordiv__ = _refuse
+    __mod__ = __rmod__ = __pow__ = __rpow__ = __neg__ = __pos__ = _refuse
+    __lt__ = __le__ = __gt__ = __ge__ = __contains__ = _refuse
+
+
+def _view(kind: str, value: Any, where: str) -> InterpreterView:
+    try:
+        text = repr(value)
+    except Exception:
+        text = f"<{kind} object>"
+    return InterpreterView(kind, text, where)
+
+
+def _contents(container: Any) -> Any:
+    """The items of a builtin container, read past any `__iter__` a subclass defines."""
+    if isinstance(container, dict):
+        return [*dict.keys(container), *dict.values(container)]
+    if isinstance(container, list):
+        return list.__iter__(container)
+    if isinstance(container, tuple):
+        return tuple.__iter__(container)
+    if isinstance(container, set):
+        return set.__iter__(container)
+    if isinstance(container, frozenset):
+        return frozenset.__iter__(container)
+    return iter(container)  # a dict view: not subclassable
+
+
+def _refuse_contents(container: Any, where: str) -> None:
+    """Refuse a builtin container that holds an interpreter object, at any depth."""
+    pending = [container]
+    seen = {id(container)}
+    while pending:
+        current = pending.pop()
+        if _HARMLESS.issuperset(map(type, _contents(current))):
+            continue  # the common case, checked at C speed
+        for item in _contents(current):
+            verdict = _verdict(item)
+            kind = verdict if isinstance(verdict, str) else None
+            if verdict is _CLASS:
+                kind = _class_kind(item)
+            elif verdict is _CONTAINER and id(item) not in seen:
+                seen.add(id(item))
+                pending.append(item)
+            if kind is not None:
+                raise _refusal(kind, f"A container holding a {kind} value (from `{_shown(where)}`)")
+
+
+def _held(value: Any, verdict: Any, where: str) -> Any:
+    """`hold` past its fast path."""
+    if verdict is None:
+        verdict = _classify(type(value))
+        if verdict is _CLEAN or verdict is _ROUTINE or verdict is _VIEW:
+            return value
+    if isinstance(verdict, str):
+        return _view(verdict, value, where)
+    if verdict is _CONTAINER:
+        # A plain tuple or list of ordinary values -- what `enumerate` and
+        # `zip` yield on every step -- is settled at C speed.
+        cls = type(value)
+        if (cls is tuple or cls is list) and _HARMLESS.issuperset(map(type, value)):
+            return value
+        _refuse_contents(value, where)
+        return value
+    # A class: an interpreter class constructs an interpreter, or is one.
+    kind = _class_kind(value)
+    if kind is not None:
+        return _view(kind, value, where)
+    return value
+
+
+def hold(value: Any, where: str = "") -> Any:
+    """A value caller code produced: shown if it is an interpreter object."""
+    verdict = _verdict_of(type(value))
+    if verdict is _CLEAN or verdict is _ROUTINE or verdict is _VIEW:
+        return value
+    return _held(value, verdict, where)
+
+
+class HeldRoutine:
+    """A method referenced rather than called, so that what it returns is held.
+
+    `E.pari_curve()` is held where it is called. `map(type(E).pari_curve, curves)`
+    calls it inside `map`, where no guard runs, and the objects it returns could
+    reach a builtin that combines them with a string. Everything else forwards
+    to the method, so a reference still compares, hashes and reads like one.
+    """
+
+    __slots__ = ("_routine", "_where")
+
+    def __init__(self, routine: Any, where: str) -> None:
+        self._routine = routine
+        self._where = where
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return hold(self._routine(*args, **kwargs), self._where)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._routine, name)
+
+    def __repr__(self) -> str:
+        return repr(self._routine)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, HeldRoutine):
+            other = other._routine
+        return bool(self._routine == other)
+
+    def __hash__(self) -> int:
+        return hash(self._routine)
+
+
+def reach(value: Any, attribute: str) -> Any:
+    """An object whose attribute caller code reads: refused if it is an interpreter's."""
+    verdict = _verdict(value)
+    if verdict is _CLEAN or verdict is _CONTAINER or verdict is _ROUTINE:
+        return value
+    if isinstance(verdict, str):
+        raise _refusal(verdict, f"Attribute '{attribute}' of a {verdict} value")
+    if verdict is _VIEW:
+        raise _refusal(value._kind, f"Attribute '{attribute}' of `{_shown(value._where)}`")
+    kind = _class_kind(value)
+    if kind is not None:
+        raise _refusal(kind, f"Attribute '{attribute}' of a {kind} class")
+    return value
+
+
+def _field_reads_attribute(field: str) -> bool:
+    """Does a replacement field's name read an attribute (`0.real`, `x[k].y`)?
+
+    The grammar is `arg_name ("." attribute | "[" key "]")*`, and a key runs to
+    the next `]` whatever it contains, so a dot inside brackets is a key. The
+    parser has already refused an unclosed bracket.
+    """
+    index = 0
+    while index < len(field):
+        if field[index] == "[":
+            index = field.index("]", index) + 1
+        elif field[index] == ".":
+            return True
+        else:
+            index += 1
+    return False
+
+
+def _reads_an_attribute(template: str) -> bool:
+    """Does this format string read an attribute, here or in a nested field?"""
+    for _literal, field, spec, _conversion in _FORMATTER.parse(template):
+        if field is not None and _field_reads_attribute(field):
+            return True
+        if spec and _reads_an_attribute(spec):
+            return True
+    return False
+
+
+def _refuse_format(value: Any, attribute: str) -> None:
+    """`.format` and `.format_map`: refuse a field that reads an attribute.
+
+    `"{0.name}".format(obj)` is `getattr(obj, "name")` with the name in a runtime
+    string -- the dunder rule and every attribute rule are blind to it, and on a
+    `GapElement` the name is evaluated as GAP code. A field that indexes
+    (`"{0[1]}"`) or formats (`"{0:>8}"`) reads no attribute and is left alone.
+    """
+    if value is str:
+        raise SecurityViolation(
+            f"'str.{attribute}' is not offered unbound; call it on the string: "
+            f"'{{0}}'.{attribute}(...)"
+        )
+    if not isinstance(value, str):
+        return
+    try:
+        reads = _reads_an_attribute(value)
+    except ValueError:
+        return  # malformed: .format raises its own error
+    if reads:
+        raise SecurityViolation(
+            "A format field that reads an attribute ('{0.name}') is not "
+            "offered: it reads the attribute by a name the security policy "
+            "never sees. Pass the value itself: '{0}'.format(z.real), or "
+            "use an f-string: f'{z.real}'"
+        )
+
+
+def _read(value: Any, name: str) -> Any:
+    verdict = _verdict_of(type(value))
+    if not (verdict is _CLEAN or verdict is _ROUTINE or verdict is _CONTAINER):
+        reach(value, name)
+    if name in _FORMAT_METHODS:
+        _refuse_format(value, name)
+    return getattr(value, name)
+
+
+def attribute(value: Any, name: str, where: str = "") -> Any:
+    """`value.name`, read in place: its object reached, its result held.
+
+    One guard where there would be two, because an attribute read is the
+    commonest thing caller code does. `getattr` is the attribute read itself:
+    the same lookup `value.name` performs.
+    """
+    result = _read(value, name)
+    verdict = _verdict_of(type(result))
+    if verdict is _CLEAN or verdict is _ROUTINE or verdict is _VIEW:
+        return result
+    return _held(result, verdict, where)
+
+
+def attribute_reference(value: Any, name: str, where: str = "") -> Any:
+    """`value.name` whose value escapes rather than being called at once.
+
+    A method of an object is wrapped, since an object's methods are what hand
+    interpreter objects back. A module's function is not: no offered module
+    function does, and code compares them by identity -- `op is operator.ne`
+    is how the verify ladder tells its comparisons apart.
+    """
+    result = _read(value, name)
+    if _verdict(result) is _ROUTINE and not isinstance(value, types.ModuleType):
+        return HeldRoutine(result, where)
+    return hold(result, where)
+
+
+def _checked(iterable: Any, where: str) -> Iterator[Any]:
+    for item in iterable:
+        verdict = _verdict_of(type(item))
+        if verdict is _CLEAN or verdict is _ROUTINE or verdict is _VIEW:
+            yield item
+        else:
+            yield _held(item, verdict, where)
+
+
+def iterate(value: Any, where: str = "") -> Any:
+    """What a `for` loop or comprehension iterates over.
+
+    A builtin sequence or mapping is iterated as it is: its contents were held
+    when it was produced. Anything else -- a generator, a Sage object -- yields
+    through `hold`, so an interpreter object it produces is shown, not handed out.
+    """
+    if type(value) in _PLAIN_ITERABLES:
+        return value
+    held = hold(value, where)
+    if isinstance(held, InterpreterView):
+        raise _refusal(held._kind, f"Iterating over `{_shown(where)}`")
+    return _checked(value, where)
+
+
+def guarded_hasattr(obj: Any, name: Any, /) -> bool:
+    """`hasattr` for caller code: an interpreter object's attributes are not probed.
+
+    `hasattr` takes the attribute name as a runtime string, and a `GapElement`
+    evaluates that string as GAP code.
+    """
+    if isinstance(name, str):
+        reach(obj, name)
+    return hasattr(obj, name)
+
+
+GUARDS: dict[str, Callable[..., Any]] = {
+    HOLD: hold,
+    ATTRIBUTE: attribute,
+    ATTRIBUTE_REFERENCE: attribute_reference,
+    REACH: reach,
+    ITERATE: iterate,
+}
+
+
+class _Segments:
+    """The source text of a node, for refusal messages."""
+
+    def __init__(self, source: str) -> None:
+        self._lines = [line.encode() for line in source.splitlines()]
+
+    def of(self, node: ast.AST) -> str:
+        try:
+            first = node.lineno - 1  # type: ignore[attr-defined]
+            last = node.end_lineno - 1  # type: ignore[attr-defined]
+            start = node.col_offset  # type: ignore[attr-defined]
+            end = node.end_col_offset  # type: ignore[attr-defined]
+            if first == last:
+                text = self._lines[first][start:end]
+            else:
+                text = b" ".join(
+                    [self._lines[first][start:], *self._lines[first + 1 : last],
+                     self._lines[last][:end]]
+                )
+            return _shown(text.decode(errors="replace"))
+        except (AttributeError, IndexError, TypeError):
+            return type(node).__name__
+
+
+def _guard(name: str, node: ast.expr, *extra: ast.expr) -> ast.Call:
+    call = ast.Call(func=ast.Name(id=name, ctx=ast.Load()), args=[node, *extra], keywords=[])
+    return ast.copy_location(call, node)
+
+
+def _mangled(name: str, classes: list[str]) -> str:
+    """`name` as Python's compiler would spell it inside the innermost class.
+
+    `self.__secret` in a class `Box` reads `_Box__secret`: the compiler rewrites
+    the attribute node. An attribute read by `getattr` with a string is not
+    rewritten, so the guard has to be handed the name the compiler would use.
+    """
+    if not classes or not name.startswith("__") or name.endswith("__"):
+        return name
+    owner = classes[-1].lstrip("_")
+    return f"_{owner}{name}" if owner else name
+
+
+class _Boundary(ast.NodeTransformer):
+    """Insert the guards. Runs after validation, on exactly what will be compiled."""
+
+    def __init__(self, source: str) -> None:
+        self._segments = _Segments(source)
+        # Attribute nodes in a position that uses them at once rather than letting
+        # the value escape: the function of a call, the object of an attribute
+        # read or a subscript.
+        self._used_in_place: set[int] = set()
+        self._classes: list[str] = []
+
+    def _where(self, node: ast.AST) -> ast.Constant:
+        return ast.Constant(self._segments.of(node))
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        # Decorators, bases and keywords are evaluated outside the class body,
+        # where the compiler does not mangle; the body is inside it.
+        node.decorator_list = [self.visit(item) for item in node.decorator_list]
+        node.bases = [self.visit(item) for item in node.bases]
+        node.keywords = [self.visit(item) for item in node.keywords]
+        self._classes.append(node.name)
+        node.body = [self.visit(statement) for statement in node.body]
+        self._classes.pop()
+        return node
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        self._used_in_place.add(id(node.func))
+        self.generic_visit(node)
+        return _guard(HOLD, node, self._where(node))
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        in_place = id(node) in self._used_in_place
+        self._used_in_place.add(id(node.value))
+        self.generic_visit(node)
+        if not isinstance(node.ctx, ast.Load):
+            node.value = _guard(REACH, node.value, ast.Constant(node.attr))
+            return node
+        guard = ATTRIBUTE if in_place else ATTRIBUTE_REFERENCE
+        name = ast.Constant(_mangled(node.attr, self._classes))
+        return _guard(guard, node.value, name, self._where(node))
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        self._used_in_place.add(id(node.value))
+        self.generic_visit(node)
+        if not isinstance(node.ctx, ast.Load):
+            return node
+        return _guard(HOLD, node, self._where(node))
+
+    def visit_For(self, node: ast.For) -> ast.AST:
+        self.generic_visit(node)
+        node.iter = _guard(ITERATE, node.iter, self._where(node.iter))
+        return node
+
+    def visit_comprehension(self, node: ast.comprehension) -> ast.AST:
+        self.generic_visit(node)
+        if not node.is_async:
+            node.iter = _guard(ITERATE, node.iter, self._where(node.iter))
+        return node
+
+    def visit_Match(self, node: ast.Match) -> ast.AST:
+        self.generic_visit(node)
+        node.subject = _guard(HOLD, node.subject, self._where(node.subject))
+        return node
+
+
+def guard_tree(tree: ast.Module | ast.Expression, source: str) -> Any:
+    """Insert the runtime guards into a validated *tree*, in place, and return it."""
+    guarded = _Boundary(source).visit(tree)
+    return ast.fix_missing_locations(guarded)

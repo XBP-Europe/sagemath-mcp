@@ -2930,3 +2930,26 @@ async def test_the_two_reexport_escapes_are_refused_by_the_worker() -> None:
         assert "e^x" in result.result or "e^{x}" in result.result
     finally:
         await session.shutdown()
+
+
+# 113: a class pattern's keywords are attribute reads. `case object(name=v)`
+# binds `getattr(subject, "name")` to `v`, and no rule looked at the name: the
+# dunder rule, the forbidden attribute names, the call-only `latex` and the
+# runtime boundary all judge `ast.Attribute`, which a pattern never produces.
+CLASS_PATTERN_ATTRIBUTE_READS = [
+    "match 1:\n    case object(__class__=c):\n        pass",
+    "match latex:\n    case object(has_file=f):\n        pass",
+    "match x:\n    case object(real=r):\n        pass",
+    "match x:\n    case [object(imag=i)]:\n        pass",
+]
+
+
+@pytest.mark.parametrize("code", CLASS_PATTERN_ATTRIBUTE_READS)
+def test_a_class_pattern_cannot_read_attributes(code: str) -> None:
+    with pytest.raises(SecurityViolation, match="pattern that reads attributes"):
+        _validate(code)
+
+
+def test_class_patterns_that_read_no_attribute_still_match() -> None:
+    _validate("match 3:\n    case int():\n        kind = 'int'\n    case str(s):\n        kind = s")
+    _validate("match (1, 2):\n    case (a, b):\n        total = a + b")

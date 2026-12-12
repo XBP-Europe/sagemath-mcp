@@ -981,6 +981,48 @@ expressions in their own right before they are embedded in generated code.
 Without that, `calculate_expression("__import__('os').getuid()")` reached the
 operating system, because the validator saw only a string constant.
 
+**Objects of another interpreter are shown, not handed out.** Some offered
+methods return an object that belongs to another interpreter rather than a Sage
+value: `E.pari_curve()` a PARI object, `G.gap()` a GAP one, `x._maxima_()` a
+Maxima interface element, `x._sympy_()` a SymPy expression. Each one is a door
+into its interpreter: a GAP object evaluates an attribute name as GAP code, a
+PARI object's methods include ones that read the environment and write files,
+an interface element evaluates a string in its program, and SymPy turns a string
+into Python. None of those spellings names anything the validator refuses, so
+the check happens at runtime instead, where the type is known. After validation
+the worker inserts guards into the code it is about to run, including the
+specialised tools' generated code and the expressions passed to them, so that:
+
+- any value a call, attribute, subscript, loop or `match` produces that belongs
+  to PARI, GAP, an external-program interface, ECL Lisp or SymPy becomes an inert
+  view that prints exactly as the object does --- `G.gap()` still shows
+  `Sym( [ 1 .. 3 ] )` --- and refuses every other use, with advice naming the Sage
+  method that does the same;
+- reading an attribute of such an object, `hasattr` on it, and `attrcall` on it
+  are refused;
+- a method referenced rather than called (`map(type(E).pari_curve, curves)`)
+  has its results held the same way;
+- a format field that reads an attribute (`"{0.real}".format(z)`) is refused:
+  it reads the attribute by a name in a runtime string, past the dunder rule
+  and every other attribute rule. Indexing (`"{0[1]}"`), format specs and
+  f-strings are unaffected.
+
+PARI is also switched to its `secure` mode in every worker, which refuses
+`system()`, `extern()`, `install()` and writing files, and cannot be switched off
+again from inside. See REVIEW_ACTIONS.md items 112 and 113.
+
+**A class pattern may not read attributes.** `case Point(x=a)` reads the
+attribute `x` of the subject, and no attribute rule sees a pattern, so
+`case object(__class__=c)` read a dunder. Keyword sub-patterns in a class pattern
+are refused; `case int():`, `case str(s):` and sequence patterns are not.
+
+**The worker does not inherit the server's environment.** It is started with the
+variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary
+directories, the Python and library paths, `SAGE_*` and the other variables
+`sage.env` reads, and the `SAGEMATH_MCP_SECURITY_*` overrides --- and nothing
+else. An API key or a cloud credential in the environment that starts the
+server stays with the server, and so does `SAGEMATH_MCP_HTTP_AUTH_TOKEN`.
+
 **What is allowed:**
 
 Everything Sage preloads --- which is the whole library. `factorial(5)`,

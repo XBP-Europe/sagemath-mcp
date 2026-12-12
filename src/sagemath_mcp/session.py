@@ -13,7 +13,7 @@ import signal
 import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -31,6 +31,44 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
 # plot. 8 MiB leaves generous headroom above the default max_stdout_chars
 # without letting a runaway worker consume unbounded memory.
 _STREAM_LIMIT = 8 * 1024 * 1024
+
+# What the worker inherits from the server's environment: the variables that run
+# Python and Sage, and nothing else (REVIEW_ACTIONS 112). It used to get a copy
+# of everything minus the bearer token, so an API key or cloud credential in the
+# shell that started the client sat in the process that runs caller code -- and
+# a PARI object read the worker's environment through `Strexpand`. An allowlist,
+# for the reason the caller allowlist is one: a list of secrets to drop is only
+# as good as the names someone thought of.
+_WORKER_ENV_NAMES = frozenset({
+    # Finding programs and files, and the user they run as.
+    "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT",
+    # Text and time.
+    "LANG", "LANGUAGE", "TZ",
+    # The interpreter and the environment it lives in.
+    "PYTHONHOME", "PYTHONPATH", "PYTHONHASHSEED", "PYTHONUTF8", "PYTHONIOENCODING",
+    "PYTHONDONTWRITEBYTECODE", "VIRTUAL_ENV", "CONDA_PREFIX",
+    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+    # Numerical libraries and plotting.
+    "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "MPLBACKEND",
+    "MPLCONFIGDIR",
+    # What `sage.env` reads under names of its own (the SAGE_ ones are prefixed).
+    "DOT_SAGE", "CREMONA_LARGE_DATA_DIR", "CREMONA_MINI_DATA_DIR", "ECL_CONFIG",
+    "ELLCURVE_DATA_DIR", "GRAPHS_DATA_DIR", "JMOL_DIR", "KENZO_FAS", "LIE_INFO_DIR",
+    "MATHJAX_DIR", "MAXIMA", "MAXIMA_FAS", "MAXIMA_PREFIX", "MTXLIB",
+    "POLYTOPE_DATA_DIR", "RUBIKS_BINS_PREFIX", "SINGULAR_BIN", "THREEJS_DIR",
+    # This worker's own settings. The rest of SAGEMATH_MCP_* configures the
+    # server, and one of them is the HTTP bearer token.
+    "SAGEMATH_MCP_STARTUP", "SAGEMATH_MCP_PURE_PYTHON",
+})
+_WORKER_ENV_PREFIXES = ("LC_", "XDG_", "SAGE_", "FOURTITWO_", "SAGEMATH_MCP_SECURITY_")
+
+
+def _worker_environment(environ: Mapping[str, str]) -> dict[str, str]:
+    """The part of *environ* a Sage worker is started with."""
+    return {
+        name: value for name, value in environ.items()
+        if name in _WORKER_ENV_NAMES or name.startswith(_WORKER_ENV_PREFIXES)
+    }
 
 # A Sage built with meson and installed as a Python package -- conda-forge's
 # `sage` is one -- ships `sage` as a console script for `sage.cli`, which has no
@@ -208,9 +246,7 @@ class SageSession(JournalMixin, WorkerChannelMixin):
             launcher = _console_script_interpreter(sage_path) or [sage_path, "-python"]
             command = [*launcher, "-m", "sagemath_mcp._sage_worker"]
             sage_dir = os.path.dirname(sage_path)
-        env = os.environ.copy()
-        # The worker does not authenticate HTTP requests and does not need this secret.
-        env.pop("SAGEMATH_MCP_HTTP_AUTH_TOKEN", None)
+        env = _worker_environment(os.environ)
         # Sage expects its environment's programs on PATH. Since 10.10 it runs
         # `gap` while importing sage.all (to read the GAP kernel's root paths),
         # so a worker started off PATH failed at its first import with "No such

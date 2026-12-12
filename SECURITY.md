@@ -178,6 +178,9 @@ client back to the instance that holds its workspace).
   worker.
 - Files, credentials and environment variables available to the server. A
   read-only mount prevents modification, but it does not prevent disclosure.
+  The Sage worker is started with only the variables that run Python and Sage
+  (REVIEW_ACTIONS item 112), so a credential in the server's environment is not
+  in the process that runs caller code; files the container user can read are.
 - The confidentiality and integrity of every MCP session, including saved
   variables, journals, pending requests and cancellation state.
 - The integrity of mathematical results. A plausible but silently rounded or

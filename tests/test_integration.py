@@ -789,9 +789,12 @@ async def test_the_caller_allowlist_matches_this_sage():
     # refuse it. It covers the namespace and, since item 110, its builtins, so
     # this check is the second lock -- and the place a new name gets reviewed.
     # Dunders are safe here because reading one is blocked outright and
-    # `_bound_names` refuses to record them.
+    # `_bound_names` refuses to record them. So are names that are not
+    # identifiers: the runtime boundary's guards (`sagemcp.hold`, item 112) are
+    # bound under dotted names precisely so that no caller spelling can write,
+    # bind or read them, and the generator leaves them out for the same reason.
     gap = sorted(n for n in live_including_dunders - ALLOWED_CALLER_NAMES - guarded
-                 if not n.startswith("__"))
+                 if not n.startswith("__") and n.isidentifier())
     assert not gap, (
         f"these names are live in the worker namespace but not on the allowlist, "
         f"and are not dunders: {gap}. Either allowlist them or scrub them from "
@@ -800,7 +803,8 @@ async def test_the_caller_allowlist_matches_this_sage():
     )
 
     live = {name for name in namespace if not name.startswith("_")}
-    live |= {name for name in _restricted_builtins() if not name.startswith("_")}
+    live |= {name for name in _restricted_builtins()
+             if not name.startswith("_") and name.isidentifier()}
     # The generator also covers the pure-Python worker's `from math import *`, so
     # the comparison has to include those or every one of them reads as drift.
     live |= {name for name in vars(math) if not name.startswith("_")}
@@ -1184,9 +1188,139 @@ async def test_real_sage_worker_receives_only_required_server_environment(
         return await spawn(*args, **kwargs)
 
     monkeypatch.setenv("SAGEMATH_MCP_HTTP_AUTH_TOKEN", "test-secret-only")
-    monkeypatch.setenv("SAGEMATH_TEST_WORKER_MARKER", "retained")
+    monkeypatch.setenv("SAGEMATH_TEST_WORKER_MARKER", "not-for-the-worker")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", record_spawn)
     result = await server.evaluate_sage("2+2", ctx=FakeContext("worker-environment"))
     assert result.result == "4"
     assert "SAGEMATH_MCP_HTTP_AUTH_TOKEN" not in captured
-    assert captured["SAGEMATH_TEST_WORKER_MARKER"] == "retained"
+    # Only what runs Python and Sage reaches the worker (REVIEW_ACTIONS 112).
+    assert "SAGEMATH_TEST_WORKER_MARKER" not in captured
+    assert "PATH" in captured
+
+
+# --- items 112 and 113, against real Sage ---------------------------------------
+
+# Each of these handed caller code an object of another interpreter, or read an
+# attribute past every attribute rule. The strings are inert: what is asserted
+# is that the door is shut, not what was behind it.
+_INTERPRETER_DOORS = [
+    "E = EllipticCurve([0, 1]); E.pari_curve().ellglobalred()",
+    "E = EllipticCurve([0, 1]); E.pari_curve() + 'x'",
+    "K.<a> = NumberField(x^2 + 1); K.pari_nf().nf_get_pol()",
+    "hasattr(SymmetricGroup(3).gap(), 'Order')",
+    "SymmetricGroup(3).gap().Order()",
+    "x._sympy_().subs('x', 'y')",
+    "E = EllipticCurve([0, 1]); list(map(max, map(type(E).pari_curve, [E]), ['x']))",
+    "E = EllipticCurve([0, 1]); attrcall('pari_curve')(E).ellglobalred()",
+    "'{0.real}'.format(1)",
+    "match 1:\n    case object(real=r):\n        pass",
+]
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_objects_of_another_interpreter_are_shown_and_nothing_more():
+    settings = SageSettings(force_python_worker=False)
+    session = SageSession("interpreter-boundary", settings)
+    try:
+        shown = await session.evaluate(
+            "SymmetricGroup(3).gap()", want_latex=False, capture_stdout=False
+        )
+        assert shown.result == "Sym( [ 1 .. 3 ] )"
+        # The view keeps nothing of the object, so its parent is not libgap's
+        # interpreter -- which answers to every GAP global -- but the view's class.
+        parent = await session.evaluate(
+            "parent(SymmetricGroup(3).gap())", want_latex=False, capture_stdout=False
+        )
+        assert "InterpreterView" in parent.result
+        for code in _INTERPRETER_DOORS:
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert refused.value.error_type == "SecurityViolation", (code, refused.value)
+        # The session survives every refusal.
+        after = await session.evaluate("factorial(5)", want_latex=False, capture_stdout=False)
+        assert after.result == "120"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_the_mathematics_behind_those_objects_still_works():
+    """The counterweight: Sage's own methods call PARI and GAP for the caller."""
+    settings = SageSettings(force_python_worker=False)
+    session = SageSession("interpreter-boundary-maths", settings)
+    cases = {
+        "EllipticCurve([0, 1]).conductor()": "36",
+        "EllipticCurve([0, -1, 1, -10, -20]).an(5)": "1",
+        "K.<a> = NumberField(x^2 + 5); K.class_number()": "2",
+        "SymmetricGroup(4).order()": "24",
+        "SymmetricGroup(3).is_abelian()": "False",
+        "len(SymmetricGroup(4).conjugacy_classes_representatives())": "5",
+        "sorted([3, -1, 2], key=abs)": "[-1, 2, 3]",
+        "R.<u, v> = QQ[]; list(map(R.gen, range(2)))": "[u, v]",
+        "sum(p for p in primes(20))": "77",
+        "[(i, q) for i, q in enumerate(prime_range(8))]": "[(0, 2), (1, 3), (2, 5), (3, 7)]",
+        "sorted(Partitions(4), key=attrcall('length'))[0]": "[4]",
+        "z = 3 + 4*I; f'{z.real()}|{abs(z)}'": "'3|5'",
+        "'{0}-{1[0]}'.format(1, [2])": "'1-2'",
+        "match 3:\n    case Integer():\n        kind = 'integer'\nkind": "'integer'",
+        "hasattr(EllipticCurve([0, 1]), 'conductor')": "True",
+        "K.<a> = NumberField(x^2 + 5); f = K.class_group; f().order()": "2",
+    }
+    try:
+        for code, expected in cases.items():
+            result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, (code, result.result)
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_a_tool_fragment_cannot_reach_into_an_interpreter_object(real_sage_manager):
+    """A fragment is evaluated by the template's `sage_eval`: guarded too."""
+    ctx = FakeContext("fragment-boundary")
+    with pytest.raises(SageEvaluationError) as refused:
+        await server.calculate_expression(
+            expression="hasattr(SymmetricGroup(3).gap(), 'Order')", ctx=ctx
+        )
+    assert refused.value.error_type == "SecurityViolation"
+    fine = await server.calculate_expression(expression="2^10", ctx=ctx)
+    assert fine["string"] == "1024"
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_the_worker_does_not_carry_the_servers_secrets(monkeypatch):
+    """Read from outside the worker, so nothing here runs inside it."""
+    import os
+    from pathlib import Path
+
+    monkeypatch.setenv("SAGEMATH_TEST_SERVER_ONLY", "kept-by-the-server")
+    session = SageSession("environment-boundary", SageSettings(force_python_worker=False))
+    try:
+        await session.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        environ = await asyncio.to_thread(
+            Path(f"/proc/{session._process.pid}/environ").read_bytes
+        )
+        names = {entry.split(b"=", 1)[0] for entry in environ.split(b"\0") if entry}
+        assert b"SAGEMATH_TEST_SERVER_ONLY" not in names
+        assert b"PATH" in names
+        assert os.environ["SAGEMATH_TEST_SERVER_ONLY"] == "kept-by-the-server"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+def test_the_worker_switches_pari_to_secure_mode_on_real_sage():
+    from sagemath_mcp._sage_worker import _build_namespace
+
+    _build_namespace()
+    from sage.libs.pari import pari
+
+    assert int(pari.default("secure")) == 1
+    # Building a second namespace, as a reset does, must not trip PARI's
+    # "about to modify the secure flag" confirmation.
+    _build_namespace()
+    assert int(pari.default("secure")) == 1

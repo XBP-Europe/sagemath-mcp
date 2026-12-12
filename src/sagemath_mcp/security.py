@@ -473,6 +473,26 @@ def _refuse_global_statement(node: ast.Global, ctx: _ValidationContext) -> None:
         )
 
 
+# `case Point(x=a)` binds `getattr(subject, "x")` to `a`: a class pattern's
+# keywords are attribute reads, and every attribute rule here -- dunders,
+# forbidden names, the call-only `latex`, and the worker's runtime boundary --
+# judges `ast.Attribute`, which a pattern never produces. `case object(
+# __class__=c)` therefore read a dunder the dunder rule refuses everywhere else
+# (REVIEW_ACTIONS 113). Positional sub-patterns read the names the subject's own
+# class lists in `__match_args__`, which caller code cannot set (a dunder), and
+# patterns without a class read no attribute at all, so only keywords go.
+def _refuse_class_pattern_attributes(node: ast.MatchClass, ctx: _ValidationContext) -> None:
+    """Refuse a class pattern with keyword sub-patterns."""
+    if node.kwd_attrs:
+        _raise_violation(
+            f"A class pattern that reads attributes ('{node.kwd_attrs[0]}=...') is not "
+            "permitted: it reads them past every attribute rule. Match the value, "
+            "then read the attribute: case Point(): x = subject.x",
+            code=ctx.code,
+            policy=ctx.policy,
+        )
+
+
 def _refuse_nonlocal_statement(node: ast.Nonlocal, ctx: _ValidationContext) -> None:
     """Refuse a ``nonlocal`` statement."""
     policy = ctx.policy
@@ -959,6 +979,7 @@ _NODE_RULES: dict[type[ast.AST], tuple[Callable[[Any, _ValidationContext], None]
     ),
     ast.Subscript: (_refuse_dunder_subscript,),
     ast.Call: (_refuse_forbidden_call,),
+    ast.MatchClass: (_refuse_class_pattern_attributes,),
 }
 
 

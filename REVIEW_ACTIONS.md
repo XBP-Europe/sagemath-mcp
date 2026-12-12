@@ -6879,3 +6879,181 @@ that releases up to 0.13.0 left it on.
 ### Status
 
 Fixed 2026-12-09.
+
+## 112. Offered methods handed caller code the objects of other interpreters — critical — DONE
+
+### What was wrong
+
+The allowlist decides which *names* caller code may read, and the attribute
+rules decide which attribute *names* it may write. Neither looks at what a
+method returns, and several offered methods return an object that belongs to
+another interpreter rather than a Sage value:
+
+| Spelling | Returns |
+|----------|---------|
+| `E.pari_curve()`, `K.pari_nf()`, `K.pari_bnf()`, `pari_gen` | a PARI `Gen` (cypari2) |
+| `G.gap()`, `G._libgap_()`, `x._gap_()` | a libgap `GapElement` |
+| `x._maxima_()`, `x._singular_()`, `x._giac_()`, `x.maxima_methods()` | a Sage interface element |
+| `x._sympy_()` | a SymPy expression |
+
+Each of those objects is a door into its interpreter, and every door was open:
+
+- **PARI.** A `Gen`'s methods are GP functions. On real SageMath 10.10 one of
+  them expanded environment variables and returned the worker's `$HOME`; a
+  plotting method tried to write `pari.ps` to the working directory (it failed
+  only because that directory was not writable). And a Python string meeting a
+  `Gen` in arithmetic or a comparison is parsed as GP source: on `main`,
+  `E.pari_curve() + 'x'` ended in a `PariError` raised by GP's own evaluator.
+- **GAP.** `GapElement.__getattr__` resolves an attribute name by passing it to
+  `gap_eval`, so any GAP global function is a method of every GAP object
+  (`G.gap().Order()` returned 6 on `main`), and `hasattr(G.gap(), "...")` —
+  `hasattr` is offered — hands GAP a string to evaluate. GAP's library includes
+  the process functions item 51 removed `libgap` for.
+- **Interfaces.** An interface element evaluates a string operand in its
+  program, the item 47/53 capability; Maxima's `system()` is a shell.
+- **SymPy.** SymPy converts a string argument with `sympify`, which SymPy
+  documents as `eval`. On `main`, `x._sympy_().subs('x', 'y')` returned `y`.
+
+The worker was also started with a copy of the server's whole environment,
+minus the HTTP bearer token, so whatever the client's shell held — an API key, a
+cloud credential — was in the process the PARI method read from.
+
+Two further spellings reached the same objects past every attribute rule:
+`attrcall('pari_curve')(E)` (the screened `attrcall` checked the name, not the
+object) and `"{0.Order}".format(G.gap())`, which reads an attribute named in a
+runtime string. And `libgiac` — Giac's own evaluator, a lazy import of the
+optional `sagemath_giac` package — was on the allowlist: it does not resolve in
+the images this project builds, but a Sage with that package installed would
+have offered it live.
+
+Found 2026-12-09 while measuring which refusals could be relaxed: checking
+whether a returned object's methods were safe to leave unconstrained showed
+they were not. Present in every release to date, 0.13.0 included.
+
+### Why critical
+
+Each capability above is the one items 47, 51 and 53 were rated critical for,
+reached through a method instead of a name. The environment read and the GP
+evaluation of a caller's string were demonstrated on real Sage; the step from a
+GAP, interface or SymPy evaluation to a shell was deliberately **not** run —
+it is the documented behaviour of each interpreter, and the record does not
+need another working payload.
+
+### The fix
+
+A runtime boundary, because the type is only known at runtime
+(`src/sagemath_mcp/boundary.py`). After validation the worker rewrites the tree
+it is about to compile — caller code, the specialised tools' generated code, and
+each tool fragment evaluated by a template's `sage_eval` — so that:
+
+- every value a call, attribute read, subscript, `for` loop, comprehension or
+  `match` subject produces passes through `hold`. An object of PARI, GAP, an
+  interface, ECL or SymPy becomes an `InterpreterView`: it prints exactly as the
+  object does (`G.gap()` still shows `Sym( [ 1 .. 3 ] )`, so SageMath's own
+  display examples keep working) and refuses every other use with advice naming
+  the Sage method that does the same. The view keeps only the text, not a
+  reference. A builtin container holding such an object is refused;
+- an attribute read refuses an interpreter object, a view or an interpreter
+  class as its object, and the offered `hasattr` and `attrcall` do the same;
+- a method referenced rather than called (`map(type(E).pari_curve, curves)`,
+  where the call happens inside `map`) is wrapped so that what it returns is
+  held too. A module's function is not: none hands back such an object, and
+  code compares them by identity;
+- a format string whose field reads an attribute is refused where `.format` or
+  `.format_map` is read. Indexing fields, format specs and f-strings are not.
+
+Interpreter classes are matched by module and name anywhere in a value's MRO,
+so the table needs no import and covers subclasses. The guards are bound under
+names that are not identifiers (`sagemcp.hold`), which no caller spelling, `var()`
+or ring generator can rebind, and only in the builtins caller code and templates
+run with — not the process's own, which the allowlist generator enumerates.
+
+Two more layers, for anything that gets past the boundary: every worker switches
+PARI to its `secure` mode, which refuses `system()`, `extern()`, `install()`,
+file writes and path changes and which library mode cannot switch back off; and
+the worker is started with the variables that run Python and Sage (`PATH`,
+`HOME`, locale, temporary directories, interpreter and library paths, `SAGE_*`
+and the rest of what `sage.env` reads, the `SAGEMATH_MCP_SECURITY_*` overrides)
+and nothing else. `libgiac` joins `DANGEROUS_BARE_NAMES`.
+
+What is not closed: an interpreter object that reaches caller code inside a
+container that is not a builtin one, or through a callback parameter, is not
+held until it is used in a way the guards see, and arithmetic on it is not
+guarded. No offered method is known to return one; PARI's secure mode and the
+empty environment are the backstop. The durable answer to "a library linked into
+the worker can run a program" is confinement below Python — no `execve`, a
+read-only filesystem view — which is the container's job today (USAGE.md,
+"Container hardening").
+
+Cost: library-bound work is unchanged; Python-level loops pay one or two extra
+function calls per call or attribute read — 10^5 `enumerate` steps took 35 ms
+against 14 ms before, a 120x120 rank 2.1 ms against 1.9 ms.
+
+### How to verify
+
+- `tests/test_boundary.py` exercises every guard with stand-in classes carrying
+  the real module and class names, including the referenced-method route and a
+  container hiding its contents behind its own `__iter__`.
+- `tests/test_sage_worker.py` runs them through the worker: display, refusal,
+  `hasattr`, `attrcall`, generated code, the guarded `sage_eval`, secure mode.
+- `tests/test_integration.py::test_objects_of_another_interpreter_are_shown_and_nothing_more`
+  runs ten doors on real Sage with inert arguments; against `main`, eight
+  return a value and two end in a `PariError` raised by GP's evaluator.
+  `test_the_mathematics_behind_those_objects_still_works` is the counterweight:
+  conductors, class numbers, group orders, `enumerate`, `sorted(key=...)`,
+  `map(R.gen, ...)`, a referenced method, `attrcall`, f-strings and `match` all
+  still answer, and `verify_claim` still decides `sqrt(2) != 3/2` exactly (its
+  `op is operator.ne` is why a module's functions are not wrapped).
+  `test_a_tool_fragment_cannot_reach_into_an_interpreter_object` covers the
+  specialised tools, `test_the_worker_does_not_carry_the_servers_secrets` reads
+  the worker's `/proc/<pid>/environ` from outside, and
+  `test_the_worker_switches_pari_to_secure_mode_on_real_sage` checks secure mode
+  survives a reset.
+- `tests/test_session.py::test_the_worker_inherits_only_what_sage_needs`.
+
+### Status
+
+Fixed 2026-12-09.
+
+## 113. A class pattern read attributes past every attribute rule — critical — DONE
+
+### What was wrong
+
+`case Point(x=a)` binds `getattr(subject, "x")` to `a`. The validator's
+attribute rules — the dunder rule, the forbidden attribute names, the call-only
+`latex`, and item 112's runtime guards — all judge `ast.Attribute`, and a class
+pattern never produces one: its names are strings in `MatchClass.kwd_attrs`. So
+`match 1: case object(__class__=c)` was accepted and bound `int` to `c`, and a
+pattern's sub-patterns read further attributes of what the outer one bound. The
+dunder rule is what stands between caller code and the classic
+`__class__`/`__subclasses__` traversal.
+
+Found 2026-12-09 while writing item 112's guards, by asking which syntax reads
+an attribute without an `ast.Attribute`. The validator accepted the dunder
+pattern on `main`, and real Sage ran `case object(real=r)`. Present since
+pattern matching existed in the supported Pythons, every release to date.
+
+### Why critical
+
+It defeats the rule that blocks dunder traversal, the most general escape there
+is from a Python sandbox. The traversal itself was not run.
+
+### The fix
+
+A fifteenth node rule, `_refuse_class_pattern_attributes`: a class pattern with
+keyword sub-patterns is refused, with advice to match the class and then read
+the attribute in ordinary code, where every rule applies. Positional
+sub-patterns read the names in the subject class's `__match_args__`, which caller
+code cannot set (a dunder), and `case int():`, `case str(s):`, sequence and
+mapping patterns read no attribute, so they stay. No example in SageMath's
+doctests uses a class pattern with keywords, so the rule costs the corpus nothing.
+
+### How to verify
+
+`tests/test_security_bypass.py::test_a_class_pattern_cannot_read_attributes`
+(fails on `main`) and `test_class_patterns_that_read_no_attribute_still_match`;
+on real Sage, the last of item 112's integration doors.
+
+### Status
+
+Fixed 2026-12-09.

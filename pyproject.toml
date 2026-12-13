@@ -65,7 +65,7 @@ passagemath = [
     # regenerate byte-identical once it does.
     # The security artifacts dispatch to the passagemath set at import
     # (src/sagemath_mcp/_artifacts.py) when this is installed.
-    "passagemath-standard==10.8.15",
+    "passagemath-standard==10.8.16",
 ]
 dev = [
     "pytest>=9.1.1",

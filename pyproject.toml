@@ -14,7 +14,10 @@ dependencies = [
     # `runtime.client_scope` rather than that id
     # (docs/fastmcp4_session_regression.md). Capped below 5 so the next major is
     # adopted deliberately, after tests/test_cache_isolation.py passes on it.
-    "fastmcp>=4.0.8,<5",
+    # Floor 4.2.9: older 4.x releases carry the advisories 4.2.8 and 4.2.9 fixed
+    # (GHSA-j4mm-jcg5-fw93, GHSA-g3qv-ccc3-7v63, among others), and pip leaves an
+    # installed fastmcp in place for as long as it satisfies this line.
+    "fastmcp>=4.2.9,<5",
     "pydantic>=2.13.4",
     "anyio>=4.14.2",
 ]
@@ -43,9 +46,9 @@ Changelog = "https://github.com/XBP-Europe/sagemath-mcp/releases"
 
 [project.optional-dependencies]
 cli = [
-    # The floor fastmcp 4.0.8 itself requires; the SDK's major version moves with
+    # The floor fastmcp 4.2.9 itself requires; the SDK's major version moves with
     # fastmcp's, so raise the two together.
-    "mcp[cli]>=2.2.0",
+    "mcp[cli]>=2.3.0",
 ]
 passagemath = [
     # A pip-installed alternative runtime to the monolithic SageMath Docker image

@@ -45,9 +45,10 @@ requirements:
     - pip
   run:
     - python >=${{ python_min }}
-    # 4.0.8 is the floor this package is tested against; conda-forge has
-    # carried it since late September 2026 (4.0.10 on 2026-09-26).
-    - fastmcp >=4.0.8,<5
+    # 4.2.9 is the floor, as in pyproject.toml: older 4.x releases carry the
+    # advisories 4.2.8 and 4.2.9 fixed. conda-forge carries it (checked
+    # 2026-12-13).
+    - fastmcp >=4.2.9,<5
     - pydantic >=2.13.4
     - anyio >=4.14.2
 

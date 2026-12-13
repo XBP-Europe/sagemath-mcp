@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/github/license/XBP-Europe/sagemath-mcp.svg)](LICENSE)
 [![Python](https://img.shields.io/pypi/pyversions/sagemath-mcp.svg)](https://pypi.org/project/sagemath-mcp/)
 [![MCP](https://img.shields.io/badge/MCP-Model%20Context%20Protocol-purple)](https://modelcontextprotocol.io/)
-[![FastMCP](https://img.shields.io/badge/FastMCP-4.0%2B-green.svg)](https://gofastmcp.com/)
+[![FastMCP](https://img.shields.io/badge/FastMCP-4.2%2B-green.svg)](https://gofastmcp.com/)
 [![SageMath](https://img.shields.io/badge/SageMath-10.10-orange)](https://www.sagemath.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://docs.astral.sh/ruff/)
 [![Typed](https://img.shields.io/badge/type--checked-mypy-blue)](https://mypy-lang.org/)

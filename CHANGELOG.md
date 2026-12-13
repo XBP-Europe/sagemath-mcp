@@ -7,6 +7,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-13
+
+**The interpreter-boundary release.** Its main fix: methods Sage offers, such
+as `E.pari_curve()`, `G.gap()` and `x._sympy_()`, handed caller code the objects
+of another interpreter (PARI, GAP, an external-program interface, SymPy), and
+those objects run that interpreter's own commands, out of reach of every rule
+the validator enforces. They now show their text and nothing more. A class
+pattern with keyword sub-patterns read attributes past the dunder rule. Both
+were critical. The worker also gets an allowlisted environment instead of the
+server's, PARI runs in its secure mode, and on Python 3.13 and later two
+builtins the allowlist lacks are withheld. The server no longer asks PyPI for
+FastMCP's newest version at startup, and it requires fastmcp 4.2.9. Methods on
+those objects, a format field that reads an attribute and keyword class
+patterns are now refused; that change in what a call returns makes this a
+minor release. Tool names, schemas and descriptions are unchanged, and so is
+the generated code; the allowlist loses one name, `libgiac`. On SageMath
+10.10's own doctests, the validator gives the same verdict on every example as
+0.13.0 did.
+
 ### Security
 
 - **On Python 3.13 and later, two builtins the allowlist lacks were

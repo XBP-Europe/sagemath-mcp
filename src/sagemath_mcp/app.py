@@ -117,12 +117,15 @@ async def _lifespan(app: FastMCP) -> AsyncIterator[None]:
 def _disable_listen_streams(settings: Any) -> None:
     """Turn off `subscriptions/listen` where this fastmcp has it.
 
-    The setting exists from fastmcp 4.2.5, and `pyproject.toml` allows 4.0.8
-    and later. Assigning it unconditionally raised a pydantic ValidationError on
-    4.2.4 and older, at import, so the server could not start at all. Found by
-    the 0.12.0 release run, whose Sage container still had fastmcp 4.1.4: an
-    upgrade with pip leaves an older fastmcp in place when it satisfies the
-    requirement. Before 4.2.5 there are no listen streams to turn off.
+    The setting exists from fastmcp 4.2.5. Assigning it unconditionally raised
+    a pydantic ValidationError on 4.2.4 and older, at import, so the server
+    could not start at all. Found by the 0.12.0 release run, whose Sage
+    container still had fastmcp 4.1.4: an upgrade with pip leaves an older
+    fastmcp in place when it satisfies the requirement. `pyproject.toml` now
+    requires 4.2.9, but an environment installed with `--no-deps` does not
+    honour that, and refusing to start over a setting with nothing behind it
+    would be the wrong failure. Before 4.2.5 there are no listen streams to
+    turn off.
     """
     if "enable_subscriptions_listen" in type(settings).model_fields:
         settings.enable_subscriptions_listen = False

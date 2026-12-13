@@ -52,6 +52,27 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   else. Class patterns with keyword sub-patterns are refused; `case int():`,
   `case str(s):` and sequence patterns are unaffected. `REVIEW_ACTIONS.md`
   item 113 (critical).
+- **fastmcp 4.2.9, and it is now the floor.** fastmcp published six advisories
+  on 2026-12-12 for 4.2.7, the locked version, all fixed in 4.2.8 or 4.2.9.
+  None has a path through this server's configuration:
+  - **GHSA-j4mm-jcg5-fw93** (regular-expression denial of service in
+    resource-template matching) needs several variables in one path segment,
+    and each of the three resource templates has one.
+  - **GHSA-g3qv-ccc3-7v63** (subjectless tokens shared session state) has no
+    second principal to mix up: the static bearer token is the only token the
+    server accepts, so everyone who holds it is the same principal already.
+  - **The other four** cover authenticated proxies, webhooks and OpenAPI
+    tools, none of which this server uses.
+
+  The images and the lock move to 4.2.9 anyway, and `pyproject.toml` and the
+  conda recipe now require `fastmcp>=4.2.9,<5`, because pip leaves an installed
+  fastmcp in place for as long as it satisfies the requirement. `mcp[cli]` rises
+  to 2.3.0, the floor fastmcp 4.2.9 itself sets. 4.2.9's new Host and Origin
+  check for loopback binds changes nothing: `main()` already turns strict
+  protection on for every HTTP transport. The same lock refresh moves cyclopts
+  5.7.5, filelock 4.5.2, idna 3.22, jedi 0.20.2, parso 0.8.8, platformdirs
+  4.14.10 and sse-starlette 3.7.2, and, for development, hypothesis and ruff
+  0.17.7.
 
 ## [0.13.0] - 2026-12-08
 

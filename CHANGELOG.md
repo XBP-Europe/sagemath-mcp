@@ -7,6 +7,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **passagemath pin moved to 10.8.16** (2026-12-08), on first try. It carries
+  backports from SageMath 11.0.rc0 and a fix for morphisms of
+  finite-dimensional modules with bases. Its new Gröbner engine (grobx) and
+  Mathilda simplification come through extras (`passagemath-schemes[grobx]`,
+  `passagemath-symbolics[mathilda]`) that the `[passagemath]` extra does not
+  install, and the Mathilda names stay stripped. The passagemath allowlist and
+  star exports regenerate byte-identical, and the package set is unchanged:
+  the 48 passagemath packages move from 10.8.15 to 10.8.16, nothing else. The
+  whole suite passes on a cold install, and corpus acceptance is 98.9737% of
+  434,173 examples, with the same 3,765 refusals as 10.8.15.
+
 ## [0.14.0] - 2026-12-13
 
 **The interpreter-boundary release.** Its main fix: methods Sage offers, such

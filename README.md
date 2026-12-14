@@ -153,14 +153,18 @@ on the host; without a Sage of your own, use the `[passagemath]` extra above.
 **From conda-forge (Linux and macOS, next to conda-forge's Sage):**
 
 ```bash
-conda install -c conda-forge "sagemath-mcp>=0.10.1" sage
+conda install -c conda-forge "sagemath-mcp>=0.14.0" sage
 sagemath-mcp
 ```
 
-The version floor matters: earlier releases cannot start a worker on
+The version floor matters, and without it the solver may pick an older
+release. Releases before 0.14.0 lack two critical security fixes: caller code
+could use the PARI, GAP, Maxima and SymPy objects some offered methods return,
+and a `match` class pattern could read dunder attributes (REVIEW_ACTIONS items
+112 and 113). Releases before 0.10.1 cannot even start a worker on
 conda-forge's `sage` unless its environment is activated, which an MCP client
-does not do, and without the floor the solver may pick one. That `sage` is
-10.10, the release the security artifacts are generated from.
+does not do. That `sage` is 10.10, the release the security artifacts are
+generated from.
 
 Source install, Docker Compose, and the Kubernetes Helm chart are in
 **[USAGE.md](USAGE.md)**.

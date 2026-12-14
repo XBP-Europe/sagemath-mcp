@@ -63,9 +63,11 @@ passagemath = [
     # 10.8.15 (2026-11-30) backports from SageMath 11.0.beta8 and adds the Mathilda
     # CAS interface, which the scrub strips (`mathilda`/`Mathilda`); the artifacts
     # regenerate byte-identical once it does.
+    # 10.8.16 (2026-12-08) backports from SageMath 11.0.rc0; its new Gröbner engine
+    # (grobx) and Mathilda simplification sit behind extras this pin does not pull in.
     # The security artifacts dispatch to the passagemath set at import
     # (src/sagemath_mcp/_artifacts.py) when this is installed.
-    "passagemath-standard==10.8.15",
+    "passagemath-standard==10.8.16",
 ]
 dev = [
     "pytest>=9.1.1",

@@ -1346,7 +1346,10 @@ def test_every_held_class_exists_in_this_runtime():
     """The boundary matches classes by module and name, so a rename upstream --
     matplotlib moving `FigureCanvasBase`, Sage renaming `Standalone` -- would
     turn a hold off without a sound. A package that is not installed has nothing
-    to hold; a module or class missing from an installed one fails."""
+    to hold; a module or class missing from an installed one fails. So does a
+    class that moved and is only re-exported from the listed module: the match
+    reads the class's own `__module__` and `__qualname__`, not where it can be
+    imported from (review of #362)."""
     import importlib
 
     from sagemath_mcp.boundary import INTERPRETER_CLASSES
@@ -1362,8 +1365,13 @@ def test_every_held_class_exists_in_this_runtime():
         except ImportError:
             missing.append(f"{module_name} (module)")
             continue
-        if not isinstance(getattr(owner, class_name, None), type):
+        cls = getattr(owner, class_name, None)
+        if not isinstance(cls, type):
             missing.append(f"{module_name}.{class_name}")
+        elif (cls.__module__, cls.__qualname__) != (module_name, class_name):
+            missing.append(
+                f"{module_name}.{class_name} is {cls.__module__}.{cls.__qualname__}"
+            )
     assert not missing, missing
 
 

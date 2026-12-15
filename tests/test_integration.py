@@ -1486,6 +1486,32 @@ async def test_sages_sql_databases_write_nothing(tmp_path):
 
 
 @requires_sage
+@pytest.mark.asyncio
+async def test_the_sql_guard_survives_resets_without_stacking(tmp_path):
+    """A reset rebuilds the namespace in the same worker and secures the SQL
+    layer again: the guard must still hold afterwards, and must not be wrapped
+    once more per reset (review of #363)."""
+    session = SageSession("sql-resets", SageSettings(force_python_worker=False))
+    try:
+        for _ in range(3):
+            await session.reset()
+        found = await session.evaluate(
+            "len(GraphQuery(display_cols=['graph6'], num_vertices=3).query_results())",
+            want_latex=False, capture_stdout=False,
+        )
+        assert found.result == "4"
+        with pytest.raises(SageEvaluationError) as refused:
+            await session.evaluate(
+                f"SQLDatabase({str(tmp_path / 'after-reset.db')!r}, read_only=False)",
+                want_latex=False, capture_stdout=False,
+            )
+        assert refused.value.error_type == "SecurityViolation"
+        assert not any(tmp_path.iterdir())
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
 def test_every_sage_sql_database_is_one_the_worker_lets_open():
     """The worker lets only Sage's own database classes open a connection. A new
     one in a later Sage would be refused -- harmless, but a regression -- so this

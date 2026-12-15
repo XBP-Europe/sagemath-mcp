@@ -2070,6 +2070,12 @@ def test_the_worker_opens_sages_sql_databases_read_only(monkeypatch, tmp_path) -
     sql_db.SQLDatabase = SQLDatabase
     monkeypatch.setitem(sys.modules, "sage.databases.sql_db", sql_db)
     worker._secure_sql_databases()
+    guard = SQLDatabase.__init__
+    # A reset rebuilds the namespace in the same worker and runs this again; a
+    # second wrapper per reset would stack until GraphQuery hit the recursion
+    # limit (review of #363).
+    worker._secure_sql_databases()
+    assert SQLDatabase.__init__ is guard
 
     for build in (
         lambda: SQLDatabase(str(tmp_path / "caller.db"), read_only=False),

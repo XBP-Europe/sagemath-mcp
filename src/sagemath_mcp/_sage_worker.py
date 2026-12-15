@@ -420,6 +420,13 @@ class _ReadOnlySQLite:
         return connection
 
 
+# The guard installed over `SQLDatabase.__init__`. A reset rebuilds the namespace
+# in the same worker and runs `_secure_sql_databases` again, and wrapping the
+# guard a second time per reset would stack until a query hit the recursion
+# limit (review of #363).
+_sql_database_guard: Callable[..., None] | None = None
+
+
 def _secure_sql_databases() -> None:
     """Open Sage's SQL databases read-only, and only Sage's (REVIEW_ACTIONS 118).
 
@@ -435,8 +442,11 @@ def _secure_sql_databases() -> None:
         sql_db: Any = importlib.import_module("sage.databases.sql_db")
     except ImportError:
         return
+    global _sql_database_guard
     sql_db.sqlite = _ReadOnlySQLite()
     database = sql_db.SQLDatabase
+    if database.__init__ is _sql_database_guard:
+        return
     opens = database.__init__
 
     def guarded(self: Any, *args: Any, **kwargs: Any) -> None:
@@ -446,6 +456,7 @@ def _secure_sql_databases() -> None:
         opens(self, *args, **kwargs)
 
     database.__init__ = guarded
+    _sql_database_guard = guarded
 
 
 def _guarded_sage_eval(

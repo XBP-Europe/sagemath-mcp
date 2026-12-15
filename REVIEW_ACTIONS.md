@@ -7387,7 +7387,10 @@ adds native-extension loading.
   defines (`GraphDatabase`, `MiniCremonaDatabase`, `LargeCremonaDatabase`),
   each of which opens a database it locates itself. A caller's subclass is
   refused too. An integration test fails when a Sage release adds another
-  subclass.
+  subclass. A reset rebuilds the namespace in the same worker and runs this
+  again, so the guard is installed once and recognised after that; wrapping it
+  once more per reset would have stacked until a query hit the recursion limit
+  (review of #363).
 - The boundary holds `sqlite3.Connection` and `sqlite3.Cursor` under the kind
   "SQLite connection", so caller code can neither lift those limits nor run
   SQL on a raw cursor.
@@ -7403,7 +7406,7 @@ at runtime, so corpus verdicts do not move.
 `tests/test_sage_worker.py::test_the_worker_opens_sages_sql_databases_read_only`
 and `tests/test_boundary.py::test_a_raw_sqlite_connection_or_cursor_is_held`
 (fail on `main`). On real Sage, `test_sages_sql_databases_write_nothing` (six
-doors; the directory stays empty), `test_every_sage_sql_database_is_one_the_worker_lets_open`,
+doors; the directory stays empty), `test_every_sage_sql_database_is_one_the_worker_lets_open`, `test_the_sql_guard_survives_resets_without_stacking`,
 and the database counterweights in
 `test_what_sages_databases_and_catalogs_offer_still_works`.
 

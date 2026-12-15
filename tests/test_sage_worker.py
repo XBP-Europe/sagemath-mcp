@@ -1,6 +1,7 @@
 import ast
 import io
 import json
+import os
 import sys
 import types
 
@@ -2099,6 +2100,23 @@ def test_the_worker_opens_sages_sql_databases_read_only(monkeypatch, tmp_path) -
         database.connection.close()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["graphs.db"]
     assert sql_db.sqlite.OperationalError is sqlite3.OperationalError
+
+
+def test_the_worker_starts_on_a_python_without_sqlite() -> None:
+    """`sqlite3` is an optional extension. Only the step that secures Sage's SQL
+    layer needs it, and that step runs only where Sage's SQL layer imported --
+    so a worker on a Python built without it still starts (review of #363)."""
+    import subprocess
+
+    code = (
+        "import sys; sys.modules['sqlite3'] = None; sys.modules['_sqlite3'] = None; "
+        "import sagemath_mcp._sage_worker"
+    )
+    finished = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False,
+        env={**os.environ, "SAGEMATH_MCP_PURE_PYTHON": "1"},
+    )
+    assert finished.returncode == 0, finished.stderr
 
 
 def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> None:

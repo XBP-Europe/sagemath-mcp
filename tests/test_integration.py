@@ -1451,6 +1451,37 @@ _SQL_WRITERS = [
 ]
 
 
+# Item 119: names offered modules imported rather than defined. Each was one
+# attribute read away on 10.10, and none is called here: `lattice_polytope.Popen`
+# was `subprocess.Popen`, `graph_coloring.LazyImport` and `type(codes)` the lazy
+# importer's class, `designs.lazy_import` its function, and `lattice_polytope.sage`
+# the root package, from which every module was reachable.
+_IMPORTED_NAMES = [
+    "lattice_polytope.Popen",
+    "graph_coloring.LazyImport",
+    "designs.lazy_import",
+    "lattice_polytope.tmp_filename",
+    "s = lattice_polytope.sage; s.misc",
+    "type(codes)._get_object",
+]
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_offered_modules_hand_out_only_their_mathematics():
+    session = SageSession("imported-names", SageSettings(force_python_worker=False))
+    try:
+        for code in _IMPORTED_NAMES:
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert refused.value.error_type == "SecurityViolation", (code, refused.value)
+        for code in ("str(type(type(codes)))", "str(type(lattice_polytope.sage))"):
+            shown = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert "InterpreterView" in shown.result, (code, shown.result)
+    finally:
+        await session.shutdown()
+
+
 @requires_sage
 @pytest.mark.asyncio
 async def test_numpys_ctypes_interface_is_held():
@@ -1538,8 +1569,8 @@ def test_every_sage_sql_database_is_one_the_worker_lets_open():
 @requires_sage
 @pytest.mark.asyncio
 async def test_what_sages_databases_and_catalogs_offer_still_works():
-    """The counterweight to items 117 and 118: Sage's databases still answer,
-    the modules caller code is offered by name still work, and so does numpy."""
+    """The counterweight to items 117 to 119: Sage's databases still answer,
+    the modules caller code is offered still work, and so does numpy."""
     session = SageSession("module-sql-maths", SageSettings(force_python_worker=False))
     cases = {
         "len(GraphQuery(display_cols=['graph6'], num_vertices=3).query_results())": "4",
@@ -1548,6 +1579,12 @@ async def test_what_sages_databases_and_catalogs_offer_still_works():
         "codes.HammingCode(GF(2), 3).length()": "7",
         "groups.permutation.Symmetric(4).order()": "24",
         "(math.sqrt(16), operator.add(2, 3))": "(4.0, 5)",
+        # Item 119: the mathematics of the modules whose imports are withheld,
+        # read through the lazy-import proxies most offered modules are.
+        "lattice_polytope.LatticePolytope([(1, 0), (0, 1), (-1, -1)]).nvertices()": "3",
+        "len(designs.steiner_triple_system(7).blocks())": "7",
+        "graph_coloring.vertex_coloring(graphs.PetersenGraph(), value_only=True)": "3",
+        "propcalc.formula('a&b').is_satisfiable()": "True",
         "a = matrix(QQ, 2, [1, 2, 3, 4]).numpy(); (a.shape, int(a.sum()))": "((2, 2), 10)",
     }
     try:

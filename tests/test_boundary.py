@@ -8,7 +8,11 @@ real-Sage checks are in test_sage_worker.py and test_integration.py.
 from __future__ import annotations
 
 import ast
+import copy
+import functools
+import io
 import operator
+import re
 import sqlite3
 import types
 
@@ -627,7 +631,8 @@ def test_a_module_caller_code_is_not_offered_becomes_a_view(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["sage", "sage.all", "sage.coding.codes_catalog", "math", "operator"]
+    "name", ["sage.coding.codes_catalog", "sage.groups.perm_gps.permutation_groups_catalog",
+             "math", "operator"]
 )
 def test_the_modules_caller_code_is_offered_stay_usable(name: str) -> None:
     module = types.ModuleType(name)
@@ -719,6 +724,189 @@ def test_a_raw_sqlite_connection_or_cursor_is_held() -> None:
         connection.close()
 
 
+# --- item 119: what an offered module imported --------------------------------------
+
+# A module's namespace holds what it imported as well as what it defines.
+# `lattice_polytope` imports `subprocess.Popen`, Sage's lazy importer and a
+# temporary-file helper, and carries the root `sage` package because it does
+# `import sage....`; `designs` and five more carry `lazy_import`. Each was one
+# attribute read away. Most offered modules are lazy-import proxies, which
+# forward attribute reads to the module -- and `type()` of any of them was the
+# lazy importer's class.
+
+
+class LazyImport:
+    """Sage's lazy-import proxy: forwards to the object it stands for."""
+
+    def __init__(self, target: object) -> None:
+        self._target = target
+
+    def _get_object(self) -> object:
+        return self._target
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._target, name)
+
+    def __call__(self, *args: object) -> object:
+        return self._target(*args)  # type: ignore[operator]
+
+
+LazyImport.__module__ = "sage.misc.lazy_import"
+
+
+def _defined_in(module: str, name: str, value: object = None) -> object:
+    """A function as if defined in *module*."""
+    function = (lambda *args: value) if value is not None else (lambda *args: name)
+    function.__module__ = module
+    function.__name__ = function.__qualname__ = name
+    return function
+
+
+def _lattice_polytope() -> types.ModuleType:
+    module = types.ModuleType("sage.geometry.lattice_polytope")
+    module.LatticePolytope = _defined_in("sage.geometry.lattice_polytope", "LatticePolytope", 3)
+    module.C_Polyhedron = _interpreter_class("ppl", "C_Polyhedron")
+    module.Hashable = _interpreter_class("collections.abc", "Hashable")
+    module.reduce = functools.reduce
+    module.copy = copy.copy
+    module.PIPE = -1
+    module.Integer = int
+    module.HammingCode = LazyImport(_defined_in("sage.coding.hamming_code", "HammingCode", 7))
+    module.Popen = _interpreter_class("subprocess", "Popen")
+    module.lazy_import = _defined_in("sage.misc.lazy_import", "lazy_import")
+    module.LazyImport = LazyImport
+    module.tmp_filename = _defined_in("sage.misc.temporary_file", "tmp_filename")
+    module.StringIO = io.StringIO
+    module.unbound = _defined_in("sage.misc.misc", "unbound")
+    module.unbound.__module__ = None  # type: ignore[assignment]
+    module.evaluate = eval
+    module.pattern = re.compile("x")
+    module.sage = types.ModuleType("sage")
+    module.sage.misc = types.ModuleType("sage.misc")  # type: ignore[attr-defined]
+    module.all = types.ModuleType("sage.all")
+    module.persist = types.ModuleType("sage.misc.persist")
+    return module
+
+
+@pytest.mark.parametrize("through_a_proxy", [False, True])
+def test_an_offered_module_hands_out_its_mathematics(through_a_proxy: bool) -> None:
+    module = _lattice_polytope()
+    owner = LazyImport(module) if through_a_proxy else module
+    namespace = _run(
+        "n = L.LatticePolytope()\nP = L.C_Polyhedron\nH = L.Hashable\nr = L.reduce\n"
+        "c = L.copy\npipe = L.PIPE\nI = L.Integer\nh = L.HammingCode()",
+        L=owner,
+    )
+    assert namespace["n"] == 3 and namespace["pipe"] == -1 and namespace["h"] == 7
+    # Read off a proxy, a function comes wrapped so what it returns is held; it
+    # still compares equal.
+    assert namespace["r"] == functools.reduce and namespace["I"] is int
+
+
+@pytest.mark.parametrize("through_a_proxy", [False, True])
+@pytest.mark.parametrize(
+    "name",
+    ["Popen", "lazy_import", "LazyImport", "tmp_filename", "StringIO", "unbound",
+     "evaluate", "pattern"],
+)
+def test_an_offered_module_withholds_what_it_imported(through_a_proxy: bool, name: str) -> None:
+    module = _lattice_polytope()
+    owner = LazyImport(module) if through_a_proxy else module
+    for code in (f"L.{name}", f"x = L.{name}", f"f = L.{name}\nf()", f"[L.{name}]"):
+        with pytest.raises(SecurityViolation, match="imported"):
+            _run(code, L=owner)
+
+
+@pytest.mark.parametrize("attribute", ["sage", "all", "persist"])
+def test_the_root_package_sage_all_and_dangerous_modules_are_held(attribute: str) -> None:
+    """`lattice_polytope.sage` was the root package, and from there every module."""
+    namespace = _run(f"m = L.{attribute}", L=LazyImport(_lattice_polytope()))
+    assert isinstance(namespace["m"], boundary.InterpreterView)
+    with pytest.raises(SecurityViolation, match="module"):
+        _run(f"L.{attribute}.misc", L=LazyImport(_lattice_polytope()))
+
+
+def test_the_lazy_importer_class_is_withheld() -> None:
+    """`type()` of any offered proxy was the class, which binds any attribute of
+    any module: `type(codes)('os', 'system')`."""
+    proxy = LazyImport(_lattice_polytope())
+    namespace = _run("T = type(L)\nshown = repr(T)", L=proxy)
+    assert isinstance(namespace["T"], boundary.InterpreterView)
+    for code in ("type(L)('os', 'system')", "T = type(L)\nT._get_object", "iter(type(L))"):
+        with pytest.raises(SecurityViolation, match="lazy"):
+            _run(code, L=proxy)
+
+
+def test_a_proxy_is_judged_by_what_it_stands_for() -> None:
+    standing_for = type("Holder", (), {})()
+    standing_for.gen = LazyImport(Gen())  # type: ignore[attr-defined]
+    standing_for.os = LazyImport(types.ModuleType("os"))  # type: ignore[attr-defined]
+    standing_for.cls = LazyImport(Curve)  # type: ignore[attr-defined]
+    namespace = _run("g = h.gen\no = h.os\nc = h.cls", h=standing_for)
+    assert isinstance(namespace["g"], boundary.InterpreterView)
+    assert isinstance(namespace["o"], boundary.InterpreterView)
+    assert namespace["c"] is standing_for.cls  # an ordinary target: the proxy itself
+    for code in ("g = G.pari", "for item in G:\n    pass", "h.gen.pari"):
+        with pytest.raises(SecurityViolation, match="PARI"):
+            _run(code, G=LazyImport(Gen()), h=standing_for)
+
+
+def test_a_proxy_that_cannot_resolve_is_left_as_it_was() -> None:
+    class Broken(LazyImport):
+        def _get_object(self) -> object:
+            raise AttributeError("no such name")
+
+    broken = Broken(None)
+    holder = type("Holder", (), {"broken": broken})()
+    assert _run("b = h.broken", h=holder)["b"] is broken
+    assert _run("found = hasattr(b, 'x')", b=broken)["found"] is False
+
+
+def test_a_module_without_a_name_is_held() -> None:
+    nameless = types.ModuleType("sage.coding.codes_catalog")
+    del nameless.__name__
+    assert isinstance(boundary.hold(nameless, "m"), boundary.InterpreterView)
+
+
+def test_a_container_is_judged_by_what_its_proxies_stand_for() -> None:
+    class Broken(LazyImport):
+        def _get_object(self) -> object:
+            raise AttributeError("no such name")
+
+    holder = type("Holder", (), {})()
+    holder.fine = lambda: [LazyImport(Curve), Broken(None)]  # type: ignore[attr-defined]
+    holder.bad = lambda: [LazyImport(Gen())]  # type: ignore[attr-defined]
+    assert len(_run("both = h.fine()", h=holder)["both"]) == 2
+    with pytest.raises(SecurityViolation, match="PARI"):
+        _run("h.bad()", h=holder)
+
+
+def test_a_proxy_for_an_ordinary_object_reads_as_the_object() -> None:
+    assert _run("n = c.order()", c=LazyImport(Curve()))["n"] == 6
+
+
+def test_a_broken_proxy_read_off_a_sage_module_is_left_as_it_was() -> None:
+    class Broken(LazyImport):
+        def _get_object(self) -> object:
+            raise AttributeError("no such name")
+
+    module = types.ModuleType("sage.schemes.product_projective.space")
+    module.is_ProductProjectiveSpaces = Broken(None)  # type: ignore[attr-defined]
+    found = _run("b = m.is_ProductProjectiveSpaces", m=module)["b"]
+    assert found is module.is_ProductProjectiveSpaces  # type: ignore[attr-defined]
+
+
+def test_the_servers_own_imports_read_as_they_are() -> None:
+    """Generated code imports `json`, `base64` and `io` and reads their names;
+    a module's names are judged only on Sage's own modules, which callers get."""
+    json_module = types.ModuleType("json")
+    json_module.dumps = _defined_in("json", "dumps", "{}")
+    assert _run("text = j.dumps({})", j=json_module)["text"] == "{}"
+
+
 def test_every_held_kind_explains_itself() -> None:
-    for kind in {*boundary.INTERPRETER_CLASSES.values(), boundary.MODULE_KIND}:
+    for kind in {
+        *boundary.INTERPRETER_CLASSES.values(), boundary.MODULE_KIND,
+        boundary.IMPORTED_KIND, boundary.LAZY_IMPORTER_KIND,
+    }:
         assert kind in boundary._WHY and kind in boundary._ADVICE, kind

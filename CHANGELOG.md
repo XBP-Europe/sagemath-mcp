@@ -73,6 +73,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   raw connections and cursors. `GraphQuery` and `CremonaDatabase` read as
   before; a database of the caller's own is no longer offered. Present since
   those names were offered. `REVIEW_ACTIONS.md` item 118 (critical).
+- **Offered modules handed out what they had imported.** An attribute read
+  on an offered module reached every name the module imported, not just its
+  mathematics: `lattice_polytope.Popen` was `subprocess.Popen`,
+  `graph_coloring.LazyImport` and `designs.lazy_import` were Sage's lazy
+  importer, which binds any function of any module, and `lattice_polytope.sage`
+  was the root `sage` package, from which every module was reachable. `type()`
+  of any offered lazy-import proxy (`codes`, `groups`) was the lazy importer's
+  class too. On SageMath 10.10 each value's repr confirmed it; none was called.
+  A value read off one of Sage's modules is now judged by where it comes from,
+  and refused if that is a dangerous Sage module or anywhere outside Sage but a
+  few vetted places; lazy-import proxies are judged by what they stand for; the
+  lazy importer's class is withheld; and the root package, `sage.all` and the
+  dangerous modules are held. Every catalog's mathematics works as before.
+  Present since those modules were offered. `REVIEW_ACTIONS.md` item 119
+  (critical).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for
   `MaximaWrapper` in `sage.interfaces.maxima_abstract`, where no such class

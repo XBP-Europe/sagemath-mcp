@@ -68,6 +68,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from .policy import SecurityViolation
+from .scrub_catalog import DANGEROUS_SAGE_MODULES
 
 # (module, class name) -> the interpreter the class is a handle on, or what else
 # makes its values unsafe to hand out. A class matches when it or any class in
@@ -123,6 +124,29 @@ MODULE_KIND = "module"
 # one attribute further is a module from outside Sage.
 _OFFERED_MODULES = frozenset({"math", "operator"})
 
+# Item 119. A module's namespace holds what it imported as well as what it
+# defines, and most offered modules are lazy-import proxies that forward to one.
+# `lattice_polytope.Popen` was `subprocess.Popen`; `type(codes)` was the lazy
+# importer's class, which binds any attribute of any module.
+IMPORTED_KIND = "imported name"
+LAZY_IMPORTER_KIND = "lazy importer"
+# Sage's lazy-import proxy, matched like the classes above. Its instances are
+# judged by what they stand for; the class itself is withheld.
+_LAZY_IMPORT = ("sage.misc.lazy_import", "LazyImport")
+# Sage modules whose values are not handed out: those the namespace scrub
+# removes names from, with their submodules. With the root package and
+# `sage.all`, which reach every module, they are not handed out as modules either.
+_DANGEROUS_ORIGINS = frozenset(DANGEROUS_SAGE_MODULES)
+_DANGEROUS_PREFIXES = tuple(f"{name}." for name in DANGEROUS_SAGE_MODULES)
+# Where a value read off one of Sage's modules may come from outside Sage. Each
+# was found among the names the offered modules import, and is harmless;
+# anything else (`subprocess`, `io`, `copyreg`) is withheld. `builtins` is
+# judged apart: its classes and data are ordinary, its functions (`eval`) not.
+_VETTED_ORIGINS = frozenset({
+    "math", "cmath", "operator", "_operator", "copy", "functools", "_functools",
+    "collections", "warnings", "_warnings", "ppl",
+})
+
 # Why each kind is withheld, and what to use instead. The subject of a refusal
 # says what was refused; the advice is the part that ends the exchange.
 _WHY: dict[str, str] = {
@@ -147,6 +171,10 @@ _WHY: dict[str, str] = {
     "SQLite connection": "A raw SQLite connection or cursor runs any SQL, which creates "
                          "and writes database files at any path, and can load native "
                          "extensions",
+    IMPORTED_KIND: "A module also holds the names it imported, and only the mathematics "
+                   "in it is handed out",
+    LAZY_IMPORTER_KIND: "Sage's lazy importer binds any attribute of any module to a "
+                        "name, os.system included",
 }
 _ADVICE: dict[str, str] = {
     "PARI": "the Sage object's own methods call PARI for you: E.conductor(), "
@@ -176,6 +204,11 @@ _ADVICE: dict[str, str] = {
     "SQLite connection": "Sage's databases answer through their own methods: "
                          "GraphQuery(display_cols=['graph6'], num_vertices=4)"
                          ".query_results(), CremonaDatabase().elliptic_curve('11a1')",
+    IMPORTED_KIND: "use the module's mathematics, such as "
+                   "lattice_polytope.LatticePolytope(points) or codes.HammingCode(GF(2), 3), "
+                   "or the name where Sage offers it directly",
+    LAZY_IMPORTER_KIND: "a lazily imported name works as it is: codes.HammingCode(GF(2), 3) "
+                        "resolves when it is used",
 }
 
 # Kinds whose `str()` is a fuller text than their repr, kept for printing. Sage's
@@ -202,6 +235,7 @@ _CLASS = 2       # a class: is it an interpreter class?
 _ROUTINE = 3     # a function or method: what it returns needs holding
 _VIEW = 4        # an InterpreterView
 _MODULE = 5      # a module: judged by its name, value by value
+_LAZY = 6        # a lazy-import proxy: judged by what it stands for
 
 _VERDICTS: dict[type, Any] = {}
 _verdict_of = _VERDICTS.get
@@ -246,23 +280,49 @@ _MODULE_DICT_OF: Callable[[types.ModuleType], dict[str, Any]] = (
 )
 
 
+def _is_sage(name: str) -> bool:
+    return name == "sage" or name.startswith("sage.")
+
+
+def _dangerous(origin: str) -> bool:
+    return origin in _DANGEROUS_ORIGINS or origin.startswith(_DANGEROUS_PREFIXES)
+
+
 def _module_kind(module: types.ModuleType) -> str | None:
-    """None for a module caller code is offered by name; otherwise MODULE_KIND."""
+    """None for a module caller code is offered; otherwise MODULE_KIND.
+
+    Sage's modules are, but not the root package or `sage.all`, which reach every
+    module (`lattice_polytope.sage` was the root, item 119), nor a dangerous one.
+    """
     name = _MODULE_DICT_OF(module).get("__name__")
-    if isinstance(name, str) and (
-        name in _OFFERED_MODULES or name == "sage" or name.startswith("sage.")
-    ):
-        return None
+    if isinstance(name, str):
+        if name in _OFFERED_MODULES:
+            return None
+        withheld = name in ("sage", "sage.all") or name.startswith("sage.all__")
+        if _is_sage(name) and not withheld and not _dangerous(name):
+            return None
     return MODULE_KIND
+
+
+def _resolved(proxy: Any) -> Any:
+    """What a lazy-import proxy stands for, or the proxy if it cannot say."""
+    try:
+        return proxy._get_object()
+    except Exception:
+        return proxy
 
 
 def _classify(cls: type) -> Any:
     """The verdict for values of type *cls*, computed once and cached."""
     verdict: Any = _CLEAN
     for base in _MRO_OF(cls):
-        kind = INTERPRETER_CLASSES.get((_MODULE_OF(base), _QUALNAME_OF(base)))
+        key = (_MODULE_OF(base), _QUALNAME_OF(base))
+        kind = INTERPRETER_CLASSES.get(key)
         if kind is not None:
             verdict = kind
+            break
+        if key == _LAZY_IMPORT:
+            verdict = _LAZY
             break
     else:
         if cls is InterpreterView:
@@ -287,11 +347,74 @@ def _verdict(value: Any) -> Any:
 
 
 def _class_kind(cls: type) -> str | None:
-    """The interpreter whose class *cls* is, or None: values of it are handles."""
+    """The interpreter whose class *cls* is, or None: values of it are handles.
+
+    The lazy importer's class too: it constructs a proxy to any module attribute.
+    """
     verdict = _verdict_of(cls)
     if verdict is None:
         verdict = _classify(cls)
+    if verdict is _LAZY:
+        return LAZY_IMPORTER_KIND
     return verdict if isinstance(verdict, str) else None
+
+
+def _lazy_kind(proxy: Any) -> str | None:
+    """The kind a lazy-import proxy's target is held as, or None."""
+    target = _resolved(proxy)
+    if target is proxy:
+        return None
+    held = hold(target)
+    return held._kind if isinstance(held, InterpreterView) else None
+
+
+def _withheld_origin(value: Any) -> str | None:
+    """Where *value* comes from, if that is not somewhere a Sage module may hand
+    out a value from (item 119); None if it may.
+
+    A module is left to the module rule, where it is held.
+    """
+    if isinstance(value, types.ModuleType):
+        return None
+    if isinstance(value, type):
+        origin, routine = _MODULE_OF(value), False
+    elif _verdict(value) is _ROUTINE:
+        origin, routine = getattr(value, "__module__", None), True
+    else:
+        origin, routine = _MODULE_OF(type(value)), False
+    if not isinstance(origin, str):
+        return "an unknown module"
+    top = origin.partition(".")[0]
+    if top == "sage":
+        return origin if _dangerous(origin) else None
+    if top == "builtins":
+        return origin if routine else None
+    return None if top in _VETTED_ORIGINS else origin
+
+
+def _refuse_imported(owner: Any, verdict: Any, name: str, result: Any) -> None:
+    """Refuse a name one of Sage's modules imported rather than defined (item 119).
+
+    *owner* is the module the name was read off, or a lazy-import proxy for it.
+    """
+    module = owner if verdict is _MODULE else _resolved(owner)
+    if not isinstance(module, types.ModuleType):
+        return
+    module_name = _MODULE_DICT_OF(module).get("__name__")
+    if not (isinstance(module_name, str) and _is_sage(module_name)):
+        return  # the server's own imports, math and operator
+    if _verdict(result) is _LAZY:
+        target = _resolved(result)
+        if target is result:
+            return  # a proxy that cannot resolve cannot be used either
+        result = target
+    origin = _withheld_origin(result)
+    if origin is not None:
+        raise SecurityViolation(
+            f"'{name}' of the module {module_name} is not offered. "
+            f"{_WHY[IMPORTED_KIND]} (this one comes from {origin}). "
+            f"Instead, {_ADVICE[IMPORTED_KIND]}"
+        )
 
 
 def _shown(where: str) -> str:
@@ -384,6 +507,8 @@ def _refuse_contents(container: Any, where: str) -> None:
                 kind = _class_kind(item)
             elif verdict is _MODULE:
                 kind = _module_kind(item)
+            elif verdict is _LAZY:
+                kind = _lazy_kind(item)
             elif verdict is _CONTAINER and id(item) not in seen:
                 seen.add(id(item))
                 pending.append(item)
@@ -402,6 +527,13 @@ def _held(value: Any, verdict: Any, where: str) -> Any:
     if verdict is _MODULE:
         kind = _module_kind(value)
         return value if kind is None else _view(kind, value, where)
+    if verdict is _LAZY:
+        # Judged by what it stands for; an ordinary target keeps the proxy.
+        target = _resolved(value)
+        if target is value:
+            return value
+        held = hold(target, where)
+        return held if isinstance(held, InterpreterView) else value
     if verdict is _CONTAINER:
         # A plain tuple or list of ordinary values -- what `enumerate` and
         # `zip` yield on every step -- is settled at C speed.
@@ -466,6 +598,11 @@ def reach(value: Any, attribute: str) -> Any:
         return value
     if isinstance(verdict, str):
         raise _refusal(verdict, f"Attribute '{attribute}' of a {verdict} value")
+    if verdict is _LAZY:
+        target = _resolved(value)
+        if target is not value:
+            reach(target, attribute)
+        return value
     if verdict is _VIEW:
         raise _refusal(value._kind, f"Attribute '{attribute}' of `{_shown(value._where)}`")
     kind = _class_kind(value)
@@ -532,12 +669,17 @@ def _refuse_format(value: Any, attribute: str) -> None:
 
 def _read(value: Any, name: str) -> Any:
     verdict = _verdict_of(type(value))
+    if verdict is None:
+        verdict = _classify(type(value))
     if not (verdict is _CLEAN or verdict is _ROUTINE or verdict is _CONTAINER
             or verdict is _MODULE):
         reach(value, name)
     if name in _FORMAT_METHODS:
         _refuse_format(value, name)
-    return getattr(value, name)
+    result = getattr(value, name)
+    if verdict is _MODULE or verdict is _LAZY:
+        _refuse_imported(value, verdict, name, result)
+    return result
 
 
 def attribute(value: Any, name: str, where: str = "") -> Any:

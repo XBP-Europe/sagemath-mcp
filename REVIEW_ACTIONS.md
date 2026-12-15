@@ -7298,15 +7298,17 @@ validator exists to prevent. The route was not exercised beyond the repr.
 ### The fix
 
 - Modules are held at the boundary. A module hands out whatever it imported, so
-  one reaches caller code only when caller code is offered it by name anyway:
-  Sage's own (`sage` and `sage.*`, the catalogs such as `codes`, `designs` and
-  `groups`), and `math` and `operator`, the two the allowlist generator vets
-  (`_SAFE_MODULE_NAMES`). Any other module that a call, attribute read,
-  subscript or loop produces becomes an `InterpreterView` of kind "module", and
-  a container holding one is refused. Before choosing that set, every module
-  reachable from an offered name, and one attribute further, was listed on
-  10.10: 18 of Sage's plus `math` and `operator`, and 58 more of Sage's one step
-  on. So the rule refuses nothing caller code reached by those routes. The name
+  one reaches caller code only when caller code is offered it anyway: Sage's
+  own (`sage.*`: the catalogs such as `codes`, `designs` and `groups`, but not
+  the root package, `sage.all` or a dangerous module, item 119), and `math` and
+  `operator`, the two the allowlist generator vets (`_SAFE_MODULE_NAMES`). Any
+  other module that a call, attribute read, subscript or loop produces becomes
+  an `InterpreterView` of kind "module", and a container holding one is
+  refused. Before choosing that set, every module reachable from an offered
+  name was listed on 10.10, following module attributes and lazy imports. With
+  the root package withheld there are 84: 62 of Sage's, `math`, `operator`, and
+  20 that Sage's modules imported (`os`, `sys`, `re`, `shlex` and `copyreg`
+  among them), which the rule now holds. The name
   is read from the module's own namespace through `ModuleType`'s descriptor, so
   a module subclass cannot answer for it. The server's generated code reaches
   modules only through `import` statements and `sage.all`, so the tools are
@@ -7390,7 +7392,9 @@ adds native-extension loading.
   subclass. A reset rebuilds the namespace in the same worker and runs this
   again, so the guard is installed once and recognised after that; wrapping it
   once more per reset would have stacked until a query hit the recursion limit
-  (review of #363).
+  (review of #363). The worker imports `sqlite3` only once Sage's SQL layer
+  has, so a Python built without that optional module still starts a worker
+  (same review).
 - The boundary holds `sqlite3.Connection` and `sqlite3.Cursor` under the kind
   "SQLite connection", so caller code can neither lift those limits nor run
   SQL on a raw cursor.
@@ -7409,6 +7413,86 @@ and `tests/test_boundary.py::test_a_raw_sqlite_connection_or_cursor_is_held`
 doors; the directory stays empty), `test_every_sage_sql_database_is_one_the_worker_lets_open`, `test_the_sql_guard_survives_resets_without_stacking`,
 and the database counterweights in
 `test_what_sages_databases_and_catalogs_offer_still_works`.
+
+### Status
+
+Fixed 2026-12-15.
+
+## 119. Offered modules handed out what they had imported — critical — DONE
+
+### What was wrong
+
+A module's namespace holds the names it imported as well as the ones it
+defines, and an attribute read on an offered module reached all of them. On
+SageMath 10.10:
+
+- `lattice_polytope.Popen` was `subprocess.Popen`, and
+  `lattice_polytope.tmp_filename` Sage's temporary-file helper;
+- `graph_coloring.LazyImport` was Sage's lazy importer, which binds any
+  attribute of any module to a name, and `designs.lazy_import` (and the same
+  name on five more modules) its function;
+- `lattice_polytope.sage` was the root `sage` package, because the module does
+  `import sage....`, and from it every module: `sage.all`,
+  `sage.misc.lazy_import`, `sage.interfaces`, `sage.repl`;
+- `type()` of any of the 433 offered names that are lazy-import proxies
+  (`codes`, `groups`, `lattice_polytope`, ...) was the lazy importer's class.
+
+The validator accepts each spelling: it refuses the names it knows (`persist`,
+`os`), and none of these is one. At runtime nothing judged them: item 112 holds
+interpreter objects by class and item 117 module objects by name, and these are
+classes and functions. Most offered modules are lazy-import proxies, which
+forward attribute reads to the module, so a check on module objects alone would
+have missed them as well.
+
+Raised 2026-12-15 by the second automated review of #363 (the root package, as
+pre-existing); the imported helpers and the proxies' class were found while
+verifying it. Verified on real SageMath 10.10 through the worker, harmlessly,
+by the repr of each value: `<class 'subprocess.Popen'>`,
+`<class 'sage.misc.lazy_import.LazyImport'>`, `<cyfunction lazy_import ...>`,
+`<module 'sage' ...>`, `<module 'sage.misc.lazy_import' ...>`. None was
+called. Present since those modules were offered.
+
+### Why critical
+
+`Popen` runs any program, and the lazy importer reaches any function of any
+module: arbitrary code in the worker.
+
+### The fix
+
+- A value read off one of Sage's modules, directly or through a lazy-import
+  proxy, is judged by where it comes from. It is refused if that is a module
+  the namespace scrub treats as dangerous (`scrub_catalog.DANGEROUS_SAGE_MODULES`:
+  the lazy importer, temporary files, pickling and the rest), or a module
+  outside Sage other than a few vetted ones (`math`, `operator`, `copy`,
+  `functools`, `collections`, `warnings`, `ppl`; builtin classes and data, not
+  builtin functions). Across the 38 offered Sage modules on 10.10, 619 values
+  come from Sage and 20 from outside it. The rule refuses `Popen`, the
+  lazy-import helpers and `tmp_filename`, and also `StringIO`, `IOBase` and a
+  `copyreg` helper, which nothing needs.
+- A lazy-import proxy is judged by what it stands for, wherever it turns up:
+  a proxy for an interpreter object or a withheld module is held like the
+  object itself, and a proxy for anything else is handed out unchanged.
+- The lazy importer's class is withheld as a value, so `type(codes)` is a view.
+- The module rule holds the root `sage` package, `sage.all` and the dangerous
+  modules, so `lattice_polytope.sage` is a view.
+
+The server's generated code reads attributes only off modules it imports from
+outside Sage (`json`, `base64`, `io`), which this does not judge, and calls
+`hasattr` on `sage.all`. All of it acts at runtime, so corpus verdicts do not
+move.
+
+### How to verify
+
+In `tests/test_boundary.py`, `test_an_offered_module_withholds_what_it_imported`,
+`test_the_root_package_sage_all_and_dangerous_modules_are_held`,
+`test_the_lazy_importer_class_is_withheld` and
+`test_a_proxy_is_judged_by_what_it_stands_for` (fail on `main`), with
+`test_an_offered_module_hands_out_its_mathematics` and the proxy edge cases as
+counterweights. On real Sage, `test_offered_modules_hand_out_only_their_mathematics`
+(six spellings, none called) and the catalog counterweights in
+`test_what_sages_databases_and_catalogs_offer_still_works`
+(`lattice_polytope.LatticePolytope`, `designs.steiner_triple_system`,
+`graph_coloring.vertex_coloring`, `propcalc.formula`).
 
 ### Status
 

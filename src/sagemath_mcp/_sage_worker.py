@@ -11,7 +11,6 @@ import io
 import json
 import os
 import re
-import sqlite3
 import sys
 import time
 import traceback
@@ -405,18 +404,22 @@ class _ReadOnlySQLite:
 
     Every connection opens read-only, so SQLite itself refuses to write and
     does not create a file that is not there, and with ATTACH limited to none,
-    which stops `VACUUM INTO` as well. The rest is `sqlite3`'s own.
+    which stops `VACUUM INTO` as well. The rest is `sqlite3`'s own. It is handed
+    the module rather than importing it, so a Python built without the optional
+    `sqlite3` still starts a worker (review of #363).
     """
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(sqlite3, name)
+    def __init__(self, sqlite: Any) -> None:
+        self._sqlite = sqlite
 
-    @staticmethod
-    def connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sqlite, name)
+
+    def connect(self, database: Any, *args: Any, **kwargs: Any) -> Any:
         kwargs["uri"] = True
         location = f"file:{quote(os.fspath(database))}?mode=ro"
-        connection = sqlite3.connect(location, *args, **kwargs)
-        connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        connection = self._sqlite.connect(location, *args, **kwargs)
+        connection.setlimit(self._sqlite.SQLITE_LIMIT_ATTACHED, 0)
         return connection
 
 
@@ -442,8 +445,10 @@ def _secure_sql_databases() -> None:
         sql_db: Any = importlib.import_module("sage.databases.sql_db")
     except ImportError:
         return
+    import sqlite3  # Sage's SQL layer imported it already
+
     global _sql_database_guard
-    sql_db.sqlite = _ReadOnlySQLite()
+    sql_db.sqlite = _ReadOnlySQLite(sqlite3)
     database = sql_db.SQLDatabase
     if database.__init__ is _sql_database_guard:
         return

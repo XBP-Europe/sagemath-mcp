@@ -35,6 +35,15 @@ The guards are bound under names that are not Python identifiers (`sagemcp.hold`
 so caller code cannot spell them, and `var()`, ring generators and every other
 name-injecting helper refuse them. See REVIEW_ACTIONS.md item 112.
 
+The same hold covers objects that belong to no other interpreter but write
+files wherever they are told (item 114): the `TikzPicture` that `G.tikz()`
+returns -- `tex(filename)` wrote one, and `pdf`/`png`/`svg`/`dvi` run the TeX
+toolchain and write theirs -- a matplotlib figure's canvas, whose
+`print_figure(filename)` wrote a PNG, and the `Animation` a word path's
+`.animate()` returns, whose `apng(savefile=...)` wrote one. Neither method name is one the attribute
+rules know. The figure itself is not held: the plot tools build one and render
+it through guarded code, and its own `savefig` is refused by name.
+
 This module imports nothing from Sage: interpreter classes are recognised by
 the module and name of a class in the value's MRO, so the table matches a class
 whether or not its module has been imported yet, and the unit suite can exercise
@@ -51,9 +60,9 @@ from typing import Any
 
 from .policy import SecurityViolation
 
-# (module, class name) -> the interpreter the class is a handle on. A class
-# matches when it or any class in its MRO is listed, so a subclass Sage defines
-# later is covered.
+# (module, class name) -> the interpreter the class is a handle on, or what else
+# makes its values unsafe to hand out. A class matches when it or any class in
+# its MRO is listed, so a subclass Sage defines later is covered.
 INTERPRETER_CLASSES: dict[tuple[str, str], str] = {
     ("cypari2.gen", "Gen"): "PARI",
     ("cypari2.pari_instance", "Pari"): "PARI",
@@ -63,9 +72,20 @@ INTERPRETER_CLASSES: dict[tuple[str, str], str] = {
     ("sage.interfaces.interface", "InterfaceElement"): "interface",
     ("sage.interfaces.interface", "InterfaceFunction"): "interface",
     ("sage.interfaces.interface", "InterfaceFunctionElement"): "interface",
-    ("sage.interfaces.maxima_abstract", "MaximaWrapper"): "interface",
+    # `x.maxima_methods()`. Listed under `sage.interfaces.maxima_abstract` until
+    # item 115: no such class lives there, so the entry matched nothing.
+    ("sage.symbolic.maxima_wrapper", "MaximaWrapper"): "interface",
     ("sage.libs.ecl", "EclObject"): "ECL",
     ("sympy.core.basic", "Basic"): "SymPy",
+    # Item 114: not interpreters, but each writes files where it is told.
+    ("sage.misc.latex_standalone", "Standalone"): "LaTeX document",
+    ("matplotlib.backend_bases", "FigureCanvasBase"): "matplotlib canvas",
+    # The bare `animate` is scrubbed, but a word path's `.animate()` returns one.
+    ("sage.plot.animate", "Animation"): "animation",
+    # Item 116: `SAT(solver='kissat', filename=..., command=...)`. Calling it
+    # writes the problem to `filename` and runs `command` through Popen. The
+    # in-process solvers (`SAT()`, `SAT(solver='LP')`) are not DIMACS.
+    ("sage.sat.solvers.dimacs", "DIMACS"): "external SAT solver",
 }
 
 # Why each kind is withheld, and what to use instead. The subject of a refusal
@@ -78,6 +98,13 @@ _WHY: dict[str, str] = {
                  "can reach the shell",
     "ECL": "An ECL object evaluates Lisp, which can reach files and the shell",
     "SymPy": "A SymPy object evaluates strings as Python code",
+    "LaTeX document": "A LaTeX document object (what .tikz() returns) writes files "
+                      "wherever it is told and runs the TeX toolchain",
+    "matplotlib canvas": "A matplotlib canvas writes image files wherever it is told",
+    "animation": "An animation object writes image and video files wherever it is "
+                 "told and runs external encoders",
+    "external SAT solver": "An external SAT solver object writes its problem to any file "
+                           "it is given and runs a program the caller can name",
 }
 _ADVICE: dict[str, str] = {
     "PARI": "the Sage object's own methods call PARI for you: E.conductor(), "
@@ -90,7 +117,22 @@ _ADVICE: dict[str, str] = {
            "limit()",
     "SymPy": "SageMath does the same natively: simplify(), integrate(), solve(), "
              "series()",
+    "LaTeX document": "print it to read its LaTeX source, or use latex(obj) for the "
+                      "LaTeX of any Sage object",
+    "matplotlib canvas": "the figure itself stays usable, and the plot tools "
+                         "(plot_expression, plot3d_expression, plot_multi_expression) "
+                         "return the rendered image",
+    "animation": "the plot tools (plot_expression, plot_multi_expression) return "
+                 "single rendered images",
+    "external SAT solver": "SAT() and SAT(solver='LP') solve in-process: "
+                           "s = SAT(); s.add_clause((1, 2)); s()",
 }
+
+# Kinds whose `str()` is a fuller text than their repr, kept for printing. Sage's
+# `Standalone._repr_` shows a long document's first and last ten lines; the
+# nodes and edges of a TikZ picture are the middle, which `print(t)` gave in
+# full before item 114 held it.
+_PRINTED_IN_FULL = frozenset({"LaTeX document"})
 
 # Names the guards are bound under. A dot makes each one an impossible identifier:
 # no caller spelling reaches it, and var(), ring generators and every other
@@ -206,15 +248,19 @@ class InterpreterView:
     advice.
     """
 
-    __slots__ = ("_kind", "_text", "_where")
+    __slots__ = ("_kind", "_printed", "_text", "_where")
 
-    def __init__(self, kind: str, text: str, where: str) -> None:
+    def __init__(self, kind: str, text: str, where: str, printed: str | None = None) -> None:
         self._kind = kind
         self._text = text
         self._where = where
+        self._printed = text if printed is None else printed
 
     def __repr__(self) -> str:
         return self._text
+
+    def __str__(self) -> str:
+        return self._printed
 
     def _refuse(self, *args: Any, **kwargs: Any) -> Any:
         raise _refusal(self._kind, f"Using the value of `{_shown(self._where)}`")
@@ -231,7 +277,13 @@ def _view(kind: str, value: Any, where: str) -> InterpreterView:
         text = repr(value)
     except Exception:
         text = f"<{kind} object>"
-    return InterpreterView(kind, text, where)
+    printed = None
+    if kind in _PRINTED_IN_FULL:
+        try:
+            printed = str(value)
+        except Exception:
+            printed = None
+    return InterpreterView(kind, text, where, printed)
 
 
 def _contents(container: Any) -> Any:

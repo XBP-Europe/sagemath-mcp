@@ -20,7 +20,7 @@ from typing import Any, cast
 from sagemath_mcp import boundary, scrub_catalog
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
-from sagemath_mcp.policy import SECURITY_POLICY, trusted_policy
+from sagemath_mcp.policy import SECURITY_POLICY, SecurityViolation, trusted_policy
 from sagemath_mcp.refusals import native_equivalent
 from sagemath_mcp.security import (
     _bound_names,
@@ -307,6 +307,7 @@ def _build_namespace() -> dict[str, Any]:
     if not PURE_PYTHON:
         _secure_pari()
         _install_guarded_sage_eval()
+        _refuse_external_sat_solvers()
     _strip_forbidden_modules(ns)
     _strip_dangerous_sage_names(ns)
     # The scrub removed Sage's `attrcall` with the rest of `sage.misc.call`,
@@ -347,6 +348,35 @@ def _secure_pari() -> None:
     # Setting it when it is already set asks for that confirmation too.
     if not int(pari.default("secure")):
         pari.default("secure", 1)
+
+
+_EXTERNAL_SAT_REFUSAL = (
+    "External SAT solvers are not offered: they write the problem to a file and "
+    "run an external program. SAT() and SAT(solver='LP') solve in-process: "
+    "s = SAT(); s.add_clause((1, 2)); s()"
+)
+
+
+def _refuse_external_sat_solvers() -> None:
+    """Make Sage refuse to build an external SAT solver (REVIEW_ACTIONS 116).
+
+    A DIMACS solver (`kissat`, `glucose`, `rsat`) writes its problem to a file
+    it is given and passes a command it is given to `subprocess.Popen`. The
+    boundary holds one that reaches caller code, but Sage's own
+    `solve(algorithm='sat', solver=SAT, s_solver='kissat', s_command=...)`
+    builds and calls one inside Sage, where no guard runs. So the constructor
+    refuses, whoever calls it. `SAT()` picks an in-process solver and
+    `SAT(solver='LP')` is one; neither is a DIMACS solver.
+    """
+    try:
+        from sage.sat.solvers.dimacs import DIMACS
+    except ImportError:
+        return
+
+    def refuse(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise SecurityViolation(_EXTERNAL_SAT_REFUSAL)
+
+    DIMACS.__init__ = refuse
 
 
 def _guarded_sage_eval(

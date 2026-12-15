@@ -2007,11 +2007,38 @@ def test_the_worker_switches_pari_to_secure_mode(monkeypatch) -> None:
     assert pari_module.pari.calls == [("secure", None)]
 
 
+def test_the_worker_refuses_to_build_an_external_sat_solver(monkeypatch) -> None:
+    """Item 116: a DIMACS solver writes its problem to a file it is given and
+    runs a command it is given. Sage's own `solve(algorithm='sat', solver=SAT,
+    s_solver='kissat', s_command=...)` builds and calls one where no guard
+    runs, so the constructor itself refuses, whoever calls it."""
+    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp.policy import SecurityViolation
+
+    class DIMACS:
+        def __init__(self, command=None, filename=None, **kwds):
+            self.command = command
+
+    class Kissat(DIMACS):
+        pass
+
+    dimacs = types.ModuleType("sage.sat.solvers.dimacs")
+    dimacs.DIMACS = DIMACS
+    monkeypatch.setitem(sys.modules, "sage.sat.solvers.dimacs", dimacs)
+    monkeypatch.setattr(DIMACS, "__init__", DIMACS.__init__)  # restored afterwards
+    worker._refuse_external_sat_solvers()
+    for cls in (DIMACS, Kissat):
+        with pytest.raises(SecurityViolation, match=r"SAT\(\)"):
+            cls(command="prog {input}", filename="out.cnf")
+
+
 def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> None:
     from sagemath_mcp import _sage_worker as worker
 
     monkeypatch.setitem(sys.modules, "sage", None)
     monkeypatch.setitem(sys.modules, "sage.libs.pari", None)
     monkeypatch.setitem(sys.modules, "sage.all", None)
+    monkeypatch.setitem(sys.modules, "sage.sat.solvers.dimacs", None)
     worker._secure_pari()
     worker._install_guarded_sage_eval()
+    worker._refuse_external_sat_solvers()

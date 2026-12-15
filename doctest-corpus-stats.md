@@ -6,9 +6,9 @@ The most important functional test of the security guardrails: every
 the mathematics Sage itself documents. Generated on every run of
 `tests/test_sage_doctest_corpus.py`; counts only, never corpus text.
 
-- Generated: 2026-12-13 00:06:12 UTC
+- Generated: 2026-12-15 08:53:18 UTC
 - SageMath: 10.10 (`/home/sage/sage/local/var/lib/sage/venv-python3.12/lib/python3.12/site-packages/sage`)
-- Verdict fingerprint: `40dbc9f94918c3ea199ced0c1702cff19cf15ded9f4ae7abf604fbde8bf972e8`
+- Verdict fingerprint: `e9dfc3f4affc87698405f971f9e7e28f3f7dcd002834811a21adc1714ac36901`
 
 The fingerprint is a SHA-256 over every example's outcome, refusal
 messages in full. It changes whenever any single verdict changes, even
@@ -19,11 +19,11 @@ when every count above stays the same.
 | Source files | 3,185 |
 | Docstrings | 60,681 |
 | Examples | 438,124 |
-| Accepted | 375,891 |
-| Refused | 4,259 |
+| Accepted | 375,885 |
+| Refused | 4,265 |
 | Excluded (out of scope by design) | 57,794 |
 | Unparsed | 180 |
-| **Acceptance (in-scope)** | **98.8797%** |
+| **Acceptance (in-scope)** | **98.8781%** |
 | Required acceptance | 98.50% |
 | Required accepted examples | 250,000 |
 
@@ -43,8 +43,8 @@ ceiling, or `test_every_refusal_is_a_rule_we_meant_to_write` fails.
 | 72 | 0.0189% | `Access to 'X' is blocked: writing files is not available to caller code` |
 | 48 | 0.0126% | `'X' may be called but not reached into: latex(expr) builds a string, while its attribute` |
 | 38 | 0.0100% | `Call to forbidden function 'X' is blocked` |
+| 23 | 0.0061% | `Call to forbidden attribute 'X' is blocked` |
 | 23 | 0.0061% | `Deleting 'X' is not permitted: it is a name this server provides, and the session keeps ` |
-| 17 | 0.0045% | `Call to forbidden attribute 'X' is blocked` |
 | 11 | 0.0029% | `Import statements are disabled for Sage executions` |
 | 1 | 0.0003% | `Reaching into the 'X' module is not permitted; name the function directly` |
 | 1 | 0.0003% | `Reference to forbidden name 'X' is blocked` |

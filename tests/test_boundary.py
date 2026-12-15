@@ -26,6 +26,7 @@ Gen = _interpreter_class("cypari2.gen", "Gen")
 GapElement = _interpreter_class("sage.libs.gap.element", "GapElement")
 SymPyBasic = _interpreter_class("sympy.core.basic", "Basic")
 InterfaceElement = _interpreter_class("sage.interfaces.interface", "InterfaceElement")
+MaximaWrapper = _interpreter_class("sage.symbolic.maxima_wrapper", "MaximaWrapper")
 
 
 class GapList(GapElement):  # type: ignore[misc, valid-type]
@@ -57,7 +58,9 @@ def _run(code: str, **names):
 # --- what a held value becomes -------------------------------------------------
 
 
-@pytest.mark.parametrize("cls", [Gen, GapElement, GapList, SymPyBasic, InterfaceElement])
+@pytest.mark.parametrize(
+    "cls", [Gen, GapElement, GapList, SymPyBasic, InterfaceElement, MaximaWrapper]
+)
 def test_an_interpreter_value_becomes_a_view_that_prints_as_it_did(cls) -> None:
     held = boundary.hold(cls(), "E.thing()")
     assert isinstance(held, boundary.InterpreterView)
@@ -411,3 +414,167 @@ def test_a_long_expression_is_shortened_in_a_refusal() -> None:
 def test_a_node_without_a_position_is_named_by_its_type() -> None:
     segments = boundary._Segments("x")
     assert segments.of(ast.Name(id="x", ctx=ast.Load())) == "Name"
+
+
+# --- item 114: objects that write files where they are told ---------------------
+
+# `G.tikz()` returns a `TikzPicture`, whose `tex(filename)` wrote a file at a
+# path the caller chose, and whose `pdf`/`png`/`svg`/`dvi` run the TeX toolchain
+# and write their output there too. A matplotlib figure's canvas did the same
+# through `print_figure(filename)`. Neither method name is one the attribute
+# rules know, so both are held here, by class.
+Standalone = _interpreter_class("sage.misc.latex_standalone", "Standalone")
+FigureCanvasBase = _interpreter_class("matplotlib.backend_bases", "FigureCanvasBase")
+# A word path's `.animate()` returns one; `apng(savefile=...)` wrote a file and
+# `gif`/`ffmpeg` run encoders (found in review of #362).
+Animation = _interpreter_class("sage.plot.animate", "Animation")
+# Item 116: `SAT(solver='kissat', filename=..., command=...)` returns one; calling
+# it wrote the problem to `filename` and runs `command` through Popen.
+DIMACS = _interpreter_class("sage.sat.solvers.dimacs", "DIMACS")
+
+
+class Kissat(DIMACS):  # type: ignore[misc, valid-type]
+    """A concrete external solver: matched through its base class."""
+
+
+class TikzPicture(Standalone):  # type: ignore[misc, valid-type]
+    """What `.tikz()` returns: matched through its base class."""
+
+    def __repr__(self) -> str:
+        return "\\documentclass[tikz]{standalone}"
+
+
+class FigureCanvasAgg(FigureCanvasBase):  # type: ignore[misc, valid-type]
+    """The canvas a Sage figure carries: matched through its base class."""
+
+
+class Graph:
+    def tikz(self):
+        return TikzPicture()
+
+
+class Figure:
+    def __init__(self) -> None:
+        self.canvas = FigureCanvasAgg()
+
+    def get_size_inches(self):
+        return (6.4, 4.8)
+
+
+@pytest.mark.parametrize(
+    "cls", [Standalone, TikzPicture, FigureCanvasBase, FigureCanvasAgg, Animation]
+)
+def test_a_file_writing_value_becomes_a_view_that_prints_as_it_did(cls) -> None:
+    held = boundary.hold(cls(), "G.tikz()")
+    assert isinstance(held, boundary.InterpreterView)
+    assert repr(held) == repr(cls())
+
+
+def test_a_tikz_picture_is_shown_as_its_latex_source() -> None:
+    namespace = _run("t = G.tikz()\nshown = repr(t)", G=Graph())
+    assert namespace["shown"] == "\\documentclass[tikz]{standalone}"
+    assert isinstance(namespace["t"], boundary.InterpreterView)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "G.tikz().tex('out.tex')",
+        "G.tikz().pdf('out.pdf', view=False)",
+        "t = G.tikz()\nwrite = t.tex\nwrite('out.tex')",
+        "hasattr(G.tikz(), 'tex')",
+    ],
+)
+def test_a_tikz_picture_writes_nothing(code: str) -> None:
+    with pytest.raises(SecurityViolation, match="LaTeX document"):
+        _run(code, G=Graph())
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "F.canvas.print_figure('out.png')",
+        "c = F.canvas\nc.print_png('out.png')",
+        "hasattr(F.canvas, 'print_figure')",
+    ],
+)
+def test_a_figure_canvas_writes_nothing(code: str) -> None:
+    with pytest.raises(SecurityViolation, match="matplotlib canvas"):
+        _run(code, F=Figure())
+
+
+class LongTikzPicture(Standalone):  # type: ignore[misc, valid-type]
+    """Sage's `Standalone._repr_` keeps the first and last ten lines of a long
+    document; `str()` is the whole of it."""
+
+    def __repr__(self) -> str:
+        return "head\n---- 101 lines not printed ----\ntail"
+
+    def __str__(self) -> str:
+        return "head\n" + "\n".join(f"line {n}" for n in range(101)) + "\ntail"
+
+
+def test_printing_a_tikz_picture_gives_the_whole_document() -> None:
+    """Shown as Sage shows it, printed in full: the nodes and edges are the
+    middle of the document, which the shortened display leaves out."""
+    view = boundary.hold(LongTikzPicture(), "G.tikz()")
+    assert repr(view) == repr(LongTikzPicture())
+    assert str(view) == str(LongTikzPicture())
+    namespace = _run("printed = str(t)", t=view)
+    assert "line 50" in namespace["printed"]
+
+
+def test_other_views_print_as_they_are_shown() -> None:
+    class Wordy(Gen):  # type: ignore[misc, valid-type]
+        def __str__(self) -> str:
+            return "something else entirely"
+
+    view = boundary.hold(Wordy(), "E.pari_curve()")
+    assert str(view) == repr(view) == "<Gen value>"
+
+
+def test_an_unprintable_document_is_still_shown() -> None:
+    class Broken(Standalone):  # type: ignore[misc, valid-type]
+        def __str__(self) -> str:
+            raise RuntimeError("no str")
+
+    view = boundary.hold(Broken(), "G.tikz()")
+    assert str(view) == repr(view) == "<Standalone value>"
+
+
+def test_the_figure_itself_stays_usable() -> None:
+    """The plot tools build a `Figure` and render it themselves, through code
+    the boundary guards too; only the canvas is held."""
+    namespace = _run("size = F.get_size_inches()", F=Figure())
+    assert namespace["size"] == (6.4, 4.8)
+
+
+def test_a_refusal_says_why_and_what_to_do_instead() -> None:
+    with pytest.raises(SecurityViolation) as tikz:
+        boundary.reach(TikzPicture(), "tex")
+    assert "writes files" in str(tikz.value) and "latex(" in str(tikz.value)
+    with pytest.raises(SecurityViolation) as canvas:
+        boundary.reach(FigureCanvasAgg(), "print_figure")
+    assert "writes" in str(canvas.value) and "plot_expression" in str(canvas.value)
+
+
+def test_an_animation_writes_nothing() -> None:
+    path = type("Path", (), {"animate": lambda self: Animation()})()
+    for code in ("p.animate().apng(savefile='out.png')", "a = p.animate()\nf = a.gif\nf('x')"):
+        with pytest.raises(SecurityViolation, match="animation"):
+            _run(code, p=path)
+
+
+def test_an_external_sat_solver_runs_nothing() -> None:
+    sat = lambda **options: Kissat()  # noqa: E731
+    for code in (
+        "s = SAT(solver='kissat', filename='out.cnf')\ns.add_clause((1, 2))\ns()",
+        "SAT(solver='kissat', command='prog {input}')()",
+    ):
+        with pytest.raises(SecurityViolation, match="external SAT solver"):
+            _run(code, SAT=sat)
+
+
+def test_every_held_kind_explains_itself() -> None:
+    for kind in set(boundary.INTERPRETER_CLASSES.values()):
+        assert kind in boundary._WHY and kind in boundary._ADVICE, kind

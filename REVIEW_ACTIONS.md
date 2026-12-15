@@ -7058,7 +7058,7 @@ on real Sage, the last of item 112's integration doors.
 
 Fixed 2026-12-09.
 
-## 114. Two objects wrote files wherever caller code told them to — critical — DONE
+## 114. Objects and methods wrote files wherever caller code told them to — critical — DONE
 
 ### What was wrong
 
@@ -7120,10 +7120,15 @@ damage stays inside the container.
   (SAT solvers) each wrote a file into a temporary directory on 10.10, through
   the worker (16 to 2,162 bytes); `render` (`GroebnerFan`, `file=`) needs Gfan
   and is refused on its source. All six join `forbidden_attribute_names`, at a
-  cost of six of SageMath's doctests. `Animation.apng` opens one too, but
-  `animate` is not offered, so it is not refused. The sweep sees only a direct
-  `open` of a parameter: a method that writes through a helper or another
-  program is not in it.
+  cost of six of SageMath's doctests. The sweep sees only a direct `open` of a
+  parameter: a method that writes through a helper or another program is not
+  in it.
+- `Animation.apng` opens one too. The first version of this item left it
+  alone because the bare `animate` is scrubbed, but a word path's `.animate()`
+  returns an `Animation` (found in the third review): `apng(savefile=path)`
+  wrote 26,128 bytes into a temporary directory, and `gif` and `ffmpeg` run
+  external encoders. `sage.plot.animate.Animation` is held like `Standalone`,
+  under a kind of its own.
 - `test_every_held_class_exists_in_this_runtime`: the boundary matches classes
   by module and name, so an upstream rename would turn a hold off without a
   sound. Every entry must resolve in the installed runtime unless its whole

@@ -1320,6 +1320,9 @@ _FILE_WRITERS = [
     "crystals.Tableaux(['A', 2], shape=[1]).metapost({path!r})",
     "ClusterQuiver(['A', 3]).qmu_save({path!r})",
     "SAT(solver='kissat').render_dimacs([(1, 2)], {path!r}, 2)",
+    # The bare `animate` is scrubbed, but a word path's `.animate()` returns an
+    # Animation; `apng` wrote 26,128 bytes on 10.10 (review of #362).
+    "WordPaths('abAB')('aaababbBbB').animate().apng(savefile={path!r})",
 ]
 
 
@@ -1395,6 +1398,7 @@ async def test_what_those_objects_show_still_works(real_sage_manager):
         "f = plot(x, (x, 0, 1)).matplotlib(); f.set_size_inches(2, 2); "
         "[float(v) for v in f.get_size_inches()]": lambda r: r == "[2.0, 2.0]",
         "int(matrix(QQ, 2, [1, 2, 3, 4]).numpy().sum())": lambda r: r == "10",
+        "WordPaths('abAB')('aaababbBbB').animate()": lambda r: r.startswith("Animation"),
     }
     try:
         for code, check in cases.items():

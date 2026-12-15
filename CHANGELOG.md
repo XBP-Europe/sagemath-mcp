@@ -9,7 +9,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
-- **Two objects wrote files wherever caller code told them to.** `G.tikz()`
+- **Objects and methods wrote files wherever caller code told them to.** `G.tikz()`
   (and `.tikz()` on posets, polyhedra, word paths and Knutson–Tao puzzles)
   returns a `TikzPicture`, whose `tex(filename)` wrote the document to a path
   the caller chose, and whose `pdf`, `png`, `svg` and `dvi` run the TeX
@@ -29,8 +29,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sweep of Sage's source for methods that open a caller-named file found six
   more, refused by name now: `graphviz_to_file_named`, `latex_file`,
   `metapost`, `qmu_save`, `render_dimacs` (each wrote a file on 10.10) and
-  `render` (Gfan's, refused on its source). Printing a TikZ picture still gives
-  its whole LaTeX source. A new integration test checks that every class the
+  `render` (Gfan's, refused on its source). The `Animation` a word path's
+  `.animate()` returns is held too: its `apng` wrote a file, and `gif` and
+  `ffmpeg` run encoders. Printing a TikZ picture still gives its whole LaTeX
+  source. A new integration test checks that every class the
   boundary holds still exists in the installed runtime. Present in every
   release to date.
   `REVIEW_ACTIONS.md` item 114 (critical).

@@ -425,6 +425,9 @@ def test_a_node_without_a_position_is_named_by_its_type() -> None:
 # rules know, so both are held here, by class.
 Standalone = _interpreter_class("sage.misc.latex_standalone", "Standalone")
 FigureCanvasBase = _interpreter_class("matplotlib.backend_bases", "FigureCanvasBase")
+# A word path's `.animate()` returns one; `apng(savefile=...)` wrote a file and
+# `gif`/`ffmpeg` run encoders (found in review of #362).
+Animation = _interpreter_class("sage.plot.animate", "Animation")
 
 
 class TikzPicture(Standalone):  # type: ignore[misc, valid-type]
@@ -451,7 +454,9 @@ class Figure:
         return (6.4, 4.8)
 
 
-@pytest.mark.parametrize("cls", [Standalone, TikzPicture, FigureCanvasBase, FigureCanvasAgg])
+@pytest.mark.parametrize(
+    "cls", [Standalone, TikzPicture, FigureCanvasBase, FigureCanvasAgg, Animation]
+)
 def test_a_file_writing_value_becomes_a_view_that_prints_as_it_did(cls) -> None:
     held = boundary.hold(cls(), "G.tikz()")
     assert isinstance(held, boundary.InterpreterView)
@@ -544,6 +549,13 @@ def test_a_refusal_says_why_and_what_to_do_instead() -> None:
     with pytest.raises(SecurityViolation) as canvas:
         boundary.reach(FigureCanvasAgg(), "print_figure")
     assert "writes" in str(canvas.value) and "plot_expression" in str(canvas.value)
+
+
+def test_an_animation_writes_nothing() -> None:
+    path = type("Path", (), {"animate": lambda self: Animation()})()
+    for code in ("p.animate().apng(savefile='out.png')", "a = p.animate()\nf = a.gif\nf('x')"):
+        with pytest.raises(SecurityViolation, match="animation"):
+            _run(code, p=path)
 
 
 def test_every_held_kind_explains_itself() -> None:

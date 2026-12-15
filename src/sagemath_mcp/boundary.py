@@ -35,11 +35,12 @@ The guards are bound under names that are not Python identifiers (`sagemcp.hold`
 so caller code cannot spell them, and `var()`, ring generators and every other
 name-injecting helper refuse them. See REVIEW_ACTIONS.md item 112.
 
-The same hold covers two objects that belong to no other interpreter but write
+The same hold covers objects that belong to no other interpreter but write
 files wherever they are told (item 114): the `TikzPicture` that `G.tikz()`
 returns -- `tex(filename)` wrote one, and `pdf`/`png`/`svg`/`dvi` run the TeX
-toolchain and write theirs -- and a matplotlib figure's canvas, whose
-`print_figure(filename)` wrote a PNG. Neither method name is one the attribute
+toolchain and write theirs -- a matplotlib figure's canvas, whose
+`print_figure(filename)` wrote a PNG, and the `Animation` a word path's
+`.animate()` returns, whose `apng(savefile=...)` wrote one. Neither method name is one the attribute
 rules know. The figure itself is not held: the plot tools build one and render
 it through guarded code, and its own `savefig` is refused by name.
 
@@ -79,6 +80,8 @@ INTERPRETER_CLASSES: dict[tuple[str, str], str] = {
     # Item 114: not interpreters, but each writes files where it is told.
     ("sage.misc.latex_standalone", "Standalone"): "LaTeX document",
     ("matplotlib.backend_bases", "FigureCanvasBase"): "matplotlib canvas",
+    # The bare `animate` is scrubbed, but a word path's `.animate()` returns one.
+    ("sage.plot.animate", "Animation"): "animation",
 }
 
 # Why each kind is withheld, and what to use instead. The subject of a refusal
@@ -94,6 +97,8 @@ _WHY: dict[str, str] = {
     "LaTeX document": "A LaTeX document object (what .tikz() returns) writes files "
                       "wherever it is told and runs the TeX toolchain",
     "matplotlib canvas": "A matplotlib canvas writes image files wherever it is told",
+    "animation": "An animation object writes image and video files wherever it is "
+                 "told and runs external encoders",
 }
 _ADVICE: dict[str, str] = {
     "PARI": "the Sage object's own methods call PARI for you: E.conductor(), "
@@ -111,6 +116,8 @@ _ADVICE: dict[str, str] = {
     "matplotlib canvas": "the figure itself stays usable, and the plot tools "
                          "(plot_expression, plot3d_expression, plot_multi_expression) "
                          "return the rendered image",
+    "animation": "the plot tools (plot_expression, plot_multi_expression) return "
+                 "single rendered images",
 }
 
 # Kinds whose `str()` is a fuller text than their repr, kept for printing. Sage's

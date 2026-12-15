@@ -961,11 +961,16 @@ def test_augmented_assignment_keeps_its_meaning() -> None:
         "l = [1, 2, 3]\nl[0:2] += [9]\n"
         "m = {(1, 2): 1}\nm[1, 2] *= 5\n"
         "n = 2\nn **= 3\n"
+        # An attribute on a function read off a class (fourth review of #363).
+        "class C:\n    def f(self):\n        pass\n"
+        "C.f.calls = 0\nC.f.calls += 1\nC.f.counts = [0]\nC.f.counts[0] += 4\n"
+        "calls = C.f.calls\ncounts = C.f.counts\n"
     )
     assert namespace["bumped"] == 3
     assert namespace["same"] is namespace["b"].items and namespace["same"] == [1, 2]
     assert namespace["d"] == {"k": 2} and namespace["l"] == [1, 2, 9, 3]
     assert namespace["m"] == {(1, 2): 5} and namespace["n"] == 8
+    assert namespace["calls"] == 1 and namespace["counts"] == [4]
 
 
 def test_interface_helpers_are_withheld() -> None:

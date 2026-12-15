@@ -941,13 +941,21 @@ class _Boundary(ast.NodeTransformer):
             )
         return cast(ast.expr, self.visit(node))
 
-    def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
+    def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST | list[ast.stmt]:
         """`t.name op= x` and `t[k] op= x` load their target with no guard; route
         them through `augment`, which judges what it loads (third review of #363).
         `t` and `k` are evaluated before `x` rather than after the load, a
-        difference only side effects in `x` on `t` itself could observe."""
+        difference only side effects in `x` on `t` itself could observe.
+
+        `t` is used in place, as the object of any attribute read or subscript
+        is, so a function read there stays the function (`C.f.calls += 1`). A
+        `pass` follows the call, so a snippet that ends with one still ends with
+        a statement and shows no value (fourth review of #363).
+        """
         target = node.target
         operation = ast.Constant(_IN_PLACE[type(node.op)])
+        if isinstance(target, (ast.Attribute, ast.Subscript)):
+            self._used_in_place.add(id(target.value))
         if isinstance(target, ast.Attribute):
             arguments = [
                 self.visit(target.value), ast.Constant(_mangled(target.attr, self._classes)),
@@ -963,7 +971,8 @@ class _Boundary(ast.NodeTransformer):
         else:
             return self.generic_visit(node)
         call = ast.Call(func=ast.Name(id=guard, ctx=ast.Load()), args=arguments, keywords=[])
-        return ast.copy_location(ast.Expr(value=ast.copy_location(call, node)), node)
+        statement = ast.copy_location(ast.Expr(value=ast.copy_location(call, node)), node)
+        return [statement, ast.copy_location(ast.Pass(), node)]
 
     def visit_For(self, node: ast.For) -> ast.AST:
         self.generic_visit(node)

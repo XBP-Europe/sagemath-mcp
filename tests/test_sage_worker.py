@@ -156,6 +156,20 @@ def test_execute_statement_only(monkeypatch):
     assert response["result"] is None
 
 
+def test_an_augmented_assignment_last_is_still_a_statement(monkeypatch):
+    """The boundary routes `d['a'] += 1` through a guard call; a snippet ending
+    in one still has no value to show (fourth review of #363)."""
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    namespace = _sage_worker._build_namespace()
+    for code in ("d = {'a': 1}\nd['a'] += 1", "class B:\n    pass\nb = B()\nb.n = 1\nb.n += 1"):
+        response = _sage_worker._execute(code, False, False, namespace)
+        assert response["ok"] is True, response
+        assert response["result_type"] == "statement" and response["result"] is None
+    assert namespace["d"] == {"a": 2} and namespace["b"].n == 2
+
+
 def test_main_returns_zero_on_exhausted_input(monkeypatch):
     from sagemath_mcp import _sage_worker
 

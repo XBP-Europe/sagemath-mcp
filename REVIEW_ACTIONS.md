@@ -7483,7 +7483,11 @@ module: arbitrary code in the worker.
   `t[k] += x`) loaded its target with no guard and handed it to the other
   operand's `__radd__`; it now loads it through the same checks and refuses a
   value a read would hold. `sage.interfaces` joins the dangerous origins, as the
-  namespace scrub treats it. All three from the third review of #363.
+  namespace scrub treats it. All three from the third review of #363. The
+  fourth review caught two regressions in the augmented-assignment rewrite
+  before merge, both fixed: a function read as the target's object stays the
+  function (`C.f.calls += 1`), and a snippet that ends with one still reports a
+  statement.
 
 The server's generated code reads attributes only off modules it imports from
 outside Sage (`json`, `base64`, `io`), which this does not judge, and calls

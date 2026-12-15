@@ -7233,6 +7233,13 @@ filename=path))` is `Kissat`, and `s.add_clause((1, 2)); s()` wrote the
 image does not have. The `command` path was read from Sage's source, not
 run. Present since `SAT` was allowlisted.
 
+The fifth review found the same solver built where no guard runs: Sage's own
+`F.solve(algorithm='sat', solver=SAT, s_solver='kissat', s_filename=...,
+s_command=...)` on a Boolean polynomial system strips the `s_` prefixes,
+builds the solver and calls it inside Sage. On 10.10 that wrote a 57-byte
+problem file at the caller's path. A hold on what reaches caller code cannot
+see it.
+
 ### Why critical
 
 It runs an arbitrary program as the worker's user, which is everything the
@@ -7240,20 +7247,24 @@ validator exists to prevent.
 
 ### The fix
 
-`("sage.sat.solvers.dimacs", "DIMACS")` joins `INTERPRETER_CLASSES` under the
-kind "external SAT solver", with advice to use the in-process solvers. Every
-DIMACS solver runs an external program by design, so the whole class is
-withheld: it is shown as its repr and nothing else of it is handed out. The
-default `SAT()` and `SAT(solver='LP')` are `SatLP`, which is not a DIMACS
-solver, and keep working. The hold acts at runtime, so corpus verdicts do not
-move.
+- At startup the worker replaces `DIMACS.__init__` with one that raises a
+  `SecurityViolation` (`_refuse_external_sat_solvers`), so no external solver
+  can be built, whether caller code asks or Sage's own `solve` does. Every
+  DIMACS solver runs an external program by design; `SAT()` picks an
+  in-process solver and `SAT(solver='LP')` is one (`SatLP`), and both keep
+  working.
+- `("sage.sat.solvers.dimacs", "DIMACS")` also joins `INTERPRETER_CLASSES`
+  under the kind "external SAT solver", as a second layer.
+
+Both act at runtime, so corpus verdicts do not move.
 
 ### How to verify
 
-`tests/test_boundary.py::test_an_external_sat_solver_runs_nothing` (fails on
-`main`); on real Sage, the last of item 114's `_FILE_WRITERS` doors (the
-directory stays empty) and the in-process counterweight in
-`test_what_those_objects_show_still_works`.
+`tests/test_sage_worker.py::test_the_worker_refuses_to_build_an_external_sat_solver`
+and `tests/test_boundary.py::test_an_external_sat_solver_runs_nothing` (fail on
+`main`); on real Sage, the last two of item 114's `_FILE_WRITERS` doors, the
+direct one and the `solve()` one (the directory stays empty), and the
+in-process counterweight in `test_what_those_objects_show_still_works`.
 
 ### Status
 

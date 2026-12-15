@@ -1326,6 +1326,11 @@ _FILE_WRITERS = [
     # Item 116: calling the solver wrote the problem to `filename` (16 bytes on
     # 10.10) and then ran `command` -- any program -- through Popen.
     "s = SAT(solver='kissat', filename={path!r}); s.add_clause((1, 2)); s()",
+    # Sage's own solve() builds and calls the solver where no guard runs: it
+    # wrote a 57-byte problem file on 10.10 (fifth review of #362).
+    "B.<a, b, c> = BooleanPolynomialRing(); F = Sequence([a*b + c, b*c + a + 1]); "
+    "F.solve(algorithm='sat', eliminate_linear_variables=False, solver=SAT, "
+    "s_solver='kissat', s_filename={path!r})",
 ]
 
 

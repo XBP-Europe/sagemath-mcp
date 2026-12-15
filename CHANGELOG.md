@@ -40,10 +40,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SAT(solver='kissat')`, and every other DIMACS solver, returned a live
   object whose constructor keeps a caller's `filename` and `command`; calling
   it wrote the problem to that file and passed `command` to
-  `subprocess.Popen`. On SageMath 10.10 it wrote the file and tried to start
-  the solver; the `command` path was read from Sage's source, not run. DIMACS
-  solvers are now held at the runtime boundary like other interpreters'
-  objects. `SAT()` and `SAT(solver='LP')` solve in-process and are unaffected.
+  `subprocess.Popen`. Sage's own `solve(algorithm='sat', solver=SAT,
+  s_solver='kissat', ...)` built and ran one the same way, out of the
+  boundary's sight. On SageMath 10.10 both wrote the file and tried to start
+  the solver; the `command` path was read from Sage's source, not run. The
+  worker now makes Sage refuse to build any DIMACS solver, whoever asks, and
+  the boundary holds one besides. `SAT()` and `SAT(solver='LP')` solve
+  in-process and are unaffected.
   Present since `SAT` was offered. `REVIEW_ACTIONS.md` item 116 (critical).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for

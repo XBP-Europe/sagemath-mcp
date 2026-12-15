@@ -7117,8 +7117,8 @@ damage stays inside the container.
   source for public methods that pass a parameter to `open(..., "w")` under a
   name no rule covers found five more. `graphviz_to_file_named`, `latex_file`
   and `metapost` (crystals), `qmu_save` (`ClusterQuiver`) and `render_dimacs`
-  (SAT solvers) each wrote a file into a temporary directory on 10.10, through
-  the worker (16 to 2,162 bytes); `render` (`GroebnerFan`, `file=`) needs Gfan
+  (SAT solvers; the solver object itself is item 116) each wrote a file into a
+  temporary directory on 10.10, through the worker (16 to 2,162 bytes); `render` (`GroebnerFan`, `file=`) needs Gfan
   and is refused on its source. All six join `forbidden_attribute_names`, at a
   cost of six of SageMath's doctests. The sweep sees only a direct `open` of a
   parameter: a method that writes through a helper or another program is not
@@ -7205,6 +7205,55 @@ On real Sage, `type((x^2 - 1).maxima_methods())` is the view class (asserted in
 `test_objects_of_another_interpreter_are_shown_and_nothing_more`), and
 `test_every_held_class_exists_in_this_runtime` passes; in the unit suite,
 `MaximaWrapper` is among the held stand-ins.
+
+### Status
+
+Fixed 2026-12-15.
+
+## 116. An external SAT solver ran whatever program caller code named — critical — DONE
+
+### What was wrong
+
+`SAT` is offered, and `SAT(solver='kissat')` (or `glucose`, `rsat`, any
+`DIMACS` subclass) returns a live `sage.sat.solvers.dimacs.DIMACS` object.
+Its constructor takes `filename` and `command` and keeps both. Calling the
+solver (`s()`) writes the problem to `filename`, through Sage's real `open`,
+then formats `command`, splits it with `shlex.split` and hands it to
+`subprocess.Popen`. So `SAT(solver='kissat', command=...)` followed by `s()`
+started a program of the caller's choosing with arguments of the caller's
+choosing. No validator rule reads keyword arguments, the `write` prefix only
+sees `s.write` spelled in source, and the boundary held no solver class.
+Item 114 refused `render_dimacs` and recorded the SAT route as covered; it
+was not.
+
+Reported 2026-12-15 by the fourth automated review of #362. Verified on real
+SageMath 10.10 through the worker, harmlessly: `type(SAT(solver='kissat',
+filename=path))` is `Kissat`, and `s.add_clause((1, 2)); s()` wrote the
+16-byte DIMACS file at `path`, then tried to run `kissat -q path`, which the
+image does not have. The `command` path was read from Sage's source, not
+run. Present since `SAT` was allowlisted.
+
+### Why critical
+
+It runs an arbitrary program as the worker's user, which is everything the
+validator exists to prevent.
+
+### The fix
+
+`("sage.sat.solvers.dimacs", "DIMACS")` joins `INTERPRETER_CLASSES` under the
+kind "external SAT solver", with advice to use the in-process solvers. Every
+DIMACS solver runs an external program by design, so the whole class is
+withheld: it is shown as its repr and nothing else of it is handed out. The
+default `SAT()` and `SAT(solver='LP')` are `SatLP`, which is not a DIMACS
+solver, and keep working. The hold acts at runtime, so corpus verdicts do not
+move.
+
+### How to verify
+
+`tests/test_boundary.py::test_an_external_sat_solver_runs_nothing` (fails on
+`main`); on real Sage, the last of item 114's `_FILE_WRITERS` doors (the
+directory stays empty) and the in-process counterweight in
+`test_what_those_objects_show_still_works`.
 
 ### Status
 

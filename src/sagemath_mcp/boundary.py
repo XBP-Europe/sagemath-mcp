@@ -82,6 +82,10 @@ INTERPRETER_CLASSES: dict[tuple[str, str], str] = {
     ("matplotlib.backend_bases", "FigureCanvasBase"): "matplotlib canvas",
     # The bare `animate` is scrubbed, but a word path's `.animate()` returns one.
     ("sage.plot.animate", "Animation"): "animation",
+    # Item 116: `SAT(solver='kissat', filename=..., command=...)`. Calling it
+    # writes the problem to `filename` and runs `command` through Popen. The
+    # in-process solvers (`SAT()`, `SAT(solver='LP')`) are not DIMACS.
+    ("sage.sat.solvers.dimacs", "DIMACS"): "external SAT solver",
 }
 
 # Why each kind is withheld, and what to use instead. The subject of a refusal
@@ -99,6 +103,8 @@ _WHY: dict[str, str] = {
     "matplotlib canvas": "A matplotlib canvas writes image files wherever it is told",
     "animation": "An animation object writes image and video files wherever it is "
                  "told and runs external encoders",
+    "external SAT solver": "An external SAT solver object writes its problem to any file "
+                           "it is given and runs a program the caller can name",
 }
 _ADVICE: dict[str, str] = {
     "PARI": "the Sage object's own methods call PARI for you: E.conductor(), "
@@ -118,6 +124,8 @@ _ADVICE: dict[str, str] = {
                          "return the rendered image",
     "animation": "the plot tools (plot_expression, plot_multi_expression) return "
                  "single rendered images",
+    "external SAT solver": "SAT() and SAT(solver='LP') solve in-process: "
+                           "s = SAT(); s.add_clause((1, 2)); s()",
 }
 
 # Kinds whose `str()` is a fuller text than their repr, kept for printing. Sage's

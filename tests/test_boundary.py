@@ -428,6 +428,13 @@ FigureCanvasBase = _interpreter_class("matplotlib.backend_bases", "FigureCanvasB
 # A word path's `.animate()` returns one; `apng(savefile=...)` wrote a file and
 # `gif`/`ffmpeg` run encoders (found in review of #362).
 Animation = _interpreter_class("sage.plot.animate", "Animation")
+# Item 116: `SAT(solver='kissat', filename=..., command=...)` returns one; calling
+# it wrote the problem to `filename` and runs `command` through Popen.
+DIMACS = _interpreter_class("sage.sat.solvers.dimacs", "DIMACS")
+
+
+class Kissat(DIMACS):  # type: ignore[misc, valid-type]
+    """A concrete external solver: matched through its base class."""
 
 
 class TikzPicture(Standalone):  # type: ignore[misc, valid-type]
@@ -556,6 +563,16 @@ def test_an_animation_writes_nothing() -> None:
     for code in ("p.animate().apng(savefile='out.png')", "a = p.animate()\nf = a.gif\nf('x')"):
         with pytest.raises(SecurityViolation, match="animation"):
             _run(code, p=path)
+
+
+def test_an_external_sat_solver_runs_nothing() -> None:
+    sat = lambda **options: Kissat()  # noqa: E731
+    for code in (
+        "s = SAT(solver='kissat', filename='out.cnf')\ns.add_clause((1, 2))\ns()",
+        "SAT(solver='kissat', command='prog {input}')()",
+    ):
+        with pytest.raises(SecurityViolation, match="external SAT solver"):
+            _run(code, SAT=sat)
 
 
 def test_every_held_kind_explains_itself() -> None:

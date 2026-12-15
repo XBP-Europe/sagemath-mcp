@@ -1323,6 +1323,9 @@ _FILE_WRITERS = [
     # The bare `animate` is scrubbed, but a word path's `.animate()` returns an
     # Animation; `apng` wrote 26,128 bytes on 10.10 (review of #362).
     "WordPaths('abAB')('aaababbBbB').animate().apng(savefile={path!r})",
+    # Item 116: calling the solver wrote the problem to `filename` (16 bytes on
+    # 10.10) and then ran `command` -- any program -- through Popen.
+    "s = SAT(solver='kissat', filename={path!r}); s.add_clause((1, 2)); s()",
 ]
 
 
@@ -1399,6 +1402,9 @@ async def test_what_those_objects_show_still_works(real_sage_manager):
         "[float(v) for v in f.get_size_inches()]": lambda r: r == "[2.0, 2.0]",
         "int(matrix(QQ, 2, [1, 2, 3, 4]).numpy().sum())": lambda r: r == "10",
         "WordPaths('abAB')('aaababbBbB').animate()": lambda r: r.startswith("Animation"),
+        # The in-process solver is untouched by item 116.
+        "s = SAT(); s.add_clause((1, 2)); s.add_clause((-1,)); s()":
+            lambda r: r == "[None, False, True]",
     }
     try:
         for code, check in cases.items():

@@ -36,6 +36,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   boundary holds still exists in the installed runtime. Present in every
   release to date.
   `REVIEW_ACTIONS.md` item 114 (critical).
+- **An external SAT solver ran whatever program caller code named.**
+  `SAT(solver='kissat')`, and every other DIMACS solver, returned a live
+  object whose constructor keeps a caller's `filename` and `command`; calling
+  it wrote the problem to that file and passed `command` to
+  `subprocess.Popen`. On SageMath 10.10 it wrote the file and tried to start
+  the solver; the `command` path was read from Sage's source, not run. DIMACS
+  solvers are now held at the runtime boundary like other interpreters'
+  objects. `SAT()` and `SAT(solver='LP')` solve in-process and are unaffected.
+  Present since `SAT` was offered. `REVIEW_ACTIONS.md` item 116 (critical).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for
   `MaximaWrapper` in `sage.interfaces.maxima_abstract`, where no such class

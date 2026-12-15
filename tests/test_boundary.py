@@ -973,6 +973,28 @@ def test_augmented_assignment_keeps_its_meaning() -> None:
     assert namespace["calls"] == 1 and namespace["counts"] == [4]
 
 
+def test_augmented_assignment_in_a_class_body_compiles() -> None:
+    """A class body is the one statement list the boundary walks itself; the
+    guard call and its `pass` must land in it flat (fifth review of #363)."""
+    namespace = _run(
+        "class Holder:\n    pass\n"
+        "obj = Holder()\nobj.size = 1\n"
+        "class Stats:\n"
+        "    counts = {'n': 0}\n"
+        "    counts['n'] += 1\n"
+        "    cfg = obj\n"
+        "    cfg.size += 1\n"
+        "    class Inner:\n"
+        "        tally = [0]\n"
+        "        tally[0] += 5\n"
+        "    if True:\n"
+        "        counts['n'] *= 3\n"
+    )
+    stats = namespace["Stats"]
+    assert stats.counts == {"n": 3} and namespace["obj"].size == 2
+    assert stats.Inner.tally == [5]
+
+
 def test_interface_helpers_are_withheld() -> None:
     """The namespace scrub treats `sage.interfaces` as dangerous; so do these
     rules (third review of #363)."""

@@ -7487,7 +7487,10 @@ module: arbitrary code in the worker.
   fourth review caught two regressions in the augmented-assignment rewrite
   before merge, both fixed: a function read as the target's object stays the
   function (`C.f.calls += 1`), and a snippet that ends with one still reports a
-  statement.
+  statement. The fifth review caught the fix for the second one nesting a list
+  in a class body, the one statement list the boundary walks itself, so
+  `class S:` / `c['n'] += 1` failed to compile; the class body is now
+  flattened as every other body is (`test_augmented_assignment_in_a_class_body_compiles`).
 
 The server's generated code reads attributes only off modules it imports from
 outside Sage (`json`, `base64`, `io`), which this does not judge, and calls

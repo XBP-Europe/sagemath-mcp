@@ -899,7 +899,13 @@ class _Boundary(ast.NodeTransformer):
         node.bases = [self.visit(item) for item in node.bases]
         node.keywords = [self.visit(item) for item in node.keywords]
         self._classes.append(node.name)
-        node.body = [self.visit(statement) for statement in node.body]
+        # Flat, as `generic_visit` keeps every other body: an augmented
+        # assignment becomes two statements (fifth review of #363).
+        body: list[ast.stmt] = []
+        for statement in node.body:
+            visited = self.visit(statement)
+            body.extend(visited if isinstance(visited, list) else [visited])
+        node.body = body
         self._classes.pop()
         return node
 

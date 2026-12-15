@@ -1626,6 +1626,7 @@ async def test_what_sages_databases_and_catalogs_offer_still_works():
         "list(map(attrcall('is_prime'), [2, 4]))": "[True, False]",
         "M = matrix(QQ, 2, [1, 2, 3, 4]); M[0, 0] += 5; M[0, 1] *= 3; M.list()": "[6, 6, 3, 4]",
         "class B:\n    pass\nb = B(); b.n = 1; b.n += 2; b.n": "3",
+        "class S:\n    c = {'n': 1}\n    c['n'] += 2\nS.c['n']": "3",
         "a = matrix(QQ, 2, [1, 2, 3, 4]).numpy(); (a.shape, int(a.sum()))": "((2, 2), 10)",
     }
     try:

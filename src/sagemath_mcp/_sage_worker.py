@@ -6,16 +6,19 @@ import ast
 import builtins
 import contextlib
 import functools
+import importlib
 import io
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 import traceback
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import quote
 
 from sagemath_mcp import boundary, scrub_catalog
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
@@ -308,6 +311,7 @@ def _build_namespace() -> dict[str, Any]:
         _secure_pari()
         _install_guarded_sage_eval()
         _refuse_external_sat_solvers()
+        _secure_sql_databases()
     _strip_forbidden_modules(ns)
     _strip_dangerous_sage_names(ns)
     # The scrub removed Sage's `attrcall` with the rest of `sage.misc.call`,
@@ -377,6 +381,71 @@ def _refuse_external_sat_solvers() -> None:
         raise SecurityViolation(_EXTERNAL_SAT_REFUSAL)
 
     DIMACS.__init__ = refuse
+
+
+# The classes Sage defines on `SQLDatabase`, each of which opens a database it
+# locates itself: the graph database and the two Cremona databases. An
+# integration test fails when a Sage release adds another.
+_SAGE_SQL_DATABASES = frozenset({
+    ("sage.graphs.graph_database", "GraphDatabase"),
+    ("sage.databases.cremona", "MiniCremonaDatabase"),
+    ("sage.databases.cremona", "LargeCremonaDatabase"),
+})
+
+_SQL_DATABASE_REFUSAL = (
+    "Building an SQL database is not offered: SQLDatabase opens or creates a "
+    "database file at any path it is given. Sage's own databases answer, "
+    "read-only: GraphQuery(display_cols=['graph6'], num_vertices=4).query_results(), "
+    "CremonaDatabase().elliptic_curve('11a1')"
+)
+
+
+class _ReadOnlySQLite:
+    """`sqlite3` as Sage's SQL layer sees it in the worker (REVIEW_ACTIONS 118).
+
+    Every connection opens read-only, so SQLite itself refuses to write and
+    does not create a file that is not there, and with ATTACH limited to none,
+    which stops `VACUUM INTO` as well. The rest is `sqlite3`'s own.
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(sqlite3, name)
+
+    @staticmethod
+    def connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        kwargs["uri"] = True
+        location = f"file:{quote(os.fspath(database))}?mode=ro"
+        connection = sqlite3.connect(location, *args, **kwargs)
+        connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        return connection
+
+
+def _secure_sql_databases() -> None:
+    """Open Sage's SQL databases read-only, and only Sage's (REVIEW_ACTIONS 118).
+
+    `SQLDatabase(path, read_only=False)` created a database file at any path,
+    and a query object (`GenericGraphQuery(sql)`, `SQLQuery(db, sql)`) ran any
+    SQL on Sage's own graph database, whose connection is writable whatever
+    `read_only` says: `ATTACH` created a file anywhere. Every connection the SQL
+    layer opens is now read-only with ATTACH off, and only the classes Sage
+    defines may open one. The boundary also holds the raw connection and cursor
+    `get_connection()`/`get_cursor()` hand out, so neither limit can be lifted.
+    """
+    try:
+        sql_db: Any = importlib.import_module("sage.databases.sql_db")
+    except ImportError:
+        return
+    sql_db.sqlite = _ReadOnlySQLite()
+    database = sql_db.SQLDatabase
+    opens = database.__init__
+
+    def guarded(self: Any, *args: Any, **kwargs: Any) -> None:
+        cls = type(self)
+        if (cls.__module__, cls.__qualname__) not in _SAGE_SQL_DATABASES:
+            raise SecurityViolation(_SQL_DATABASE_REFUSAL)
+        opens(self, *args, **kwargs)
+
+    database.__init__ = guarded
 
 
 def _guarded_sage_eval(

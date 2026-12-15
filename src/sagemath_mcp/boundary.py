@@ -44,6 +44,15 @@ toolchain and write theirs -- a matplotlib figure's canvas, whose
 rules know. The figure itself is not held: the plot tools build one and render
 it through guarded code, and its own `savefig` is refused by name.
 
+Modules are held too (item 117). A module hands out everything it imported, and
+the boundary used to pass every one: an array's `.ctypes._ctypes` was the live
+`ctypes` module. Now a module reaches caller code only when caller code is
+offered it by name anyway -- Sage's own (`codes`, `designs`, `groups`, ...),
+`math` and `operator` -- and numpy's ctypes interface and every ctypes object
+are held by class. So are the raw SQLite connection and cursor any of Sage's SQL
+databases hands out (item 118), which ran any SQL: `ATTACH` created a file at any
+path.
+
 This module imports nothing from Sage: interpreter classes are recognised by
 the module and name of a class in the value's MRO, so the table matches a class
 whether or not its module has been imported yet, and the unit suite can exercise
@@ -86,7 +95,33 @@ INTERPRETER_CLASSES: dict[tuple[str, str], str] = {
     # writes the problem to `filename` and runs `command` through Popen. The
     # in-process solvers (`SAT()`, `SAT(solver='LP')`) are not DIMACS.
     ("sage.sat.solvers.dimacs", "DIMACS"): "external SAT solver",
+    # Item 117: numpy's ctypes interface (`a.ctypes`). Its `_ctypes` is the live
+    # `ctypes` module and its `shape` a ctypes array; any ctypes object reaches
+    # raw memory. Their common base `_CData` is not exported, so its six exported
+    # subclasses are listed; a unit test fails if Python adds a seventh.
+    ("numpy._core._internal", "_ctypes"): "ctypes",
+    ("_ctypes", "_SimpleCData"): "ctypes",
+    ("_ctypes", "Array"): "ctypes",
+    ("_ctypes", "Structure"): "ctypes",
+    ("_ctypes", "Union"): "ctypes",
+    ("_ctypes", "_Pointer"): "ctypes",
+    ("_ctypes", "CFuncPtr"): "ctypes",
+    # Item 118: what `get_cursor()` and `get_connection()` hand out on any of
+    # Sage's SQL databases, its graph database included. A cursor runs any SQL
+    # -- `ATTACH` creates a file anywhere -- and a connection can switch on
+    # loading native extensions.
+    ("sqlite3", "Connection"): "SQLite connection",
+    ("sqlite3", "Cursor"): "SQLite connection",
 }
+
+# The kind of a module caller code is not offered by name (item 117). Modules
+# are judged by name, not class, so this kind is not in the table above.
+MODULE_KIND = "module"
+# The modules from outside Sage that caller code is offered by name: the
+# allowlist generator's `_SAFE_MODULE_NAMES`. Sage's own modules are offered as
+# a family (`codes`, `designs`, `groups`, ...); nothing an offered name reaches
+# one attribute further is a module from outside Sage.
+_OFFERED_MODULES = frozenset({"math", "operator"})
 
 # Why each kind is withheld, and what to use instead. The subject of a refusal
 # says what was refused; the advice is the part that ends the exchange.
@@ -105,6 +140,13 @@ _WHY: dict[str, str] = {
                  "told and runs external encoders",
     "external SAT solver": "An external SAT solver object writes its problem to any file "
                            "it is given and runs a program the caller can name",
+    MODULE_KIND: "A module object hands out everything it holds, and the modules "
+                 "caller code is not offered by name include ctypes, os and subprocess",
+    "ctypes": "numpy's ctypes interface (an array's .ctypes) and ctypes objects reach "
+              "raw memory and native libraries",
+    "SQLite connection": "A raw SQLite connection or cursor runs any SQL, which creates "
+                         "and writes database files at any path, and can load native "
+                         "extensions",
 }
 _ADVICE: dict[str, str] = {
     "PARI": "the Sage object's own methods call PARI for you: E.conductor(), "
@@ -126,6 +168,14 @@ _ADVICE: dict[str, str] = {
                  "single rendered images",
     "external SAT solver": "SAT() and SAT(solver='LP') solve in-process: "
                            "s = SAT(); s.add_clause((1, 2)); s()",
+    MODULE_KIND: "use what Sage offers by name; the modules among it -- Sage's catalogs "
+                 "such as codes, designs and groups, and math and operator -- work as "
+                 "before",
+    "ctypes": "the array's own values are offered: a.tolist(), a.shape, a.dtype, "
+              "a.sum(), or matrix(a) to compute with it in Sage",
+    "SQLite connection": "Sage's databases answer through their own methods: "
+                         "GraphQuery(display_cols=['graph6'], num_vertices=4)"
+                         ".query_results(), CremonaDatabase().elliptic_curve('11a1')",
 }
 
 # Kinds whose `str()` is a fuller text than their repr, kept for printing. Sage's
@@ -151,6 +201,7 @@ _CONTAINER = 1   # a builtin container: look inside
 _CLASS = 2       # a class: is it an interpreter class?
 _ROUTINE = 3     # a function or method: what it returns needs holding
 _VIEW = 4        # an InterpreterView
+_MODULE = 5      # a module: judged by its name, value by value
 
 _VERDICTS: dict[type, Any] = {}
 _verdict_of = _VERDICTS.get
@@ -188,6 +239,21 @@ _MODULE_OF = type.__dict__["__module__"].__get__
 _QUALNAME_OF = type.__dict__["__qualname__"].__get__
 _NAME_OF = type.__dict__["__name__"].__get__
 _MRO_OF = type.__dict__["__mro__"].__get__
+# A module's own namespace, read through `ModuleType`'s descriptor: the name a
+# module was made with, which a subclass cannot answer for.
+_MODULE_DICT_OF: Callable[[types.ModuleType], dict[str, Any]] = (
+    vars(types.ModuleType)["__dict__"].__get__
+)
+
+
+def _module_kind(module: types.ModuleType) -> str | None:
+    """None for a module caller code is offered by name; otherwise MODULE_KIND."""
+    name = _MODULE_DICT_OF(module).get("__name__")
+    if isinstance(name, str) and (
+        name in _OFFERED_MODULES or name == "sage" or name.startswith("sage.")
+    ):
+        return None
+    return MODULE_KIND
 
 
 def _classify(cls: type) -> Any:
@@ -201,6 +267,8 @@ def _classify(cls: type) -> Any:
     else:
         if cls is InterpreterView:
             verdict = _VIEW
+        elif issubclass(cls, types.ModuleType):
+            verdict = _MODULE
         elif issubclass(cls, type):
             verdict = _CLASS
         elif issubclass(cls, _CONTAINER_TYPES):
@@ -314,6 +382,8 @@ def _refuse_contents(container: Any, where: str) -> None:
             kind = verdict if isinstance(verdict, str) else None
             if verdict is _CLASS:
                 kind = _class_kind(item)
+            elif verdict is _MODULE:
+                kind = _module_kind(item)
             elif verdict is _CONTAINER and id(item) not in seen:
                 seen.add(id(item))
                 pending.append(item)
@@ -329,6 +399,9 @@ def _held(value: Any, verdict: Any, where: str) -> Any:
             return value
     if isinstance(verdict, str):
         return _view(verdict, value, where)
+    if verdict is _MODULE:
+        kind = _module_kind(value)
+        return value if kind is None else _view(kind, value, where)
     if verdict is _CONTAINER:
         # A plain tuple or list of ordinary values -- what `enumerate` and
         # `zip` yield on every step -- is settled at C speed.
@@ -388,7 +461,8 @@ class HeldRoutine:
 def reach(value: Any, attribute: str) -> Any:
     """An object whose attribute caller code reads: refused if it is an interpreter's."""
     verdict = _verdict(value)
-    if verdict is _CLEAN or verdict is _CONTAINER or verdict is _ROUTINE:
+    # A module in hand is one caller code is offered, or the server's own import.
+    if verdict is _CLEAN or verdict is _CONTAINER or verdict is _ROUTINE or verdict is _MODULE:
         return value
     if isinstance(verdict, str):
         raise _refusal(verdict, f"Attribute '{attribute}' of a {verdict} value")
@@ -458,7 +532,8 @@ def _refuse_format(value: Any, attribute: str) -> None:
 
 def _read(value: Any, name: str) -> Any:
     verdict = _verdict_of(type(value))
-    if not (verdict is _CLEAN or verdict is _ROUTINE or verdict is _CONTAINER):
+    if not (verdict is _CLEAN or verdict is _ROUTINE or verdict is _CONTAINER
+            or verdict is _MODULE):
         reach(value, name)
     if name in _FORMAT_METHODS:
         _refuse_format(value, name)

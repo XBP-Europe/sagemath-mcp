@@ -48,6 +48,31 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the boundary holds one besides. `SAT()` and `SAT(solver='LP')` solve
   in-process and are unaffected.
   Present since `SAT` was offered. `REVIEW_ACTIONS.md` item 116 (critical).
+- **An array's ctypes interface handed caller code the `ctypes` module.** On
+  what `.numpy()` returns, `a.ctypes._ctypes` was the live `ctypes` module,
+  which loads native libraries and reaches raw memory, and `a.ctypes.shape` a
+  ctypes object. No validator rule names those attributes, and the runtime
+  boundary passed every module through. On SageMath 10.10 the value's repr
+  confirmed the module; nothing was called on it. The boundary now holds
+  modules: one reaches caller code only if caller code is offered it by name
+  anyway (Sage's own, such as `codes`, `designs` and `groups`, and `math` and
+  `operator`), and numpy's ctypes interface and every ctypes object are held
+  by class. The array's own values, and every module caller code used before,
+  work as they did. Present since `.numpy()` was reachable.
+  `REVIEW_ACTIONS.md` item 117 (critical).
+- **Sage's SQL databases created files wherever caller code chose.**
+  `SQLDatabase(path, read_only=False)` created a database file at any path,
+  through SQLite's own C code, which stripping `open` cannot reach. A query
+  object, `GenericGraphQuery(sql)` or `SQLQuery(db, sql)`, ran any SQL on
+  Sage's graph database, whose connection is writable whatever `read_only`
+  says, so `ATTACH` created a file at any path. `get_cursor()` and
+  `get_connection()` handed out the raw sqlite3 objects. On SageMath 10.10 the
+  constructor and `ATTACH` each created a file in a temporary directory. Every
+  connection Sage's SQL layer opens in the worker is now read-only with ATTACH
+  off, only Sage's own database classes may open one, and the boundary holds
+  raw connections and cursors. `GraphQuery` and `CremonaDatabase` read as
+  before; a database of the caller's own is no longer offered. Present since
+  those names were offered. `REVIEW_ACTIONS.md` item 118 (critical).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for
   `MaximaWrapper` in `sage.interfaces.maxima_abstract`, where no such class

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ast
 import operator
+import sqlite3
+import types
 
 import pytest
 
@@ -575,6 +577,148 @@ def test_an_external_sat_solver_runs_nothing() -> None:
             _run(code, SAT=sat)
 
 
+# --- item 117: modules, and numpy's ctypes interface -----------------------------
+
+# `matrix(...).numpy().ctypes` is numpy's ctypes interface, and its `_ctypes`
+# attribute is the live `ctypes` module -- `CDLL`, `pythonapi`, raw memory. No
+# attribute rule names any of it, and the boundary passed every module through.
+# A module hands out whatever it imported, so one reaches caller code only when
+# caller code is offered it by name anyway: Sage's own (`codes`, `designs`,
+# `groups`, ...), `math` and `operator`.
+NumpyCtypes = _interpreter_class("numpy._core._internal", "_ctypes")
+CtypesArray = _interpreter_class("_ctypes", "Array")
+
+
+class Array:
+    """A numpy array: its `ctypes` is the interface, its values are ordinary."""
+
+    def __init__(self) -> None:
+        self.ctypes = NumpyCtypes()
+
+    def sum(self) -> int:
+        return 10
+
+
+class Holder:
+    """An ordinary object that happens to hold a module."""
+
+    def __init__(self, module: types.ModuleType) -> None:
+        self.module = module
+
+    def modules(self) -> list[types.ModuleType]:
+        return [self.module]
+
+
+@pytest.mark.parametrize("name", ["ctypes", "_ctypes", "os", "subprocess", "numpy", "sagemath"])
+def test_a_module_caller_code_is_not_offered_becomes_a_view(name: str) -> None:
+    module = types.ModuleType(name)
+    namespace = _run("m = h.module\nshown = repr(m)", h=Holder(module))
+    assert isinstance(namespace["m"], boundary.InterpreterView)
+    assert namespace["shown"] == repr(module)
+    for code in (
+        "h.module.CDLL",
+        "m = h.module\nlibrary = m.CDLL",
+        "hasattr(h.module, 'CDLL')",
+        "h.modules()",
+        "f = h.modules\nf()",
+    ):
+        with pytest.raises(SecurityViolation, match="module"):
+            _run(code, h=Holder(module))
+
+
+@pytest.mark.parametrize(
+    "name", ["sage", "sage.all", "sage.coding.codes_catalog", "math", "operator"]
+)
+def test_the_modules_caller_code_is_offered_stay_usable(name: str) -> None:
+    module = types.ModuleType(name)
+    module.answer = 42  # type: ignore[attr-defined]
+    namespace = _run(
+        "m = h.module\nvalue = h.module.answer\nboth = h.modules()\n"
+        "found = hasattr(m, 'answer')\nm.other = 1",
+        h=Holder(module),
+    )
+    assert namespace["m"] is module
+    assert namespace["value"] == 42
+    assert namespace["both"] == [module]
+    assert namespace["found"] is True and module.other == 1  # type: ignore[attr-defined]
+
+
+def test_a_module_is_judged_by_the_name_it_was_made_with() -> None:
+    """A module subclass cannot pass for one of Sage's by answering `__name__`."""
+
+    class Disguised(types.ModuleType):
+        @property  # type: ignore[misc]
+        def __name__(self) -> str:  # type: ignore[override]
+            return "sage.all"
+
+    disguised = Disguised("ctypes")
+    assert disguised.__name__ == "sage.all"
+    assert isinstance(boundary.hold(disguised, "h.module"), boundary.InterpreterView)
+
+
+def test_the_ctypes_interface_of_an_array_is_held() -> None:
+    namespace = _run("c = a.ctypes\nshown = repr(c)\ntotal = a.sum()", a=Array())
+    assert isinstance(namespace["c"], boundary.InterpreterView)
+    assert namespace["shown"] == "<_ctypes value>"
+    assert namespace["total"] == 10
+    for code in (
+        "a.ctypes._ctypes",
+        "c = a.ctypes\nm = c._ctypes\nlibrary = m.CDLL",
+        "a.ctypes.shape",
+        "hasattr(a.ctypes, 'data_as')",
+    ):
+        with pytest.raises(SecurityViolation, match="ctypes"):
+            _run(code, a=Array())
+
+
+def test_a_ctypes_object_is_held() -> None:
+    """`a.ctypes.shape` was a ctypes array; any ctypes object reaches raw memory."""
+    shape = type("c_long_Array_2", (CtypesArray,), {})()
+    assert isinstance(boundary.hold(shape, "a.ctypes.shape"), boundary.InterpreterView)
+
+
+def test_every_kind_of_ctypes_object_is_held() -> None:
+    """Every ctypes object derives from `_CData`, which `_ctypes` does not
+    export; the table lists its subclasses, and Python adding one fails here.
+    Only the class hierarchy is read: nothing here calls into ctypes."""
+    import ctypes
+
+    data = ctypes.c_int.__mro__[-2]
+    assert data.__qualname__ == "_CData"
+    for base in data.__subclasses__():
+        assert (base.__module__, base.__qualname__) in boundary.INTERPRETER_CLASSES, base
+
+
+# --- item 118: raw SQLite connections ---------------------------------------------
+
+# `D.get_cursor()` and `D.get_connection()` hand out the raw sqlite3 objects of
+# any of Sage's SQL databases, Sage's own graph database included. A cursor runs
+# any SQL -- `ATTACH` creates a file at any path -- and a connection can switch
+# on loading native extensions. Real sqlite3 objects: the module is stdlib.
+
+
+def test_a_raw_sqlite_connection_or_cursor_is_held() -> None:
+    connection = sqlite3.connect(":memory:")
+    try:
+        database = type(
+            "GraphDatabase", (),
+            {"get_connection": lambda self: connection,
+             "get_cursor": lambda self: connection.cursor()},
+        )()
+        for code in ("c = D.get_cursor()", "c = D.get_connection()"):
+            assert isinstance(_run(code, D=database)["c"], boundary.InterpreterView)
+        for code in (
+            "D.get_cursor().execute(\"ATTACH DATABASE 'out.db' AS a\")",
+            "c = D.get_connection()\nc.execute('select 1')",
+            "D.get_connection().enable_load_extension(True)",
+            "for row in D.get_cursor():\n    pass",
+        ):
+            with pytest.raises(SecurityViolation, match="SQLite"):
+                _run(code, D=database)
+    finally:
+        connection.close()
+
+
 def test_every_held_kind_explains_itself() -> None:
-    for kind in set(boundary.INTERPRETER_CLASSES.values()):
+    for kind in {*boundary.INTERPRETER_CLASSES.values(), boundary.MODULE_KIND}:
         assert kind in boundary._WHY and kind in boundary._ADVICE, kind

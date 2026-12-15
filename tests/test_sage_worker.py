@@ -2032,6 +2032,69 @@ def test_the_worker_refuses_to_build_an_external_sat_solver(monkeypatch) -> None
             cls(command="prog {input}", filename="out.cnf")
 
 
+def test_the_worker_opens_sages_sql_databases_read_only(monkeypatch, tmp_path) -> None:
+    """Item 118: `SQLDatabase` created a database file at any path it was
+    given, and a query object ran any SQL on Sage's own graph database, where
+    `ATTACH` created one. Every connection Sage's SQL layer opens is now
+    read-only, with ATTACH off -- which stops `VACUUM INTO` too -- and only
+    Sage's own database classes may open one."""
+    import sqlite3
+
+    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp.policy import SecurityViolation
+
+    shipped = tmp_path / "graphs.db"
+    setup = sqlite3.connect(shipped)
+    setup.execute("create table graph_data (graph6 text)")
+    setup.execute("insert into graph_data values ('Bw')")
+    setup.commit()
+    setup.close()
+
+    sql_db = types.ModuleType("sage.databases.sql_db")
+    sql_db.sqlite = sqlite3
+
+    class SQLDatabase:
+        def __init__(self, filename=None, read_only=None, skeleton=None):
+            self.connection = sql_db.sqlite.connect(filename, check_same_thread=False)
+
+    class GraphDatabase(SQLDatabase):
+        def __init__(self):
+            SQLDatabase.__init__(self, str(shipped))
+
+    GraphDatabase.__module__ = "sage.graphs.graph_database"
+    GraphDatabase.__qualname__ = "GraphDatabase"
+
+    class Mine(GraphDatabase):
+        """A caller's subclass: not one of Sage's database classes."""
+
+    sql_db.SQLDatabase = SQLDatabase
+    monkeypatch.setitem(sys.modules, "sage.databases.sql_db", sql_db)
+    worker._secure_sql_databases()
+
+    for build in (
+        lambda: SQLDatabase(str(tmp_path / "caller.db"), read_only=False),
+        lambda: SQLDatabase(),
+        lambda: Mine(),
+    ):
+        with pytest.raises(SecurityViolation, match="GraphQuery"):
+            build()
+    database = GraphDatabase()
+    try:
+        rows = database.connection.execute("select graph6 from graph_data").fetchall()
+        assert rows == [("Bw",)]
+        for sql in (
+            "create table t (x)",
+            f"ATTACH DATABASE '{tmp_path / 'attached.db'}' AS a",
+            f"VACUUM INTO '{tmp_path / 'copy.db'}'",
+        ):
+            with pytest.raises(sqlite3.OperationalError):
+                database.connection.execute(sql)
+    finally:
+        database.connection.close()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["graphs.db"]
+    assert sql_db.sqlite.OperationalError is sqlite3.OperationalError
+
+
 def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> None:
     from sagemath_mcp import _sage_worker as worker
 
@@ -2039,6 +2102,8 @@ def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> No
     monkeypatch.setitem(sys.modules, "sage.libs.pari", None)
     monkeypatch.setitem(sys.modules, "sage.all", None)
     monkeypatch.setitem(sys.modules, "sage.sat.solvers.dimacs", None)
+    monkeypatch.setitem(sys.modules, "sage.databases.sql_db", None)
     worker._secure_pari()
     worker._install_guarded_sage_eval()
     worker._refuse_external_sat_solvers()
+    worker._secure_sql_databases()

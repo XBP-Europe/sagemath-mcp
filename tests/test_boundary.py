@@ -904,9 +904,131 @@ def test_the_servers_own_imports_read_as_they_are() -> None:
     assert _run("text = j.dumps({})", j=json_module)["text"] == "{}"
 
 
+def test_a_string_name_read_is_judged_like_a_dotted_one() -> None:
+    """`attrcall('Popen', ...)(lattice_polytope)` read the name by a string,
+    past the dotted read's check (third review of #363)."""
+    module = _lattice_polytope()
+    assert boundary.read(module, "LatticePolytope")() == 3
+    for owner in (module, LazyImport(module)):
+        with pytest.raises(SecurityViolation, match="imported"):
+            boundary.read(owner, "Popen")
+    with pytest.raises(SecurityViolation, match="PARI"):
+        boundary.read(Gen(), "eval")
+
+
+class Catch:
+    """A caller's object that receives the other operand of `+`."""
+
+    def __radd__(self, other: object) -> int:
+        raise AssertionError(f"handed {other!r}")
+
+
+class Items:
+    """A Sage-like object whose items are interpreter values."""
+
+    def __getitem__(self, key: object) -> object:
+        return Gen()
+
+    def __setitem__(self, key: object, value: object) -> None:
+        raise AssertionError("stored")
+
+
+def test_augmented_assignment_reads_like_any_read() -> None:
+    """`t.name += x` loads `t.name` with no guard and hands it to `x.__radd__`
+    (third review of #363), so the load is judged like a read."""
+    holder = type("Holder", (), {})()
+    holder.gen = Gen()  # type: ignore[attr-defined]
+    with pytest.raises(SecurityViolation, match="imported"):
+        _run("L.Popen += c", L=LazyImport(_lattice_polytope()), c=Catch())
+    with pytest.raises(SecurityViolation, match="PARI"):
+        _run("h.gen += c", h=holder, c=Catch())
+    for code in ("s[0] += c", "s[0:1] += c", "s[0, ::2] += c"):
+        with pytest.raises(SecurityViolation, match="PARI"):
+            _run(code, s=Items(), c=Catch())
+
+
+def test_augmented_assignment_keeps_its_meaning() -> None:
+    namespace = _run(
+        "class Box:\n"
+        "    def __init__(self):\n"
+        "        self.__n = 1\n"
+        "    def bump(self):\n"
+        "        self.__n += 2\n"
+        "        return self.__n\n"
+        "b = Box()\nbumped = b.bump()\n"
+        "b.items = [1]\nsame = b.items\nb.items += [2]\n"
+        "d = {'k': 1}\nd['k'] += 1\n"
+        "l = [1, 2, 3]\nl[0:2] += [9]\n"
+        "m = {(1, 2): 1}\nm[1, 2] *= 5\n"
+        "n = 2\nn **= 3\n"
+    )
+    assert namespace["bumped"] == 3
+    assert namespace["same"] is namespace["b"].items and namespace["same"] == [1, 2]
+    assert namespace["d"] == {"k": 2} and namespace["l"] == [1, 2, 9, 3]
+    assert namespace["m"] == {(1, 2): 5} and namespace["n"] == 8
+
+
+def test_interface_helpers_are_withheld() -> None:
+    """The namespace scrub treats `sage.interfaces` as dangerous; so do these
+    rules (third review of #363)."""
+    module = types.ModuleType("sage.misc.all")
+    module.gap_console = _defined_in("sage.interfaces.gap", "gap_console")  # type: ignore[attr-defined]
+    module.interfaces = types.ModuleType("sage.interfaces.gap")  # type: ignore[attr-defined]
+    with pytest.raises(SecurityViolation, match="imported"):
+        _run("m.gap_console", m=module)
+    assert isinstance(_run("i = m.interfaces", m=module)["i"], boundary.InterpreterView)
+
+
+# --- item 120: the interpreter's own frames, code and namespaces ---------------------
+
+# Inside a running generator, `me.gi_frame.f_back.f_back.f_builtins` was the
+# worker's real builtins -- `open`, `__import__`, `eval` -- on SageMath 10.10. A
+# Cython function's `func_globals` is its module's namespace. None of these
+# attribute names is one the validator knows; frames and namespaces were values.
+
+
+def test_frames_code_and_tracebacks_are_held() -> None:
+    namespace = _run(
+        "def g():\n    yield 1\nk = g()\nf = k.gi_frame\nc = k.gi_code\nfirst = next(k)\n"
+        "values = list(g())"
+    )
+    assert isinstance(namespace["f"], boundary.InterpreterView)
+    assert isinstance(namespace["c"], boundary.InterpreterView)
+    assert namespace["first"] == 1 and namespace["values"] == [1]
+    for code in (
+        "def g():\n    yield me.gi_frame.f_back\nme = g()\nnext(me)",
+        "def g():\n    yield 1\nk = g()\nk.gi_frame.f_builtins",
+        "def g():\n    yield 1\nk = g()\nk.gi_code.co_consts",
+    ):
+        with pytest.raises(SecurityViolation, match="interpreter"):
+            _run(code)
+    try:
+        raise ValueError("x")
+    except ValueError as error:
+        traceback = error.__traceback__
+    assert isinstance(boundary.hold(traceback, "e"), boundary.InterpreterView)
+    assert isinstance(boundary.hold(types.FrameType, "t"), boundary.InterpreterView)
+
+
+def test_a_namespace_dict_is_held() -> None:
+    """A module's or a function's globals -- `func_globals` on a Cython
+    function -- carry `__builtins__` and every name the module imported."""
+    holder = type("Holder", (), {})()
+    holder.func_globals = {"__builtins__": {}, "factor": len}  # type: ignore[attr-defined]
+    holder.ordinary = {"a": 1}  # type: ignore[attr-defined]
+    namespace = _run("g = h.func_globals\no = h.ordinary", h=holder)
+    assert isinstance(namespace["g"], boundary.InterpreterView)
+    assert namespace["o"] == {"a": 1}
+    holder.both = lambda: [{"a": 1}, holder.func_globals]  # type: ignore[attr-defined]
+    for code in ("h.func_globals['factor']", "h.both()"):
+        with pytest.raises(SecurityViolation, match="namespace"):
+            _run(code, h=holder)
+
+
 def test_every_held_kind_explains_itself() -> None:
     for kind in {
         *boundary.INTERPRETER_CLASSES.values(), boundary.MODULE_KIND,
         boundary.IMPORTED_KIND, boundary.LAZY_IMPORTER_KIND,
+        *boundary._INTERNAL_TYPES.values(), boundary.NAMESPACE_KIND,
     }:
         assert kind in boundary._WHY and kind in boundary._ADVICE, kind

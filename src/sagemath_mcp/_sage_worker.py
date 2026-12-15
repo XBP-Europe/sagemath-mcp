@@ -71,8 +71,7 @@ def _guarded_attrcall(name: object, *args: Any, **kwds: Any) -> Any:
     attribute = cast(str, name)
     if PURE_PYTHON:
         def _call(obj: Any) -> Any:
-            boundary.reach(obj, attribute)
-            return boundary.hold(getattr(obj, attribute)(*args, **kwds), attribute)
+            return boundary.hold(boundary.read(obj, attribute)(*args, **kwds), attribute)
 
         return _call
     return _bounded_attrcall_class()(attribute, args, kwds)
@@ -83,8 +82,11 @@ def _bounded_attrcall_class() -> type:
     """Sage's `AttrCallObject`, behind the runtime boundary (item 112).
 
     `attrcall(name)` reads an attribute by a string and is called from inside
-    `map`, `sorted` and friends, where no inserted guard runs. So the object it
-    is applied to passes `reach`, and what it returns passes `hold`. Built once:
+    `map`, `sorted` and friends, where no inserted guard runs. So the name is
+    read through `boundary.read`, judged as the dotted read is (a module's
+    imported names included, third review of #363), and what the call returns
+    passes `hold`. Sage's own `__call__` is one line, restated here so the read
+    goes through the boundary. Built once:
     Sage's equality compares classes, so `attrcall('x') == attrcall('x')` needs
     both to be the same one.
     """
@@ -92,8 +94,10 @@ def _bounded_attrcall_class() -> type:
 
     class BoundedAttrCall(AttrCallObject):
         def __call__(self, x: Any, *args: Any) -> Any:
-            boundary.reach(x, self.name)
-            return boundary.hold(super().__call__(x, *args), f"attrcall({self.name!r})")
+            method = boundary.read(x, self.name)
+            return boundary.hold(
+                method(*(self.args + args), **self.kwds), f"attrcall({self.name!r})"
+            )
 
     return BoundedAttrCall
 
@@ -455,8 +459,14 @@ def _secure_sql_databases() -> None:
     opens = database.__init__
 
     def guarded(self: Any, *args: Any, **kwargs: Any) -> None:
+        # By identity with the class its module defines: three-argument `type()`
+        # sets a class's module and name from a dict (third review of #363).
         cls = type(self)
-        if (cls.__module__, cls.__qualname__) not in _SAGE_SQL_DATABASES:
+        home = sys.modules.get(cls.__module__)
+        if (
+            (cls.__module__, cls.__qualname__) not in _SAGE_SQL_DATABASES
+            or getattr(home, cls.__qualname__, None) is not cls
+        ):
             raise SecurityViolation(_SQL_DATABASE_REFUSAL)
         opens(self, *args, **kwargs)
 

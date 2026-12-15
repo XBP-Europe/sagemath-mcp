@@ -1463,6 +1463,16 @@ _IMPORTED_NAMES = [
     "lattice_polytope.tmp_filename",
     "s = lattice_polytope.sage; s.misc",
     "type(codes)._get_object",
+    # By a string name, and by augmented assignment, which loads its target
+    # with no guard (third review of #363). Neither gets as far as a call.
+    "attrcall('LazyImport', 'no_such_module', 'nothing')(graph_coloring)",
+    "attrcall('Popen', ['true'])(lattice_polytope)",
+    "p = lattice_polytope; p.Popen += 0",
+    # Item 120: inside a running generator, `f_back.f_back` was the worker's own
+    # frame, whose `f_builtins` holds the real `open` and `__import__`.
+    "def g():\n    yield me.gi_frame.f_back\nme = g()\nnext(me)",
+    "def h():\n    yield 1\nk = h()\nk.gi_frame.f_builtins",
+    "IntegerRing.func_globals['__builtins__']",
 ]
 
 
@@ -1475,7 +1485,10 @@ async def test_offered_modules_hand_out_only_their_mathematics():
             with pytest.raises(SageEvaluationError) as refused:
                 await session.evaluate(code, want_latex=False, capture_stdout=False)
             assert refused.value.error_type == "SecurityViolation", (code, refused.value)
-        for code in ("str(type(type(codes)))", "str(type(lattice_polytope.sage))"):
+        for code in (
+            "str(type(type(codes)))", "str(type(lattice_polytope.sage))",
+            "str(type(IntegerRing.func_globals))",
+        ):
             shown = await session.evaluate(code, want_latex=False, capture_stdout=False)
             assert "InterpreterView" in shown.result, (code, shown.result)
     finally:
@@ -1543,6 +1556,29 @@ async def test_the_sql_guard_survives_resets_without_stacking(tmp_path):
 
 
 @requires_sage
+@pytest.mark.asyncio
+async def test_a_class_that_claims_to_be_sages_opens_no_database(tmp_path):
+    """Three-argument `type()` sets a class's module and name from a dict; the
+    guard compares the class itself (third review of #363)."""
+    import sqlite3
+
+    existing = tmp_path / "existing.db"
+    sqlite3.connect(existing).close()
+    session = SageSession("sql-forged", SageSettings(force_python_worker=False))
+    try:
+        with pytest.raises(SageEvaluationError) as refused:
+            await session.evaluate(
+                "G = type('GraphDatabase', (SQLDatabase,), "
+                "{'__module__': 'sage.graphs.graph_database'}); "
+                f"G({str(existing)!r})",
+                want_latex=False, capture_stdout=False,
+            )
+        assert refused.value.error_type == "SecurityViolation"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
 def test_every_sage_sql_database_is_one_the_worker_lets_open():
     """The worker lets only Sage's own database classes open a connection. A new
     one in a later Sage would be refused -- harmless, but a regression -- so this
@@ -1585,6 +1621,11 @@ async def test_what_sages_databases_and_catalogs_offer_still_works():
         "len(designs.steiner_triple_system(7).blocks())": "7",
         "graph_coloring.vertex_coloring(graphs.PetersenGraph(), value_only=True)": "3",
         "propcalc.formula('a&b').is_satisfiable()": "True",
+        # What items 119 and 120 judge still works where it is ordinary.
+        "def g():\n    yield 1\n    yield 2\nlist(g())": "[1, 2]",
+        "list(map(attrcall('is_prime'), [2, 4]))": "[True, False]",
+        "M = matrix(QQ, 2, [1, 2, 3, 4]); M[0, 0] += 5; M[0, 1] *= 3; M.list()": "[6, 6, 3, 4]",
+        "class B:\n    pass\nb = B(); b.n = 1; b.n += 2; b.n": "3",
         "a = matrix(QQ, 2, [1, 2, 3, 4]).numpy(); (a.shape, int(a.sum()))": "((2, 2), 10)",
     }
     try:

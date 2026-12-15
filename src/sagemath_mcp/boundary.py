@@ -62,10 +62,11 @@ all of it with stand-ins.
 from __future__ import annotations
 
 import ast
+import operator
 import string
 import types
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, cast
 
 from .policy import SecurityViolation
 from .scrub_catalog import DANGEROUS_SAGE_MODULES
@@ -134,10 +135,24 @@ LAZY_IMPORTER_KIND = "lazy importer"
 # judged by what they stand for; the class itself is withheld.
 _LAZY_IMPORT = ("sage.misc.lazy_import", "LazyImport")
 # Sage modules whose values are not handed out: those the namespace scrub
-# removes names from, with their submodules. With the root package and
+# removes names from, with their submodules, and the external interfaces it
+# removes (`sage.interfaces`, third review of #363). With the root package and
 # `sage.all`, which reach every module, they are not handed out as modules either.
-_DANGEROUS_ORIGINS = frozenset(DANGEROUS_SAGE_MODULES)
-_DANGEROUS_PREFIXES = tuple(f"{name}." for name in DANGEROUS_SAGE_MODULES)
+_DANGEROUS_ORIGINS = frozenset({*DANGEROUS_SAGE_MODULES, "sage.interfaces"})
+_DANGEROUS_PREFIXES = tuple(f"{name}." for name in _DANGEROUS_ORIGINS)
+
+# Item 120. The interpreter's own frames, code objects and tracebacks: inside a
+# running generator, `me.gi_frame.f_back.f_back.f_builtins` was the worker's real
+# builtins. None of them can be subclassed, so they are matched by identity.
+INTERNALS_KIND = "interpreter internals"
+_INTERNAL_TYPES: dict[type, str] = {
+    types.FrameType: INTERNALS_KIND,
+    types.CodeType: INTERNALS_KIND,
+    types.TracebackType: INTERNALS_KIND,
+}
+# A module's or a function's globals -- a Cython function's `func_globals` --
+# holds `__builtins__` and every name the module imported.
+NAMESPACE_KIND = "namespace"
 # Where a value read off one of Sage's modules may come from outside Sage. Each
 # was found among the names the offered modules import, and is harmless;
 # anything else (`subprocess`, `io`, `copyreg`) is withheld. `builtins` is
@@ -175,6 +190,10 @@ _WHY: dict[str, str] = {
                    "in it is handed out",
     LAZY_IMPORTER_KIND: "Sage's lazy importer binds any attribute of any module to a "
                         "name, os.system included",
+    INTERNALS_KIND: "A frame, code or traceback object reaches the interpreter running "
+                    "this server, its real builtins included",
+    NAMESPACE_KIND: "A module's namespace holds its real builtins and every name it "
+                    "imported",
 }
 _ADVICE: dict[str, str] = {
     "PARI": "the Sage object's own methods call PARI for you: E.conductor(), "
@@ -209,6 +228,9 @@ _ADVICE: dict[str, str] = {
                    "or the name where Sage offers it directly",
     LAZY_IMPORTER_KIND: "a lazily imported name works as it is: codes.HammingCode(GF(2), 3) "
                         "resolves when it is used",
+    INTERNALS_KIND: "a generator's values are offered: next(g), list(g), for x in g",
+    NAMESPACE_KIND: "use the names Sage offers directly, or the module's own "
+                    "mathematics by attribute",
 }
 
 # Kinds whose `str()` is a fuller text than their repr, kept for printing. Sage's
@@ -225,6 +247,9 @@ ATTRIBUTE = "sagemcp.attribute"
 ATTRIBUTE_REFERENCE = "sagemcp.attribute_reference"
 REACH = "sagemcp.reach"
 ITERATE = "sagemcp.iterate"
+AUGMENT = "sagemcp.augment"
+AUGMENT_ITEM = "sagemcp.augment_item"
+SLICE = "sagemcp.slice"
 
 # Verdicts cached per class; anything else in the cache is the kind of an
 # interpreter class (a str). Small ints, compared with `is` on the hot path:
@@ -314,7 +339,10 @@ def _resolved(proxy: Any) -> Any:
 
 def _classify(cls: type) -> Any:
     """The verdict for values of type *cls*, computed once and cached."""
-    verdict: Any = _CLEAN
+    verdict: Any = _INTERNAL_TYPES.get(cls, _CLEAN)
+    if verdict is not _CLEAN:
+        _VERDICTS[cls] = verdict
+        return verdict
     for base in _MRO_OF(cls):
         key = (_MODULE_OF(base), _QUALNAME_OF(base))
         kind = INTERPRETER_CLASSES.get(key)
@@ -509,11 +537,18 @@ def _refuse_contents(container: Any, where: str) -> None:
                 kind = _module_kind(item)
             elif verdict is _LAZY:
                 kind = _lazy_kind(item)
+            elif verdict is _CONTAINER and _is_namespace(item):
+                kind = NAMESPACE_KIND
             elif verdict is _CONTAINER and id(item) not in seen:
                 seen.add(id(item))
                 pending.append(item)
             if kind is not None:
                 raise _refusal(kind, f"A container holding a {kind} value (from `{_shown(where)}`)")
+
+
+def _is_namespace(container: Any) -> bool:
+    """A module's or function's globals, which carry `__builtins__` (item 120)."""
+    return isinstance(container, dict) and "__builtins__" in container
 
 
 def _held(value: Any, verdict: Any, where: str) -> Any:
@@ -540,6 +575,8 @@ def _held(value: Any, verdict: Any, where: str) -> Any:
         cls = type(value)
         if (cls is tuple or cls is list) and _HARMLESS.issuperset(map(type, value)):
             return value
+        if _is_namespace(value):
+            return _view(NAMESPACE_KIND, value, where)
         _refuse_contents(value, where)
         return value
     # A class: an interpreter class constructs an interpreter, or is one.
@@ -682,6 +719,16 @@ def _read(value: Any, name: str) -> Any:
     return result
 
 
+def read(value: Any, name: str) -> Any:
+    """`getattr(value, name)` for a name given as a string, judged as `value.name` is.
+
+    `attrcall('Popen', ...)(lattice_polytope)` read a name a module imported, past
+    the dotted read's check (third review of #363). What it returns is not held:
+    the caller holds what it does with it.
+    """
+    return _read(value, name)
+
+
 def attribute(value: Any, name: str, where: str = "") -> Any:
     """`value.name`, read in place: its object reached, its result held.
 
@@ -708,6 +755,30 @@ def attribute_reference(value: Any, name: str, where: str = "") -> Any:
     if _verdict(result) is _ROUTINE and not isinstance(value, types.ModuleType):
         return HeldRoutine(result, where)
     return hold(result, where)
+
+
+def _settled(current: Any, where: str) -> Any:
+    """The value an augmented assignment loaded, refused if a read would hold it.
+
+    `t.name += x` loads `t.name` with no guard and hands it to `x.__radd__`, so a
+    held value must not be loaded at all (third review of #363).
+    """
+    held = hold(current, where)
+    if held is not current:
+        raise _refusal(held._kind, f"Augmenting `{_shown(where)}`")
+    return current
+
+
+def augment(target: Any, name: str, operation: str, value: Any, where: str = "") -> None:
+    """`target.name op= value`: the value loaded is judged like any read."""
+    current = _settled(_read(target, name), where)
+    setattr(target, name, getattr(operator, operation)(current, value))
+
+
+def augment_item(target: Any, key: Any, operation: str, value: Any, where: str = "") -> None:
+    """`target[key] op= value`: the item loaded is judged like any subscript."""
+    current = _settled(target[key], where)
+    target[key] = getattr(operator, operation)(current, value)
 
 
 def _checked(iterable: Any, where: str) -> Iterator[Any]:
@@ -751,6 +822,17 @@ GUARDS: dict[str, Callable[..., Any]] = {
     ATTRIBUTE_REFERENCE: attribute_reference,
     REACH: reach,
     ITERATE: iterate,
+    AUGMENT: augment,
+    AUGMENT_ITEM: augment_item,
+    SLICE: slice,
+}
+
+# `x op= y` in place, by the name of its `operator` function.
+_IN_PLACE: dict[type, str] = {
+    ast.Add: "iadd", ast.Sub: "isub", ast.Mult: "imul", ast.MatMult: "imatmul",
+    ast.Div: "itruediv", ast.FloorDiv: "ifloordiv", ast.Mod: "imod", ast.Pow: "ipow",
+    ast.LShift: "ilshift", ast.RShift: "irshift", ast.BitOr: "ior", ast.BitXor: "ixor",
+    ast.BitAnd: "iand",
 }
 
 
@@ -843,6 +925,45 @@ class _Boundary(ast.NodeTransformer):
         if not isinstance(node.ctx, ast.Load):
             return node
         return _guard(HOLD, node, self._where(node))
+
+    def _key(self, node: ast.expr) -> ast.expr:
+        """A subscript's key as an expression: a slice becomes a `slice` object."""
+        if isinstance(node, ast.Slice):
+            parts = [node.lower, node.upper, node.step]
+            arguments: list[ast.expr] = [
+                ast.Constant(None) if part is None else self.visit(part) for part in parts
+            ]
+            call = ast.Call(func=ast.Name(id=SLICE, ctx=ast.Load()), args=arguments, keywords=[])
+            return ast.copy_location(call, node)
+        if isinstance(node, ast.Tuple):
+            return ast.copy_location(
+                ast.Tuple(elts=[self._key(item) for item in node.elts], ctx=ast.Load()), node
+            )
+        return cast(ast.expr, self.visit(node))
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
+        """`t.name op= x` and `t[k] op= x` load their target with no guard; route
+        them through `augment`, which judges what it loads (third review of #363).
+        `t` and `k` are evaluated before `x` rather than after the load, a
+        difference only side effects in `x` on `t` itself could observe."""
+        target = node.target
+        operation = ast.Constant(_IN_PLACE[type(node.op)])
+        if isinstance(target, ast.Attribute):
+            arguments = [
+                self.visit(target.value), ast.Constant(_mangled(target.attr, self._classes)),
+                operation, self.visit(node.value), self._where(target),
+            ]
+            guard = AUGMENT
+        elif isinstance(target, ast.Subscript):
+            arguments = [
+                self.visit(target.value), self._key(target.slice), operation,
+                self.visit(node.value), self._where(target),
+            ]
+            guard = AUGMENT_ITEM
+        else:
+            return self.generic_visit(node)
+        call = ast.Call(func=ast.Name(id=guard, ctx=ast.Load()), args=arguments, keywords=[])
+        return ast.copy_location(ast.Expr(value=ast.copy_location(call, node)), node)
 
     def visit_For(self, node: ast.For) -> ast.AST:
         self.generic_visit(node)

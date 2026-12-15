@@ -69,7 +69,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `get_connection()` handed out the raw sqlite3 objects. On SageMath 10.10 the
   constructor and `ATTACH` each created a file in a temporary directory. Every
   connection Sage's SQL layer opens in the worker is now read-only with ATTACH
-  off, only Sage's own database classes may open one, and the boundary holds
+  off, only Sage's own database classes (compared by identity) may open one,
+  and the boundary holds
   raw connections and cursors. `GraphQuery` and `CremonaDatabase` read as
   before; a database of the caller's own is no longer offered. Present since
   those names were offered. `REVIEW_ACTIONS.md` item 118 (critical).
@@ -85,9 +86,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and refused if that is a dangerous Sage module or anywhere outside Sage but a
   few vetted places; lazy-import proxies are judged by what they stand for; the
   lazy importer's class is withheld; and the root package, `sage.all` and the
-  dangerous modules are held. Every catalog's mathematics works as before.
-  Present since those modules were offered. `REVIEW_ACTIONS.md` item 119
-  (critical).
+  dangerous modules are held. The same checks apply to a name read by a string
+  (`attrcall`) and to the value augmented assignment (`t.name += x`) loads.
+  Every catalog's mathematics works as before. Present since those modules
+  were offered. `REVIEW_ACTIONS.md` item 119 (critical).
+- **Generator frames reached the interpreter's real builtins.** Inside a
+  running generator, `me.gi_frame.f_back.f_back.f_builtins` was the worker's own
+  builtins dict, with `open` and `__import__` in it, and a Cython function's
+  `func_globals` was its module's namespace. On SageMath 10.10 a membership
+  test confirmed the real builtins; nothing in them was called. Frames, code
+  objects and tracebacks are now held at the runtime boundary, and so is any
+  namespace dict. Generators themselves work as before. Present since caller
+  code could define generators. `REVIEW_ACTIONS.md` item 120 (critical).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for
   `MaximaWrapper` in `sage.interfaces.maxima_abstract`, where no such class

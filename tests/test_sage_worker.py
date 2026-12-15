@@ -1903,6 +1903,13 @@ def test_attrcall_holds_what_it_returns_and_reaches_nothing_it_should_not(
     # A raw interpreter value that leaked some other way is still not reached.
     with pytest.raises(SecurityViolation):
         worker._guarded_attrcall("Strexpand")(Gen())
+    # A name an offered module imported is refused by a string as by a dot
+    # (third review of #363): attrcall read it with plain getattr and called it.
+    from tests.test_boundary import _lattice_polytope
+
+    assert worker._guarded_attrcall("LatticePolytope")(_lattice_polytope()) == 3
+    with pytest.raises(SecurityViolation, match="imported"):
+        worker._guarded_attrcall("Popen", ["true"])(_lattice_polytope())
 
 
 def test_attrcall_on_sage_holds_and_reaches(monkeypatch) -> None:
@@ -1935,6 +1942,11 @@ def test_attrcall_on_sage_holds_and_reaches(monkeypatch) -> None:
     assert (degree.name, degree.args, degree.kwds) == ("order", (2,), {"key": 1})
     # Sage's equality compares classes: one class, so equal calls stay equal.
     assert worker._guarded_attrcall("order", 2, key=1) == degree
+    from tests.test_boundary import _lattice_polytope
+
+    assert worker._guarded_attrcall("LatticePolytope")(_lattice_polytope()) == 3
+    with pytest.raises(SecurityViolation, match="imported"):
+        worker._guarded_attrcall("Popen", ["true"])(_lattice_polytope())
     worker._bounded_attrcall_class.cache_clear()
     with pytest.raises(SecurityViolation):
         worker._guarded_attrcall("Strexpand")(Gen())
@@ -2070,6 +2082,14 @@ def test_the_worker_opens_sages_sql_databases_read_only(monkeypatch, tmp_path) -
 
     sql_db.SQLDatabase = SQLDatabase
     monkeypatch.setitem(sys.modules, "sage.databases.sql_db", sql_db)
+    graph_database = types.ModuleType("sage.graphs.graph_database")
+    graph_database.GraphDatabase = GraphDatabase
+    monkeypatch.setitem(sys.modules, "sage.graphs.graph_database", graph_database)
+    # A class that only claims to be Sage's: three-argument `type()` sets its
+    # module and name from a dict (third review of #363).
+    Forged = type(
+        "GraphDatabase", (SQLDatabase,), {"__module__": "sage.graphs.graph_database"}
+    )
     worker._secure_sql_databases()
     guard = SQLDatabase.__init__
     # A reset rebuilds the namespace in the same worker and runs this again; a
@@ -2082,6 +2102,7 @@ def test_the_worker_opens_sages_sql_databases_read_only(monkeypatch, tmp_path) -
         lambda: SQLDatabase(str(tmp_path / "caller.db"), read_only=False),
         lambda: SQLDatabase(),
         lambda: Mine(),
+        lambda: Forged(str(shipped)),
     ):
         with pytest.raises(SecurityViolation, match="GraphQuery"):
             build()

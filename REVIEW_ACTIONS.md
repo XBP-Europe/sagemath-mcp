@@ -7387,8 +7387,10 @@ adds native-extension loading.
   on plain SQLite against temporary files.
 - `SQLDatabase.__init__` refuses unless the instance's class is one Sage
   defines (`GraphDatabase`, `MiniCremonaDatabase`, `LargeCremonaDatabase`),
-  each of which opens a database it locates itself. A caller's subclass is
-  refused too. An integration test fails when a Sage release adds another
+  each of which opens a database it locates itself, compared by identity with
+  the class its module defines. A caller's subclass is refused too, and so is a
+  class that only claims to be Sage's: three-argument `type()` sets a class's
+  module and name from a dict (third review of #363). An integration test fails when a Sage release adds another
   subclass. A reset rebuilds the namespace in the same worker and runs this
   again, so the guard is installed once and recognised after that; wrapping it
   once more per reset would have stacked until a query hit the recursion limit
@@ -7475,6 +7477,13 @@ module: arbitrary code in the worker.
 - The lazy importer's class is withheld as a value, so `type(codes)` is a view.
 - The module rule holds the root `sage` package, `sage.all` and the dangerous
   modules, so `lattice_polytope.sage` is a view.
+- The same checks apply where a name is read some other way. `attrcall` reads
+  its name through the boundary, so `attrcall('Popen', ...)(lattice_polytope)`
+  is refused as the dotted read is. Augmented assignment (`t.name += x`,
+  `t[k] += x`) loaded its target with no guard and handed it to the other
+  operand's `__radd__`; it now loads it through the same checks and refuses a
+  value a read would hold. `sage.interfaces` joins the dangerous origins, as the
+  namespace scrub treats it. All three from the third review of #363.
 
 The server's generated code reads attributes only off modules it imports from
 outside Sage (`json`, `base64`, `io`), which this does not judge, and calls
@@ -7493,6 +7502,57 @@ counterweights. On real Sage, `test_offered_modules_hand_out_only_their_mathemat
 `test_what_sages_databases_and_catalogs_offer_still_works`
 (`lattice_polytope.LatticePolytope`, `designs.steiner_triple_system`,
 `graph_coloring.vertex_coloring`, `propcalc.formula`).
+
+### Status
+
+Fixed 2026-12-15.
+
+## 120. Frames and module namespaces reached the interpreter's real builtins — critical — DONE
+
+### What was wrong
+
+Caller code may define generators, and a generator's `gi_frame` is its frame.
+Inside a running generator, `me.gi_frame.f_back` is the frame of the caller
+code that resumed it, and that frame's `f_back` is the worker's own, whose
+`f_builtins` is the interpreter's real builtins dict: `open`, `__import__`,
+`eval`, everything the restricted builtins leave out. A Cython function's
+`func_globals` (every offered Cython function has one) is its module's
+namespace, `__builtins__` included. The validator knows none of `gi_frame`,
+`f_back`, `f_builtins`, `f_globals`, `tb_frame` or `func_globals`, and at runtime
+frames and dicts were ordinary values.
+
+Raised 2026-12-15 by the third automated review of #363, as pre-existing.
+Verified on real SageMath 10.10 through the worker, harmlessly: inside a running
+generator, `'open' in b` and `'__import__' in b` were both true for
+`b = me.gi_frame.f_back.f_back.f_builtins`. Nothing in it was called. On `main`
+the `func_globals` dicts of all 73 offered Cython functions reached caller code;
+item 117's module rule happens to refuse each one, because each holds a module,
+and this item no longer relies on that. Present since caller code could define
+generators.
+
+### Why critical
+
+The real builtins are arbitrary code in the worker.
+
+### The fix
+
+- Frames, code objects and tracebacks are held by type (`types.FrameType`,
+  `CodeType` and `TracebackType`, none of which can be subclassed) under the
+  kind "interpreter internals". So `g.gi_frame`, `g.gi_code`, `cr_frame` and
+  `tb_frame` are views, and `f_back`, `f_builtins` and `f_globals` are refused
+  on them.
+- A dict that carries `__builtins__` is a module's or a function's namespace,
+  and is held under the kind "namespace", alone or inside a container.
+
+A generator's values are untouched: `next(g)`, `list(g)` and `for` loops work
+as before. Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_boundary.py::test_frames_code_and_tracebacks_are_held` and
+`test_a_namespace_dict_is_held` (fail on `main`). On real Sage, three spellings
+in `test_offered_modules_hand_out_only_their_mathematics`, and the generator
+counterweight in `test_what_sages_databases_and_catalogs_offer_still_works`.
 
 ### Status
 

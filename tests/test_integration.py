@@ -1313,6 +1313,13 @@ _FILE_WRITERS = [
     "plot(x, (x, 0, 1)).matplotlib().canvas.print_figure({path!r})",
     "f = plot(x, (x, 0, 1)).matplotlib(); c = f.canvas; c.print_figure({path!r})",
     "matrix(QQ, 2, [1, 2, 3, 4]).numpy().tofile({path!r})",
+    # Found by a static sweep of Sage's source after review: each opens the
+    # name it is given for writing, and each wrote on 10.10.
+    "graphs.PetersenGraph().graphviz_to_file_named({path!r})",
+    "crystals.Tableaux(['A', 2], shape=[1]).latex_file({path!r})",
+    "crystals.Tableaux(['A', 2], shape=[1]).metapost({path!r})",
+    "ClusterQuiver(['A', 3]).qmu_save({path!r})",
+    "SAT(solver='kissat').render_dimacs([(1, 2)], {path!r}, 2)",
 ]
 
 
@@ -1373,6 +1380,10 @@ async def test_what_those_objects_show_still_works(real_sage_manager):
             lambda r: r.startswith("\\documentclass"),
         "'begin{tikzpicture}' in str(graphs.PetersenGraph().tikz(format='tkz_graph'))":
             lambda r: r == "True",
+        # Shown shortened, as Sage shows it; printed whole (review of #362).
+        "t = graphs.PetersenGraph().tikz(format='tkz_graph'); "
+        "('not printed' in repr(t), 'not printed' in str(t), len(str(t).splitlines()) > 100)":
+            lambda r: r == "(True, False, True)",
         "f = plot(x, (x, 0, 1)).matplotlib(); f.set_size_inches(2, 2); "
         "[float(v) for v in f.get_size_inches()]": lambda r: r == "[2.0, 2.0]",
         "int(matrix(QQ, 2, [1, 2, 3, 4]).numpy().sum())": lambda r: r == "10",

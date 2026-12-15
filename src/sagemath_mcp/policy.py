@@ -352,6 +352,18 @@ class SecurityPolicy:
         # which the worker strips. A numpy that called `io.open` would write.
         # No mathematics is called `tofile`. See item 114.
         "tofile",
+        # Methods that open the name they are given for writing, found by a
+        # static sweep of Sage's source for `open(<parameter>, "w")` under names
+        # no prefix covers (item 114, after review). The first five each wrote
+        # a file into a temporary directory on SageMath 10.10, through the
+        # worker; `render` (GroebnerFan's `file=`) needs Gfan and is refused on
+        # its source. Together they cost six of SageMath's own doctests.
+        "graphviz_to_file_named",
+        "latex_file",
+        "metapost",
+        "qmu_save",
+        "render_dimacs",
+        "render",
     )
     # EMPTY for caller code: an import is how you get back everything the worker
     # namespace scrub removed. `from sage.misc.cython import compile_and_load`

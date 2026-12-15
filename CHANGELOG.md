@@ -25,9 +25,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   source and nothing else of it is handed out, and the canvas is withheld while
   the figure stays usable, so the plot tools are unaffected. `ndarray.tofile`
   (on what `.numpy()` returns) wrote nothing, but only because numpy looks
-  `open` up in the worker's stripped builtins; it is now refused by name. A new
-  integration test checks that every class the boundary holds still exists in
-  the installed runtime. Present in every release to date.
+  `open` up in the worker's stripped builtins; it is now refused by name. A
+  sweep of Sage's source for methods that open a caller-named file found six
+  more, refused by name now: `graphviz_to_file_named`, `latex_file`,
+  `metapost`, `qmu_save`, `render_dimacs` (each wrote a file on 10.10) and
+  `render` (Gfan's, refused on its source). Printing a TikZ picture still gives
+  its whole LaTeX source. A new integration test checks that every class the
+  boundary holds still exists in the installed runtime. Present in every
+  release to date.
   `REVIEW_ACTIONS.md` item 114 (critical).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for

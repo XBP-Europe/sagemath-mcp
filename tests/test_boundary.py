@@ -491,6 +491,45 @@ def test_a_figure_canvas_writes_nothing(code: str) -> None:
         _run(code, F=Figure())
 
 
+class LongTikzPicture(Standalone):  # type: ignore[misc, valid-type]
+    """Sage's `Standalone._repr_` keeps the first and last ten lines of a long
+    document; `str()` is the whole of it."""
+
+    def __repr__(self) -> str:
+        return "head\n---- 101 lines not printed ----\ntail"
+
+    def __str__(self) -> str:
+        return "head\n" + "\n".join(f"line {n}" for n in range(101)) + "\ntail"
+
+
+def test_printing_a_tikz_picture_gives_the_whole_document() -> None:
+    """Shown as Sage shows it, printed in full: the nodes and edges are the
+    middle of the document, which the shortened display leaves out."""
+    view = boundary.hold(LongTikzPicture(), "G.tikz()")
+    assert repr(view) == repr(LongTikzPicture())
+    assert str(view) == str(LongTikzPicture())
+    namespace = _run("printed = str(t)", t=view)
+    assert "line 50" in namespace["printed"]
+
+
+def test_other_views_print_as_they_are_shown() -> None:
+    class Wordy(Gen):  # type: ignore[misc, valid-type]
+        def __str__(self) -> str:
+            return "something else entirely"
+
+    view = boundary.hold(Wordy(), "E.pari_curve()")
+    assert str(view) == repr(view) == "<Gen value>"
+
+
+def test_an_unprintable_document_is_still_shown() -> None:
+    class Broken(Standalone):  # type: ignore[misc, valid-type]
+        def __str__(self) -> str:
+            raise RuntimeError("no str")
+
+    view = boundary.hold(Broken(), "G.tikz()")
+    assert str(view) == repr(view) == "<Standalone value>"
+
+
 def test_the_figure_itself_stays_usable() -> None:
     """The plot tools build a `Figure` and render it themselves, through code
     the boundary guards too; only the canvas is held."""

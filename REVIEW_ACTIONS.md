@@ -7108,20 +7108,38 @@ damage stays inside the container.
   guarded code, and its own `savefig` is refused by name.
 - `tofile` joins `forbidden_attribute_names`, so the numpy route is shut on
   purpose rather than by accident. No mathematics is called `tofile`.
+- A held LaTeX document keeps its full text for `str()` and `print()`. Sage's
+  `Standalone._repr_` shows only the first and last ten lines of a long
+  document, and the nodes and edges are the middle; on `main`, `print(t)` gave
+  the whole of it, and the first version of this fix lost that (found in
+  review). Other kinds print as they are shown, as before.
+- After review found `G.graphviz_to_file_named(path)`, a static sweep of Sage's
+  source for public methods that pass a parameter to `open(..., "w")` under a
+  name no rule covers found five more. `graphviz_to_file_named`, `latex_file`
+  and `metapost` (crystals), `qmu_save` (`ClusterQuiver`) and `render_dimacs`
+  (SAT solvers) each wrote a file into a temporary directory on 10.10, through
+  the worker (16 to 2,162 bytes); `render` (`GroebnerFan`, `file=`) needs Gfan
+  and is refused on its source. All six join `forbidden_attribute_names`, at a
+  cost of six of SageMath's doctests. `Animation.apng` opens one too, but
+  `animate` is not offered, so it is not refused. The sweep sees only a direct
+  `open` of a parameter: a method that writes through a helper or another
+  program is not in it.
 - `test_every_held_class_exists_in_this_runtime`: the boundary matches classes
   by module and name, so an upstream rename would turn a hold off without a
   sound. Every entry must resolve in the installed runtime unless its whole
   package is absent. It found item 115 on its first run.
 
-The holds act at runtime and the corpus sweep judges source text, so the
-corpus verdicts are unchanged (fingerprint `40dbc9f9…`), and no doctest calls
-`tofile`.
+The holds act at runtime and the corpus sweep judges source text, so they
+change no verdict, and no doctest calls `tofile`. The six named writers move
+six examples to "Call to forbidden attribute", which moves the fingerprint on
+purpose.
 
 ### How to verify
 
-`tests/test_boundary.py`, the item 114 section (13 tests fail on `main`);
-`tests/test_security.py::test_numpy_tofile_is_refused_by_name` (fails on
-`main`); on real Sage, `tests/test_integration.py::
+`tests/test_boundary.py`, the item 114 section (14 tests fail on `main`);
+`tests/test_security.py::test_numpy_tofile_is_refused_by_name` and
+`test_methods_that_write_a_named_file_are_refused` (fail on `main`); on real
+Sage, `tests/test_integration.py::
 test_objects_that_write_files_write_nothing` (fails on `main`; asserts the
 target directory stays empty, not only the refusal),
 `test_what_those_objects_show_still_works` (the TikZ source, a figure, numpy and

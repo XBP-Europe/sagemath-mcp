@@ -113,6 +113,12 @@ _ADVICE: dict[str, str] = {
                          "return the rendered image",
 }
 
+# Kinds whose `str()` is a fuller text than their repr, kept for printing. Sage's
+# `Standalone._repr_` shows a long document's first and last ten lines; the
+# nodes and edges of a TikZ picture are the middle, which `print(t)` gave in
+# full before item 114 held it.
+_PRINTED_IN_FULL = frozenset({"LaTeX document"})
+
 # Names the guards are bound under. A dot makes each one an impossible identifier:
 # no caller spelling reaches it, and var(), ring generators and every other
 # injection helper refuse it.
@@ -227,15 +233,19 @@ class InterpreterView:
     advice.
     """
 
-    __slots__ = ("_kind", "_text", "_where")
+    __slots__ = ("_kind", "_printed", "_text", "_where")
 
-    def __init__(self, kind: str, text: str, where: str) -> None:
+    def __init__(self, kind: str, text: str, where: str, printed: str | None = None) -> None:
         self._kind = kind
         self._text = text
         self._where = where
+        self._printed = text if printed is None else printed
 
     def __repr__(self) -> str:
         return self._text
+
+    def __str__(self) -> str:
+        return self._printed
 
     def _refuse(self, *args: Any, **kwargs: Any) -> Any:
         raise _refusal(self._kind, f"Using the value of `{_shown(self._where)}`")
@@ -252,7 +262,13 @@ def _view(kind: str, value: Any, where: str) -> InterpreterView:
         text = repr(value)
     except Exception:
         text = f"<{kind} object>"
-    return InterpreterView(kind, text, where)
+    printed = None
+    if kind in _PRINTED_IN_FULL:
+        try:
+            printed = str(value)
+        except Exception:
+            printed = None
+    return InterpreterView(kind, text, where, printed)
 
 
 def _contents(container: Any) -> Any:

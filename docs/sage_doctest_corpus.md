@@ -78,11 +78,11 @@ why a failing assertion prints its examples instead of storing them.
 A Sage upgrade moves the baselines. A *drop* in acceptance is the signal; refresh
 by reading the report a failing assertion prints.
 
-## What it measured (SageMath 10.10, re-measured 2026-10-05 on `main`)
+## What it measured (SageMath 10.10, re-measured 2026-12-15 on `main`)
 
 ```
 3,185 files, 60,681 docstrings, 438,124 examples
-accepted 375,891   refused 4,259   out of scope 57,794   unparsed 180
+accepted 375,885   refused 4,265   out of scope 57,794   unparsed 180
 acceptance among in-scope examples: 98.88%   (enforced floor: 98.50%)
 ```
 
@@ -140,6 +140,13 @@ release. 99.09% -> 98.83%, still clear of the 98.50% floor. Every one of those
 examples has a direct spelling (`exp(1)`, not `sage.functions.log.exp(1)`) and
 the refusal message says so, which makes this a **boundary, not a gap** -- the
 same category as the external CAS interfaces.
+
+**Item 114 spent six more, deliberately.** Six methods open the file they are
+given for writing under names no prefix rule covered -- `graphviz_to_file_named`,
+`latex_file`, `metapost`, `qmu_save`, `render_dimacs` and `render` -- and five of
+them wrote a file through the worker. Refusing them by name costs six examples
+that write a file (4,259 -> 4,265 refusals, 98.8797% -> 98.8781%); the TikZ and
+figure-canvas holds of the same item act at runtime and cost the sweep nothing.
 
 The acceptance ratio is **blind to the import rewrite by construction**: any
 example containing an import is skipped before validation, so an import that is

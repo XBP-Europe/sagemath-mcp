@@ -866,6 +866,29 @@ def test_numpy_tofile_is_refused_by_name(code: str) -> None:
         validate_module(ast.parse(code), code=code, policy=SECURITY_POLICY)
 
 
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        ("graphviz_to_file_named", "graphs.PetersenGraph().graphviz_to_file_named('out.dot')"),
+        ("latex_file", "crystals.Tableaux(['A', 2], shape=[1]).latex_file('out.tex')"),
+        ("metapost", "crystals.Tableaux(['A', 2], shape=[1]).metapost('out.mp')"),
+        ("qmu_save", "ClusterQuiver(['A', 3]).qmu_save('out')"),
+        ("render_dimacs", "SAT(solver='kissat').render_dimacs([(1, 2)], 'out.cnf', 2)"),
+        ("render", "R = PolynomialRing(QQ, 'a')\n"
+                   "R.ideal([R.gen()]).groebner_fan().render(file='out.fig')"),
+        ("graphviz_to_file_named", "G = graphs.PetersenGraph()\nw = G.graphviz_to_file_named"),
+    ],
+)
+def test_methods_that_write_a_named_file_are_refused(name: str, code: str) -> None:
+    """Each opens the file it is given for writing, under a name no prefix
+    rule covers. The five that ran wrote 16 to 2,162 bytes into a temporary
+    directory on SageMath 10.10; `render` needs Gfan and is refused on its
+    source (item 114)."""
+    with pytest.raises(SecurityViolation, match=name):
+        validate_module(ast.parse(code), code=code, policy=SECURITY_POLICY)
+
+
+
 def test_a_star_export_does_not_hand_back_a_call_only_name() -> None:
     """A star export binds the REAL object, not a value of the caller's, so
     it must not earn the caller-bound exemption.

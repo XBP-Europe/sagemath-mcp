@@ -42,7 +42,7 @@ stated result through a proof ladder and answers `proved` / `refuted` /
 Caller code is **deny-by-default**: the full breadth of Sage mathematics is
 reachable, but imports, the external CAS interfaces, and the file / display /
 persistence primitives are not. The policy accepts **98.9% of SageMath's own
-438,124 documented doctest examples** (4,259 in-scope refusals, every one
+438,124 documented doctest examples** (4,265 in-scope refusals, every one
 attributed to a named rule; 98.9% of 434,173 on the passagemath runtime) while
 refusing the rest — measured on every CI run (see [Security](#security)).
 

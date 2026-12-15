@@ -1233,6 +1233,12 @@ async def test_objects_of_another_interpreter_are_shown_and_nothing_more():
             "parent(SymmetricGroup(3).gap())", want_latex=False, capture_stdout=False
         )
         assert "InterpreterView" in parent.result
+        # Item 115: the table named this class under the wrong module, so the
+        # wrapper itself was handed out (what it resolved was held regardless).
+        wrapper = await session.evaluate(
+            "type((x^2 - 1).maxima_methods())", want_latex=False, capture_stdout=False
+        )
+        assert "InterpreterView" in wrapper.result
         for code in _INTERPRETER_DOORS:
             with pytest.raises(SageEvaluationError) as refused:
                 await session.evaluate(code, want_latex=False, capture_stdout=False)
@@ -1288,6 +1294,100 @@ async def test_a_tool_fragment_cannot_reach_into_an_interpreter_object(real_sage
     assert refused.value.error_type == "SecurityViolation"
     fine = await server.calculate_expression(expression="2^10", ctx=ctx)
     assert fine["string"] == "1024"
+
+
+# --- item 114, against real Sage ---------------------------------------------------
+
+# Each of these wrote, or would have written, a file at a path caller code chose:
+# `TikzPicture.tex` wrote one on 10.10, `pdf`/`png`/`svg` stopped only because
+# the image has no TeX, and a figure canvas's `print_figure` wrote a PNG.
+# `ndarray.tofile` failed only by accident (numpy looks `open` up in the
+# caller's stripped builtins). The asserted property is the directory staying
+# empty, not just the refusal. `format='tkz_graph'` because passagemath's
+# default goes through dot2tex, which exits the process without Graphviz.
+_FILE_WRITERS = [
+    "graphs.PetersenGraph().tikz(format='tkz_graph').tex({path!r})",
+    "graphs.PetersenGraph().tikz(format='tkz_graph').pdf({path!r}, view=False)",
+    "t = graphs.PetersenGraph().tikz(format='tkz_graph'); write = t.tex; write({path!r})",
+    "Poset({{0: [1]}}).tikz(format='tkz_graph').tex({path!r})",
+    "plot(x, (x, 0, 1)).matplotlib().canvas.print_figure({path!r})",
+    "f = plot(x, (x, 0, 1)).matplotlib(); c = f.canvas; c.print_figure({path!r})",
+    "matrix(QQ, 2, [1, 2, 3, 4]).numpy().tofile({path!r})",
+]
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_objects_that_write_files_write_nothing(tmp_path):
+    settings = SageSettings(force_python_worker=False)
+    session = SageSession("file-writer-boundary", settings)
+    try:
+        for index, template in enumerate(_FILE_WRITERS):
+            code = template.format(path=str(tmp_path / f"out-{index}"))
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert refused.value.error_type == "SecurityViolation", (code, refused.value)
+            assert not any(tmp_path.iterdir()), (code, sorted(tmp_path.iterdir()))
+        after = await session.evaluate("factorial(5)", want_latex=False, capture_stdout=False)
+        assert after.result == "120"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+def test_every_held_class_exists_in_this_runtime():
+    """The boundary matches classes by module and name, so a rename upstream --
+    matplotlib moving `FigureCanvasBase`, Sage renaming `Standalone` -- would
+    turn a hold off without a sound. A package that is not installed has nothing
+    to hold; a module or class missing from an installed one fails."""
+    import importlib
+
+    from sagemath_mcp.boundary import INTERPRETER_CLASSES
+
+    missing = []
+    for module_name, class_name in INTERPRETER_CLASSES:
+        try:
+            importlib.import_module(module_name.split(".")[0])
+        except ImportError:
+            continue
+        try:
+            owner = importlib.import_module(module_name)
+        except ImportError:
+            missing.append(f"{module_name} (module)")
+            continue
+        if not isinstance(getattr(owner, class_name, None), type):
+            missing.append(f"{module_name}.{class_name}")
+    assert not missing, missing
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_what_those_objects_show_still_works(real_sage_manager):
+    """The counterweight: the TikZ source is still shown, a figure still sizes,
+    numpy still computes, and the plot tools -- which render a `Figure` through
+    guarded code -- still return an image."""
+    settings = SageSettings(force_python_worker=False)
+    session = SageSession("file-writer-boundary-maths", settings)
+    cases = {
+        "graphs.PetersenGraph().tikz(format='tkz_graph')":
+            lambda r: r.startswith("\\documentclass"),
+        "'begin{tikzpicture}' in str(graphs.PetersenGraph().tikz(format='tkz_graph'))":
+            lambda r: r == "True",
+        "f = plot(x, (x, 0, 1)).matplotlib(); f.set_size_inches(2, 2); "
+        "[float(v) for v in f.get_size_inches()]": lambda r: r == "[2.0, 2.0]",
+        "int(matrix(QQ, 2, [1, 2, 3, 4]).numpy().sum())": lambda r: r == "10",
+    }
+    try:
+        for code, check in cases.items():
+            result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert check(result.result), (code, result.result)
+    finally:
+        await session.shutdown()
+    image = await server.plot_expression(
+        expression="sin(x)", variable="x", range_min=0, range_max=3,
+        ctx=FakeContext("plot-after-114"),
+    )
+    assert image.data
 
 
 @requires_sage

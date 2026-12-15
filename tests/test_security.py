@@ -850,6 +850,22 @@ def test_a_caller_may_reach_into_its_own_latex() -> None:
     validate_module(ast.parse(code), code=code, policy=SECURITY_POLICY)
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "matrix(QQ, 2, [1, 2, 3, 4]).numpy().tofile('out.bin')",
+        "a = vector([1, 2]).numpy()\nwrite = a.tofile\nwrite('out.bin')",
+    ],
+)
+def test_numpy_tofile_is_refused_by_name(code: str) -> None:
+    """`ndarray.tofile(path)` writes a file. In the worker it failed only by
+    accident -- numpy's C code looks `open` up in the caller's builtins, which
+    the worker strips -- and a numpy that called `io.open` instead would have
+    written it. No mathematics is called `tofile` (item 114)."""
+    with pytest.raises(SecurityViolation, match="tofile"):
+        validate_module(ast.parse(code), code=code, policy=SECURITY_POLICY)
+
+
 def test_a_star_export_does_not_hand_back_a_call_only_name() -> None:
     """A star export binds the REAL object, not a value of the caller's, so
     it must not earn the caller-bound exemption.

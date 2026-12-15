@@ -346,6 +346,12 @@ class SecurityPolicy:
         # wherever it appears, because every `.gp()` in Sage returns that same
         # interpreter -- there is no benign one to protect. See item 53.
         "gp",
+        # `ndarray.tofile(path)` writes a file, and `.numpy()` on a matrix or
+        # vector hands caller code an ndarray. In the worker it failed only by
+        # accident: numpy's C code looks `open` up in the caller's builtins,
+        # which the worker strips. A numpy that called `io.open` would write.
+        # No mathematics is called `tofile`. See item 114.
+        "tofile",
     )
     # EMPTY for caller code: an import is how you get back everything the worker
     # namespace scrub removed. `from sage.misc.cython import compile_and_load`

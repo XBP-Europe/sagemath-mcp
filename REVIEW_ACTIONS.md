@@ -7057,3 +7057,132 @@ on real Sage, the last of item 112's integration doors.
 ### Status
 
 Fixed 2026-12-09.
+
+## 114. Two objects wrote files wherever caller code told them to — critical — DONE
+
+### What was wrong
+
+The attribute rules refuse the methods that write files by name: the
+forbidden prefixes `save`, `dump`, `export` and `write`, and a short list of
+exact names. Two offered methods return an object whose file-writing methods
+carry none of those names:
+
+| Spelling | Returns | Writes through |
+|----------|---------|----------------|
+| `G.tikz()` on a graph, and `.tikz()` on posets, polyhedra, word paths and Knutson–Tao puzzles | `sage.misc.latex_standalone.TikzPicture` | `tex(filename)` writes the document; `pdf`, `png`, `svg` and `dvi` run the TeX toolchain and write its output, and `view=True` opens a viewer |
+| `plot(...).matplotlib()` | a matplotlib `Figure` | `fig.canvas.print_figure(filename)` writes the image |
+
+`t.save(...)` and `fig.savefig(...)` were refused, so the obvious spellings
+failed and the others did not. Neither object belongs to another interpreter,
+so item 112's runtime boundary did not hold it either.
+
+A third route, `ndarray.tofile(path)` on what `.numpy()` returns, wrote nothing,
+but only by accident: numpy's C code looks `open` up in the calling frame's
+builtins, which the worker strips, and fails with a `SystemError`. A numpy that
+called `io.open` instead would have written the file.
+
+Found 2026-12-14 while scoping the `latex` options refusal bucket: the preamble
+setters are inert only if nothing can compile LaTeX, and asking what could
+found `TikzPicture`. Verified on real SageMath 10.10 through the worker, with
+every path inside a fresh temporary directory: `t.tex(path)` wrote 4,950 bytes;
+`t.pdf(path, view=False)` stopped only at "pdflatex is not available", because
+the image has no TeX; `fig.canvas.print_figure(path)` wrote a 14,692-byte PNG;
+`a.tofile(path)` raised the `SystemError`. Present in every release to date.
+
+### Why critical
+
+It is a write to any path the worker's user can write, and part of the text is
+the caller's (vertex labels reach the TikZ source). On a local install that
+user is the person running the client: overwriting a file that is executed
+later, such as a `.pth` file in site-packages or a shell startup file, is a
+route to running code. That was not demonstrated. In the container image the
+damage stays inside the container.
+
+### The fix
+
+- `Standalone` (the base of `TikzPicture`) and matplotlib's `FigureCanvasBase`
+  join `INTERPRETER_CLASSES`, under kinds of their own ("LaTeX document",
+  "matplotlib canvas") with their own reason and advice. A `TikzPicture` is
+  shown as its LaTeX source, as before, and nothing else of it is handed out.
+  The `Figure` is not held: the plot tools build one and render it through
+  guarded code, and its own `savefig` is refused by name.
+- `tofile` joins `forbidden_attribute_names`, so the numpy route is shut on
+  purpose rather than by accident. No mathematics is called `tofile`.
+- `test_every_held_class_exists_in_this_runtime`: the boundary matches classes
+  by module and name, so an upstream rename would turn a hold off without a
+  sound. Every entry must resolve in the installed runtime unless its whole
+  package is absent. It found item 115 on its first run.
+
+The holds act at runtime and the corpus sweep judges source text, so the
+corpus verdicts are unchanged (fingerprint `40dbc9f9…`), and no doctest calls
+`tofile`.
+
+### How to verify
+
+`tests/test_boundary.py`, the item 114 section (13 tests fail on `main`);
+`tests/test_security.py::test_numpy_tofile_is_refused_by_name` (fails on
+`main`); on real Sage, `tests/test_integration.py::
+test_objects_that_write_files_write_nothing` (fails on `main`; asserts the
+target directory stays empty, not only the refusal),
+`test_what_those_objects_show_still_works` (the TikZ source, a figure, numpy and
+`plot_expression` still work) and `test_every_held_class_exists_in_this_runtime`.
+
+### What this does not cover
+
+The class is "a method that writes a file, on an object no table holds, under
+a name no rule knows". This item shuts the three members found; it does not
+prove there are no others. The backstop for writes stays where item 112 left
+it: OS-level confinement, which the container image provides and a local
+install does not.
+
+Two things surfaced on passagemath and are left open here. Its `Graph.tikz()`
+and `Poset.tikz()` default to `dot2tex`, which runs Graphviz's `dot` on the
+graph where it is installed: an external program started from caller code,
+before any object is returned for the boundary to hold. Where `dot` is absent,
+`dot2tex` calls `sys.exit(1)`, and the `SystemExit` ends the worker, discarding
+the session's variables. The tests pin `format='tkz_graph'`, the path
+monolithic Sage takes.
+
+### Status
+
+Fixed 2026-12-15.
+
+## 115. Item 112's table named the Maxima wrapper under the wrong module — low — DONE
+
+### What was wrong
+
+Item 112 listed `x.maxima_methods()` among the doors it closed, and its table
+held `("sage.interfaces.maxima_abstract", "MaximaWrapper")`. No such class lives
+there: on SageMath 10.10 it is `sage.symbolic.maxima_wrapper.MaximaWrapper`,
+whose only base is `SageObject`. The entry matched nothing, so
+`x.maxima_methods()` handed caller code the live wrapper.
+
+What the wrapper resolves is held anyway: each attribute returns a
+`MaximaFunctionElementWrapper`, an `InterfaceFunctionElement`, which item 112's
+table does name, so `(x^2 - 1).maxima_methods().factor()` was refused on
+`main`. No route into Maxima through the wrapper was found or looked for
+further; the entry was a layer that did nothing.
+
+Found 2026-12-15 by item 114's new `test_every_held_class_exists_in_this_runtime`,
+on its first run.
+
+### Why low
+
+A defence-in-depth entry that did not apply, with the objects behind it held
+by another entry.
+
+### The fix
+
+The entry names `sage.symbolic.maxima_wrapper`. The existence test keeps every
+entry honest from now on.
+
+### How to verify
+
+On real Sage, `type((x^2 - 1).maxima_methods())` is the view class (asserted in
+`test_objects_of_another_interpreter_are_shown_and_nothing_more`), and
+`test_every_held_class_exists_in_this_runtime` passes; in the unit suite,
+`MaximaWrapper` is among the held stand-ins.
+
+### Status
+
+Fixed 2026-12-15.

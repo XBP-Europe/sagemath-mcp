@@ -7,6 +7,36 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **Two objects wrote files wherever caller code told them to.** `G.tikz()`
+  (and `.tikz()` on posets, polyhedra, word paths and Knutson–Tao puzzles)
+  returns a `TikzPicture`, whose `tex(filename)` wrote the document to a path
+  the caller chose, and whose `pdf`, `png`, `svg` and `dvi` run the TeX
+  toolchain and write their output there, opening a viewer with `view=True`. A
+  plot's `.matplotlib()` figure did the same through
+  `fig.canvas.print_figure(filename)`. Only `save` and `savefig` were refused;
+  none of the other names is one the attribute rules know. On real SageMath
+  10.10, `tex()` wrote 4,950 bytes and `print_figure` a 14,692-byte PNG into a
+  temporary directory; `pdf()` stopped only because the image has no TeX. Part
+  of the text is the caller's, and on a local install the worker writes as the
+  user running the client. Both classes are now held at the runtime boundary
+  like other interpreters' objects: a `TikzPicture` is shown as its LaTeX
+  source and nothing else of it is handed out, and the canvas is withheld while
+  the figure stays usable, so the plot tools are unaffected. `ndarray.tofile`
+  (on what `.numpy()` returns) wrote nothing, but only because numpy looks
+  `open` up in the worker's stripped builtins; it is now refused by name. A new
+  integration test checks that every class the boundary holds still exists in
+  the installed runtime. Present in every release to date.
+  `REVIEW_ACTIONS.md` item 114 (critical).
+- **The boundary's entry for the Maxima wrapper named the wrong module.** Item
+  112 listed `x.maxima_methods()` as closed, but its table looked for
+  `MaximaWrapper` in `sage.interfaces.maxima_abstract`, where no such class
+  lives, so the wrapper itself was handed out. Everything it resolves was held
+  by another entry, so no route into Maxima was open through it. The entry now
+  names `sage.symbolic.maxima_wrapper`. Found by item 114's new test.
+  `REVIEW_ACTIONS.md` item 115 (low).
+
 ### Changed
 
 - **passagemath pin moved to 10.8.16** (2026-12-08), on first try. It carries

@@ -119,8 +119,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An exit ended the session.** `raise SystemExit`, or a library calling
   `sys.exit` (passagemath's `Graph.tikz()` goes through dot2tex, which does
   when Graphviz is missing), stopped the worker and discarded the session's
-  variables. It is now an error in that call, and the session goes on.
-  `REVIEW_ACTIONS.md` item 122 (low).
+  variables. It is now an error in that call, and the session goes on, even
+  if showing the error runs code that exits. `REVIEW_ACTIONS.md` item 122
+  (low).
 - **A positional class pattern read any attribute its class named.** `case
   C(p):` binds `p` to the attribute named in `C.__match_args__`. Caller code
   cannot write a dunder, but `type()` takes one as a string key, so a class
@@ -130,10 +131,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `match` statements were accepted. `REVIEW_ACTIONS.md` item 123 (critical).
 - **`sage_wraps` copied a module's namespace onto a caller object.**
   `sage_wraps(lattice_polytope)(c)` put the module's imports on `c`, where no
-  module rule judged a read. The offered `sage_wraps` now refuses a module and
-  any non-default `assigned`/`updated`, and still writes decorators.
-  `functools.update_wrapper` and `wraps` are refused when read off a Sage
-  module. Present since `sage_wraps` was offered. `REVIEW_ACTIONS.md` item 124
+  module rule judged a read, and `updated=('__globals__',)` merged a Sage
+  module's globals, real `__builtins__` included, into the session namespace.
+  So did Sage's own decorators built on it (`specialize`, `options`, ...). The
+  worker now guards `functools.update_wrapper` itself, through which every
+  such copy goes: no module on either side, and no merge but `__dict__`. The
+  offered `sage_wraps` takes only its defaults and still writes decorators.
+  Present since `sage_wraps` was offered. `REVIEW_ACTIONS.md` item 124
   (critical).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for

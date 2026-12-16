@@ -1480,6 +1480,14 @@ _IMPORTED_NAMES = [
     # and any attribute named in `assigned`.
     "class C:\n    pass\nc = C()\nsage_wraps(lattice_polytope)(c)",
     "def f():\n    pass\nsage_wraps(f, assigned=('Popen',))",
+    # ... and so did Sage's own `sage_wraps`, which a star export binds, the
+    # decorators built on it, and the decorator it returns, which takes
+    # `updated` again: `__globals__` merged a module's globals into the session
+    # (first review of #364). `update_wrapper` itself refuses them now.
+    "from sage.structure.element import *\nclass C:\n    pass\nsage_wraps(lattice_polytope)(C())",
+    "from sage.structure.element import *\ndef g():\n    pass\n"
+    "sage_wraps(binomial)(g, updated=('__globals__',))",
+    "specialize(1)(lattice_polytope)",
 ]
 
 
@@ -1639,6 +1647,7 @@ async def test_what_sages_databases_and_catalogs_offer_still_works():
         "match 'seven':\n    case str(s):\n        found = s\nfound": "'seven'",
         "def deco(f):\n    @sage_wraps(f)\n    def g(*a):\n        return f(*a)\n    return g\n"
         "@deco\ndef sq(n):\n    return n * n\nsq(3)": "9",
+        "specialize(5)(binomial)(2)": "10",
         "a = matrix(QQ, 2, [1, 2, 3, 4]).numpy(); (a.shape, int(a.sum()))": "((2, 2), 10)",
     }
     try:
@@ -1719,6 +1728,7 @@ async def test_sages_external_programs_still_work():
         # graphs on 4 vertices in part 0 of 2, as plain Sage does.
         "tuple(len(list(graphs.nauty_geng(f'4 {part}/2'))) for part in (0, 1))": "(11, 0)",
         "len(list(digraphs.nauty_directg(graphs.nauty_geng('3'))))": "16",
+        "len(list(digraphs.tournaments_nauty(4)))": "4",
         "len(list(posets(3)))": "5",
         "len(list(hypergraphs.nauty(2, 2)))": "4",
         "lattice_polytope.cross_polytope(3).npoints()": "7",

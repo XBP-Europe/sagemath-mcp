@@ -57,25 +57,33 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import Any
 
-# What Sage's mathematics starts. Not in it: the TeX toolchain, ImageMagick,
-# ffmpeg, Graphviz, pandoc, java (Jmol), compilers, SAT solvers, viewers, and
-# Sage's own `sage-*` scripts and package probes.
+# What Sage's mathematics starts: the executables Sage's own feature catalogue
+# declares for its mathematics (`sage.features.*`: nauty, 4ti2, TOPCOM, lrs,
+# cdd, LattE, ...) and those a sweep of its source found started directly. Not
+# in it: the TeX toolchain, ImageMagick, ffmpeg, Graphviz, pandoc, java (Jmol),
+# compilers, SAT solvers, viewers, and Sage's own `sage-*` scripts and probes.
 _PROGRAMS = re.compile(
     "|".join(
         (
-            # nauty: graphs.nauty_*, digraphs.nauty_directg, posets, hypergraphs
-            r"geng|gengL|genbg|genbgL|genktreeg|gentreeg|directg|genposetg",
+            # nauty, under the prefix a distribution may give it
+            # (SAGE_NAUTY_BINS_PREFIX): graphs.nauty_*, digraphs (tournaments,
+            # directg), posets, hypergraphs
+            r"(?:nauty-)?(?:geng|gengL|genbg|genbgL|gentourng|genktreeg|gentreeg"
+            r"|directg|genposetg|converseg)",
             # planar graphs, fullerenes, fusenes
             r"plantri|buckygen|benzene",
             # PALP in each dimension: lattice polytopes, the PALP database
             r"(?:poly|nef|class|cws|mori)(?:-\d+d)?\.x",
-            # L-functions; Groebner fans; cdd, lrs and LattE for polyhedra
-            r"lcalc|sympow|gfan(?:_[a-z]+)?|cddexec|cddexec_gmp|lrs|lrsnash|count|integrate",
+            # L-functions; Groebner fans
+            r"lcalc|sympow|gfan(?:_[a-z]+)?",
+            # polyhedra: cdd, lrs, LattE, TOPCOM (triangulations)
+            r"cddexec|cddexec_gmp|lrs|lrsnash|redund|count|integrate|points2[a-z]+",
             # 4ti2 (sandpiles, toric ideals)
             r"zsolve|markov|groebner|hilbert|graver|ppi|circuits|minimize|normalform|qsolve|rays",
-            # msolve, flatter, CSDP's theta, GUAVA's wtdist, ECM, the quadratic
-            # sieve, Frobby, mwrank, Tachyon
-            r"msolve|flatter|theta|wtdist|ecm|qsieve|frobby|mwrank|tachyon",
+            # msolve, flatter, CSDP's theta, GUAVA's wtdist, ECM, Frobby, mwrank,
+            # Tachyon, the Rubik's cube solvers
+            r"msolve|flatter|theta|wtdist|ecm|frobby|mwrank|tachyon",
+            r"cu2|cubex|dikcube|mcube|optimal|size222",
             # interpreters Sage's own methods drive: Singular (some ideal
             # methods), GAP (libgap asks it for its kernel paths), gp, Maxima,
             # FriCAS, Giac, QEPCAD, polymake

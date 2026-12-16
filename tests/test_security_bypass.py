@@ -2979,3 +2979,21 @@ def test_a_positional_class_pattern_reads_nothing_unless_its_class_matches_itsel
 ) -> None:
     with pytest.raises(SecurityViolation, match="positional sub-patterns"):
         _validate(code)
+
+
+def test_a_rebound_builtin_is_seen_whatever_the_allowlist_setting() -> None:
+    """With the name allowlist off, `bound` is empty; the rebinding check must
+    not depend on it (first review of #364). Nor on this snippet alone: a name
+    the session rebound earlier counts too."""
+    from dataclasses import replace
+
+    relaxed = replace(SECURITY_POLICY, enforce_name_allowlist=False)
+    rebound = "int = type('C', (), {})\nmatch x:\n    case int(p):\n        pass"
+    with pytest.raises(SecurityViolation, match="positional sub-patterns"):
+        validate_module(ast.parse(rebound), code=rebound, policy=relaxed)
+    earlier = "match x:\n    case int(p):\n        pass"
+    for policy in (SECURITY_POLICY, relaxed):
+        with pytest.raises(SecurityViolation, match="positional sub-patterns"):
+            validate_module(ast.parse(earlier), code=earlier, policy=policy,
+                            extra_allowed_names={"int"})
+        validate_module(ast.parse(earlier), code=earlier, policy=policy)

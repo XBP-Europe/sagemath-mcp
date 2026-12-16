@@ -65,6 +65,13 @@ def test_sages_own_commands_are_admitted(gate: spawns._Gate, temporary: Path) ->
     assert _verdict(gate, ("subprocess.Popen", gfan)) is None
     spawn = ("/opt/sage/local/bin/geng", ["geng", "-c", "4"], {})
     assert _verdict(gate, ("os.posix_spawn", spawn)) is None
+    # Every nauty program Sage's feature declares, under a distribution's
+    # prefix too; TOPCOM through pexpect (first review of #364).
+    for program in ("gentourng", "nauty-geng", "nauty-gentourng", "converseg"):
+        command = f"/opt/sage/local/bin/{program} 4"
+        assert _verdict(gate, _shell(command, str(temporary))) is None, program
+    topcom = ("/opt/sage/local/bin/points2triangs", ["points2triangs", "--regular"], {})
+    assert _verdict(gate, ("os.exec", topcom)) is None
     assert _verdict(gate, ("os.system", ("sympow -moddeg",))) is None
 
 

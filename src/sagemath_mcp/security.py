@@ -383,6 +383,9 @@ class _ValidationContext:
     permitted_chain_nodes: set[int]
     called_names: set[int]
     injects_names: bool
+    # Every name the caller bound, this snippet or earlier, whatever the
+    # allowlist setting: `bound` is empty when the allowlist is off.
+    caller_bound: frozenset[str] = frozenset()
 
 
 def _refuse_import(node: ast.Import | ast.ImportFrom, ctx: _ValidationContext) -> None:
@@ -504,7 +507,9 @@ def _refuse_class_pattern_attributes(node: ast.MatchClass, ctx: _ValidationConte
         )
     cls = node.cls
     matches_itself = (
-        isinstance(cls, ast.Name) and cls.id in _SELF_MATCHING_TYPES and cls.id not in ctx.bound
+        isinstance(cls, ast.Name)
+        and cls.id in _SELF_MATCHING_TYPES
+        and cls.id not in ctx.caller_bound
     )
     if node.patterns and not matches_itself:
         _raise_violation(
@@ -1136,6 +1141,7 @@ def validate_module(
         permitted_chain_nodes=permitted_chain_nodes,
         called_names=called_names,
         injects_names=injects_names,
+        caller_bound=frozenset(extra_allowed_names) | frozenset(_bound_names(module)),
     )
 
     # One walk, and for each node only the rules for its type, in the order they

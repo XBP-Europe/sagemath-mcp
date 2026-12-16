@@ -7,6 +7,26 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-16
+
+**The process and file-write release.** Ordinary Sage objects let caller code
+reach past the worker. `G.tikz()` and a plot's matplotlib canvas wrote files
+wherever they were told, an external SAT solver ran any program the caller
+named, and `a.numpy().ctypes` handed out the `ctypes` module. Sage's SQL
+databases created files at chosen paths, and offered modules handed out what
+they had imported (`lattice_polytope.Popen` was `subprocess.Popen`).
+Generator frames reached the real builtins, positional class patterns and
+`sage_wraps` read or copied attributes past the dunder rule, and methods such
+as `graphs.nauty_geng(options)` and `poly_x(keys)` pasted caller text into
+`/bin/sh`. All nine were critical. The worker now judges every process it
+starts against the programs Sage's mathematics uses. It holds modules, frames
+and file-writing objects at the boundary, opens Sage's databases read-only,
+and keeps the session when code exits. Those refusals change what some calls
+return, which makes this a minor release. Tool names, schemas and descriptions
+are unchanged, and so are the generated code, the allowlists and the star
+exports. On SageMath 10.10's own doctests six more examples are refused than
+in 0.14.0, all writing files: 98.8781% are accepted, against 98.8797%.
+
 ### Security
 
 - **Objects and methods wrote files wherever caller code told them to.** `G.tikz()`

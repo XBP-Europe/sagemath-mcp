@@ -33,7 +33,12 @@ import math
 import textwrap
 import types
 
-from sagemath_mcp._sage_worker import _CALLER_SHIMS, _build_namespace, _restricted_builtins
+from sagemath_mcp._sage_worker import (
+    _CALLER_SHIMS,
+    _build_namespace,
+    _restricted_builtins,
+    _unguarded,
+)
 
 HEADER = '''"""The names caller code is allowed to read.
 
@@ -158,7 +163,8 @@ def main() -> int:
     rejected = {
         name: reason
         for name, value in sorted(caller_names.items())
-        if (reason := _classification_failure(name, value)) is not None
+        # `sage_wraps` is Sage's, behind the worker's guard (item 124).
+        if (reason := _classification_failure(name, _unguarded(value))) is not None
     }
     if rejected:
         listing = "\n".join(f"  {name}: {reason}" for name, reason in rejected.items())

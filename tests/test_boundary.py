@@ -995,6 +995,25 @@ def test_augmented_assignment_in_a_class_body_compiles() -> None:
     assert stats.Inner.tally == [5]
 
 
+def test_attribute_copiers_are_withheld_off_modules() -> None:
+    """`update_wrapper(c, m)`, `wraps` and Sage's `sage_wraps` copy attributes by
+    name, and by default a module's whole namespace, onto an object the caller
+    owns, where no module rule judges them (item 124). functools is a vetted
+    origin, so these three are named."""
+    module = types.ModuleType("sage.misc.all")
+    module.update_wrapper = functools.update_wrapper  # type: ignore[attr-defined]
+    module.wraps = functools.wraps  # type: ignore[attr-defined]
+    module.sage_wraps = _defined_in("sage.misc.decorators", "sage_wraps")  # type: ignore[attr-defined]
+    module.reduce = functools.reduce  # type: ignore[attr-defined]
+    for name in ("update_wrapper", "wraps", "sage_wraps"):
+        with pytest.raises(SecurityViolation, match="copies attributes by name"):
+            _run(f"m.{name}", m=module)
+    assert _run("total = m.reduce(lambda a, b: a + b, [1, 2, 3])", m=module)["total"] == 6
+    assert boundary.is_module(module) and boundary.is_module(LazyImport(module))
+    assert not boundary.is_module(functools.reduce)
+    assert not boundary.is_module(LazyImport(functools.reduce))
+
+
 def test_interface_helpers_are_withheld() -> None:
     """The namespace scrub treats `sage.interfaces` as dangerous; so do these
     rules (third review of #363)."""

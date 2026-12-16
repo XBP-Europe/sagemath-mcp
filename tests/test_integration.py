@@ -845,7 +845,7 @@ def test_the_allowlist_generator_classifies_this_sage_cleanly():
     import importlib.util
     from pathlib import Path
 
-    from sagemath_mcp._sage_worker import _build_namespace
+    from sagemath_mcp._sage_worker import _build_namespace, _unguarded
 
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location(
@@ -859,7 +859,7 @@ def test_the_allowlist_generator_classifies_this_sage_cleanly():
         name: reason
         for name, value in namespace.items()
         if not name.startswith("_") and name not in gen._CALLER_SHIMS
-        and (reason := gen._classification_failure(name, value)) is not None
+        and (reason := gen._classification_failure(name, _unguarded(value))) is not None
     }
     assert not rejected, (
         "the allowlist generator cannot classify these names as mathematics; "
@@ -1473,6 +1473,21 @@ _IMPORTED_NAMES = [
     "def g():\n    yield me.gi_frame.f_back\nme = g()\nnext(me)",
     "def h():\n    yield 1\nk = h()\nk.gi_frame.f_builtins",
     "IntegerRing.func_globals['__builtins__']",
+    # Item 123: a positional class pattern reads what `__match_args__` names,
+    # which a class built with `type()` sets; refused before anything runs.
+    "C = type('C', (), {})\nmatch lattice_polytope:\n    case C(p):\n        pass",
+    # Item 124: `sage_wraps` copied a module's namespace onto a caller object,
+    # and any attribute named in `assigned`.
+    "class C:\n    pass\nc = C()\nsage_wraps(lattice_polytope)(c)",
+    "def f():\n    pass\nsage_wraps(f, assigned=('Popen',))",
+    # ... and so did Sage's own `sage_wraps`, which a star export binds, the
+    # decorators built on it, and the decorator it returns, which takes
+    # `updated` again: `__globals__` merged a module's globals into the session
+    # (first review of #364). `update_wrapper` itself refuses them now.
+    "from sage.structure.element import *\nclass C:\n    pass\nsage_wraps(lattice_polytope)(C())",
+    "from sage.structure.element import *\ndef g():\n    pass\n"
+    "sage_wraps(binomial)(g, updated=('__globals__',))",
+    "specialize(1)(lattice_polytope)",
 ]
 
 
@@ -1627,8 +1642,109 @@ async def test_what_sages_databases_and_catalogs_offer_still_works():
         "M = matrix(QQ, 2, [1, 2, 3, 4]); M[0, 0] += 5; M[0, 1] *= 3; M.list()": "[6, 6, 3, 4]",
         "class B:\n    pass\nb = B(); b.n = 1; b.n += 2; b.n": "3",
         "class S:\n    c = {'n': 1}\n    c['n'] += 2\nS.c['n']": "3",
+        # What items 123 and 124 judge still works where it is ordinary.
+        # (`7` is preparsed to a Sage Integer, which `int(n)` does not match.)
+        "match 'seven':\n    case str(s):\n        found = s\nfound": "'seven'",
+        "def deco(f):\n    @sage_wraps(f)\n    def g(*a):\n        return f(*a)\n    return g\n"
+        "@deco\ndef sq(n):\n    return n * n\nsq(3)": "9",
+        "specialize(5)(binomial)(2)": "10",
         "a = matrix(QQ, 2, [1, 2, 3, 4]).numpy(); (a.shape, int(a.sum()))": "((2, 2), 10)",
     }
+    try:
+        for code, expected in cases.items():
+            result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, (code, result.result)
+    finally:
+        await session.shutdown()
+
+
+# Item 121: the worker judges every process start. Each refusal below names a
+# program that does not run either way: `desolve_mintides` first asks a shell
+# `command -v gcc` (Sage's own probe, before compiling and running C), and
+# geng's output file is in a directory that does not exist.
+_REFUSED_STARTS = {
+    "var('t x y X Y'); f(t, x, y, X, Y) = [X, Y, -x, -y]\n"
+    "desolve_mintides(f, [0.8, 0, 0, 1.2], 0, 0.2, 0.1)": "`command` is not one of",
+    "list(graphs.nauty_geng('3 /nonexistent-sagemcp-dir/out'))": "is not an option",
+}
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_the_worker_starts_only_sages_mathematics_programs():
+    session = SageSession("spawn-gate", SageSettings(force_python_worker=False))
+    try:
+        for code, reason in _REFUSED_STARTS.items():
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert refused.value.error_type == "RefusedProgram", (code, refused.value)
+            assert reason in str(refused.value), (code, str(refused.value))
+        # Item 122: an exit is an error in that call; the session goes on.
+        await session.evaluate("kept = 41", want_latex=False, capture_stdout=False)
+        with pytest.raises(SageEvaluationError) as exited:
+            await session.evaluate("raise SystemExit(2)", want_latex=False, capture_stdout=False)
+        assert exited.value.error_type == "SystemExit"
+        kept = await session.evaluate("kept + 1", want_latex=False, capture_stdout=False)
+        assert kept.result == "42"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_a_default_tikz_keeps_the_session():
+    """passagemath's `Graph.tikz()` defaults to dot2tex, which starts Graphviz's
+    `dot` (refused now) or calls `sys.exit(1)` where it is absent, which ended
+    the worker (items 121, 122). Monolithic Sage takes the tkz_graph path and
+    returns a picture. Either way the session keeps its variables."""
+    session = SageSession("tikz-default", SageSettings(force_python_worker=False))
+    try:
+        await session.evaluate("kept = 41", want_latex=False, capture_stdout=False)
+        try:
+            await session.evaluate(
+                "graphs.PathGraph(2).tikz()", want_latex=False, capture_stdout=False
+            )
+        except SageEvaluationError as error:
+            assert error.error_type in {"SystemExit", "RefusedProgram"}, error
+        kept = await session.evaluate("kept + 1", want_latex=False, capture_stdout=False)
+        assert kept.result == "42"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_sages_external_programs_still_work():
+    """The counterweight to item 121: nauty, PALP, lcalc, sympow and gfan run
+    as Sage runs them. A fresh worker, so the first sympow call also meets
+    Sage's package-system probes, which the gate refuses and Sage survives."""
+    from sagemath_mcp._artifacts import IS_PASSAGEMATH
+
+    session = SageSession("spawn-maths", SageSettings(force_python_worker=False))
+    cases = {
+        "EllipticCurve('11a').lseries().zeros(2)": "[6.36261390, 8.60353962]",
+        "len(list(graphs.nauty_geng('3')))": "4",
+        # nauty's res/mod, a relative path to the gate: geng puts all eleven
+        # graphs on 4 vertices in part 0 of 2, as plain Sage does.
+        "tuple(len(list(graphs.nauty_geng(f'4 {part}/2'))) for part in (0, 1))": "(11, 0)",
+        "len(list(digraphs.nauty_directg(graphs.nauty_geng('3'))))": "16",
+        "len(list(digraphs.tournaments_nauty(4)))": "4",
+        "len(list(posets(3)))": "5",
+        "len(list(hypergraphs.nauty(2, 2)))": "4",
+        "lattice_polytope.cross_polytope(3).npoints()": "7",
+        "len(lattice_polytope.cross_polytope(3).nef_partitions())": "5",
+        "lattice_polytope.cross_polytope(3).polar().nvertices()": "8",
+        "len(lattice_polytope.cross_polytope(2).poly_x('e')) > 0": "True",
+    }
+    if not IS_PASSAGEMATH:
+        # passagemath 10.8.16 ships neither `sage.lfunctions.sympow` nor
+        # `sage.rings.polynomial.groebner_fan`.
+        cases |= {
+            "EllipticCurve('11a').analytic_rank(algorithm='sympow')": "0",
+            "EllipticCurve('11a').modular_degree(algorithm='sympow')": "1",
+            "R.<x, y> = PolynomialRing(QQ, order='lex'); "
+            "len(R.ideal([x^2 - y]).groebner_fan().reduced_groebner_bases())": "2",
+        }
     try:
         for code, expected in cases.items():
             result = await session.evaluate(code, want_latex=False, capture_stdout=False)

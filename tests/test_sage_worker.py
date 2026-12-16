@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -168,6 +169,262 @@ def test_an_augmented_assignment_last_is_still_a_statement(monkeypatch):
         assert response["ok"] is True, response
         assert response["result_type"] == "statement" and response["result"] is None
     assert namespace["d"] == {"a": 2} and namespace["b"].n == 2
+
+
+def test_an_exit_is_an_error_and_the_session_survives(monkeypatch):
+    """`raise SystemExit`, or a library's `sys.exit`, ended the worker and the
+    session with it (REVIEW_ACTIONS 122)."""
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    namespace = _sage_worker._build_namespace()
+    assert _sage_worker._execute("kept = 41", False, False, namespace)["ok"] is True
+    for code, shown in (("raise SystemExit", "None"), ("raise SystemExit(3)", "3")):
+        response = _sage_worker._execute(code, False, False, namespace)
+        assert response["ok"] is False and response["error"]["type"] == "SystemExit"
+        assert f"(SystemExit {shown})" in response["error"]["message"]
+        assert "variables are kept" in response["error"]["message"]
+    assert _sage_worker._execute("kept + 1", False, False, namespace)["result"] == "42"
+
+
+def test_no_raise_of_any_kind_ends_the_session(monkeypatch):
+    """`GeneratorExit`, a bare `BaseException` and a `BaseExceptionGroup` got
+    past every handler and ended the worker (second review of #364)."""
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    namespace = _sage_worker._build_namespace()
+    assert _sage_worker._execute("kept = 41", False, False, namespace)["ok"] is True
+    for code, kind in (
+        ("raise GeneratorExit", "GeneratorExit"),
+        ("raise BaseException('odd')", "BaseException"),
+        ("raise BaseExceptionGroup('g', [KeyboardInterrupt()])", "BaseExceptionGroup"),
+    ):
+        response = _sage_worker._execute(code, False, False, namespace)
+        assert response["ok"] is False and response["error"]["type"] == kind, response
+    assert _sage_worker._execute("kept + 1", False, False, namespace)["result"] == "42"
+
+
+def test_what_escapes_execute_costs_one_call(monkeypatch):
+    """The main loop's last resort: an interrupt while a snippet is
+    validated, say, is an error for that call and the loop goes on."""
+    from sagemath_mcp import _sage_worker
+
+    calls: list[str] = []
+
+    def escaping(**kwargs):
+        calls.append(kwargs["code"])
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return {"ok": True, "result": "2"}
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    monkeypatch.setattr(_sage_worker, "_execute", escaping)
+    frames = [
+        json.dumps({"type": "execute", "id": "1", "code": "1+1"}),
+        json.dumps({"type": "execute", "id": "2", "code": "1+1"}),
+        json.dumps({"type": "shutdown", "id": "3"}),
+    ]
+    monkeypatch.setattr(_sage_worker.sys, "stdin", io.StringIO("\n".join(frames) + "\n"))
+    captured = io.StringIO()
+    monkeypatch.setattr(_sage_worker.sys, "stdout", captured)
+    assert _sage_worker._main() == 0
+    first, second, last = (json.loads(line) for line in captured.getvalue().splitlines())
+    assert first["id"] == "1" and first["error"]["type"] == "KeyboardInterrupt"
+    assert second["id"] == "2" and second["result"] == "2" and last == {"ok": True, "id": "3"}
+
+
+def test_an_error_that_cannot_be_shown_still_keeps_the_session(monkeypatch):
+    """Formatting an error runs caller code; an exit raised there left the
+    worker (first review of #364). A fixed message is given instead."""
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    namespace = _sage_worker._build_namespace()
+    setup = (
+        "kept = 41\n"
+        "def boom(self):\n    raise SystemExit(9)\n"
+        "Loud = type('Loud', (), {'__repr__': boom, '__str__': boom})\n"
+        "Odd = type('Odd', (Exception,), {'__str__': boom})"
+    )
+    assert _sage_worker._execute(setup, False, False, namespace)["ok"] is True
+    exited = _sage_worker._execute("raise SystemExit(Loud())", False, False, namespace)
+    assert exited["error"]["type"] == "SystemExit"
+    assert "(SystemExit a value that cannot be shown)" in exited["error"]["message"]
+    odd = _sage_worker._execute("raise Odd()", False, False, namespace)
+    assert odd["error"] == {
+        "type": "Odd", "message": "Odd (its message could not be shown)", "traceback": "",
+    }
+    assert _sage_worker._execute("kept + 1", False, False, namespace)["result"] == "42"
+
+
+def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_path):
+    """The real hook and chdir would outlive this test process, so both are
+    recorded instead (REVIEW_ACTIONS 121)."""
+    from sagemath_mcp import _sage_worker, spawns
+
+    moves: list[str] = []
+    installs: list[list[str]] = []
+    guarded: list[list[object]] = []
+    monkeypatch.setattr(_sage_worker.os, "chdir", moves.append)
+    monkeypatch.setattr(spawns, "install", installs.append)
+    monkeypatch.setattr(_sage_worker, "_guard_attribute_copiers", guarded.append)
+    monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    _sage_worker._harden_process()
+    workspace = _sage_worker._WORKSPACE
+    assert workspace is not None and moves == [workspace.name]
+    assert os.path.dirname(workspace.name) == str(tmp_path) and installs == [[workspace.name]]
+    assert os.path.basename(workspace.name).startswith("sagemath-mcp-worker-")
+    assert len(guarded) == 1 and sys.modules["sys"] in guarded[0]
+    workspace.cleanup()
+
+    # With Sage, its own temporary directory too: PALP's files are there.
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", False)
+    sage_base = SimpleNamespace(name="/tmp/sage_base")
+    fake = types.ModuleType("sage.misc.temporary_file")
+    fake.TMP_DIR_FILENAME_BASE = sage_base  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sage.misc.temporary_file", fake)
+    assert _sage_worker._sage_temporary_directory() == ["/tmp/sage_base"]
+    del fake.TMP_DIR_FILENAME_BASE  # type: ignore[attr-defined]
+    assert _sage_worker._sage_temporary_directory() == []
+
+    order: list[str] = []
+    monkeypatch.setattr(_sage_worker, "_build_namespace", lambda: order.append("namespace") or {})
+    monkeypatch.setattr(_sage_worker, "_harden_process", lambda: order.append("harden"))
+    monkeypatch.setattr(_sage_worker.sys, "stdin", io.StringIO(""))
+    assert _sage_worker._main(harden=True) == 0
+    assert order == ["namespace", "harden"]
+
+
+def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch):
+    """The startup code first ran before the worker moved into its private
+    directory and installed the process gate. A reset runs it again in the
+    directory it ran in, under the gate, so it binds fresh objects; if it
+    cannot run there now, what it bound the first time is reused (first and
+    second reviews of #364)."""
+    from sagemath_mcp import _sage_worker
+
+    runs: list[str] = []
+    refuse = False
+
+    def counting_exec(code, namespace):
+        runs.append(code)
+        if refuse:
+            raise PermissionError("refused by the gate")
+        exec(code, namespace)  # the test's own startup code
+
+    moves: list[str] = []
+    monkeypatch.setattr(_sage_worker, "exec", counting_exec, raising=False)
+    monkeypatch.setattr(_sage_worker.os, "chdir", moves.append)
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", False)
+    monkeypatch.setattr(_sage_worker, "STARTUP_CODE", "fresh = []")
+    monkeypatch.setattr(_sage_worker, "_STARTUP_NAMESPACE", None)
+    monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
+    monkeypatch.setattr(_sage_worker, "_STARTUP_DIRECTORY", "/where/it/started")
+    first = _sage_worker._build_namespace()
+    assert runs == ["fresh = []"] and moves == []
+
+    monkeypatch.setattr(_sage_worker, "_WORKSPACE", SimpleNamespace(name="/private"))
+    again = _sage_worker._build_namespace()
+    assert runs == ["fresh = []"] * 2 and moves == ["/where/it/started", "/private"]
+    assert again["fresh"] == [] and again["fresh"] is not first["fresh"]
+
+    refuse = True
+    fallback = _sage_worker._build_namespace()
+    assert runs == ["fresh = []"] * 3 and moves[-2:] == ["/where/it/started", "/private"]
+    assert fallback["fresh"] is first["fresh"]
+    assert fallback["__builtins__"] is not __builtins__  # restricted, as after a run
+
+
+def test_sage_wraps_copies_only_a_routines_metadata(monkeypatch):
+    """`sage_wraps(module)(c)` copied the module's namespace onto `c`, and a
+    custom `assigned` copied any attribute by name (item 124). The shim keeps
+    the decorator use and refuses both."""
+    import functools
+
+    from sagemath_mcp import _sage_worker
+
+    def real(wrapped, assigned=functools.WRAPPER_ASSIGNMENTS, updated=functools.WRAPPER_UPDATES):
+        return functools.partial(functools.update_wrapper, wrapped=wrapped,
+                                 assigned=assigned, updated=updated)
+
+    monkeypatch.setattr(_sage_worker, "_SAGE_WRAPS", None)
+    namespace = {"sage_wraps": real}
+    _sage_worker._capture_sage_wraps(namespace)
+    _sage_worker._capture_sage_wraps({"sage_wraps": _sage_worker._guarded_sage_wraps})
+    assert _sage_worker._SAGE_WRAPS is real
+    # The allowlist generator classifies Sage's function, not the guard.
+    assert _sage_worker._unguarded(_sage_worker._guarded_sage_wraps) is real
+    assert _sage_worker._unguarded(real) is real
+    _sage_worker._install_caller_shims(namespace)
+    assert namespace["sage_wraps"] is _sage_worker._guarded_sage_wraps
+
+    def square(n):
+        """Square n."""
+        return n * n
+
+    def wrapper(*args):
+        return square(*args)
+
+    wrapped = _sage_worker._guarded_sage_wraps(square)(wrapper)
+    assert wrapped(3) == 9 and wrapped.__doc__ == "Square n." and wrapped.__name__ == "square"
+    # The decorator it returns takes the wrapper and nothing else: Sage's own
+    # takes `assigned` and `updated` again (first review of #364).
+    with pytest.raises(TypeError):
+        _sage_worker._guarded_sage_wraps(square)(wrapper, updated=("__globals__",))
+    with pytest.raises(SecurityViolation, match="module"):
+        _sage_worker._guarded_sage_wraps(types.ModuleType("sage.geometry.lattice_polytope"))
+    for keywords in ({"assigned": ("Popen",)}, {"updated": ()}):
+        with pytest.raises(SecurityViolation, match="default"):
+            _sage_worker._guarded_sage_wraps(square, **keywords)
+
+    # Without Sage there is no sage_wraps to guard, and nothing is installed.
+    monkeypatch.setattr(_sage_worker, "_SAGE_WRAPS", None)
+    bare: dict[str, object] = {}
+    _sage_worker._install_caller_shims(bare)
+    assert "sage_wraps" not in bare
+    guard = _sage_worker._guarded_sage_wraps
+    assert _sage_worker._unguarded(guard) is guard
+
+
+def test_update_wrapper_copies_nothing_from_or_onto_a_module(monkeypatch):
+    """Every copy by name goes through `update_wrapper`: `functools.wraps`,
+    Sage's `sage_wraps` and the decorators built on it. The guard refuses a
+    module on either side and any merge but `__dict__` (first review of #364)."""
+    import functools
+
+    from sagemath_mcp import _sage_worker
+
+    guard = _sage_worker._guarded_update_wrapper
+    module = types.ModuleType("sage.geometry.lattice_polytope")
+
+    def source():
+        """Doc."""
+
+    def target():
+        pass
+
+    for wrapper, wrapped in ((target, module), (module, source)):
+        with pytest.raises(SecurityViolation, match="module"):
+            guard(wrapper, wrapped)
+    with pytest.raises(SecurityViolation, match="__dict__"):
+        guard(target, source, updated=("__globals__",))
+    assert guard(target, source) is target and target.__doc__ == "Doc."
+    assert guard(target, source, assigned=("__name__",), updated=()) is target
+
+    # Installed over functools' own and over each loaded module's copy of it.
+    monkeypatch.setattr(functools, "update_wrapper", functools.update_wrapper)
+    holder = types.ModuleType("sage.misc.decorators")
+    holder.update_wrapper = _sage_worker._UPDATE_WRAPPER  # type: ignore[attr-defined]
+    other = types.ModuleType("sage.misc.other")
+    other.update_wrapper = len  # type: ignore[attr-defined]
+    _sage_worker._guard_attribute_copiers([holder, other, None])
+    assert functools.update_wrapper is guard and holder.update_wrapper is guard
+    assert other.update_wrapper is len
+    with pytest.raises(SecurityViolation, match="module"):
+        functools.wraps(module)(target)
 
 
 def test_main_returns_zero_on_exhausted_input(monkeypatch):

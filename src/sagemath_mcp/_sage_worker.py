@@ -12,14 +12,16 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import traceback
-from collections.abc import Callable
+import types
+from collections.abc import Callable, Iterable
 from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import quote
 
-from sagemath_mcp import boundary, scrub_catalog
+from sagemath_mcp import boundary, scrub_catalog, spawns
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
 from sagemath_mcp.policy import SECURITY_POLICY, SecurityViolation, trusted_policy
@@ -40,6 +42,12 @@ STARTUP_CODE = os.getenv("SAGEMATH_MCP_STARTUP", "from sage.all import *")
 
 
 _STARTUP_ERROR: str | None = None
+# What the startup code bound, for a reset after the worker hardened itself.
+_STARTUP_NAMESPACE: dict[str, Any] | None = None
+# The private working directory `_harden_process` moves into; None until then.
+_WORKSPACE: tempfile.TemporaryDirectory[str] | None = None
+# Where the worker started, and so where its startup code first ran.
+_STARTUP_DIRECTORY = os.getcwd()
 
 # Names the caller bound in code that passed validation.
 #
@@ -130,10 +138,120 @@ _CALLER_SHIMS: dict[str, Any] = {
 _OFFERED_SHIM_NAMES: frozenset[str] = frozenset({"set_verbose"})
 
 
+# Sage's own `sage_wraps`, kept at startup for the guarded one below to call.
+_SAGE_WRAPS: Callable[..., Any] | None = None
+
+
+def _guarded_sage_wraps(
+    wrapped: Any,
+    assigned: Any = functools.WRAPPER_ASSIGNMENTS,
+    updated: Any = functools.WRAPPER_UPDATES,
+) -> Any:
+    """Sage's `sage_wraps`, copying only what it copies by default, and never
+    from a module (REVIEW_ACTIONS 124).
+
+    `functools.update_wrapper` reads each name in *assigned* off *wrapped* and
+    merges each dict in *updated* into the wrapper:
+    `sage_wraps(lattice_polytope)(c)` put the module's whole namespace,
+    `Popen` included, on an object the caller owns, and `assigned=('Popen',)`
+    named one attribute outright. Decorating a function is what it is for.
+    """
+    if (
+        tuple(assigned) != functools.WRAPPER_ASSIGNMENTS
+        or tuple(updated) != functools.WRAPPER_UPDATES
+    ):
+        raise SecurityViolation(
+            "sage_wraps copies only the attributes it copies by default (the name, "
+            "docstring, module and annotations, and the function's own dict); "
+            "leave assigned and updated out."
+        )
+    if boundary.is_module(wrapped):
+        raise SecurityViolation(
+            "sage_wraps cannot wrap a module: it would copy the module's names onto "
+            "your function. Wrap the function you are decorating."
+        )
+    decorate = cast(Callable[..., Any], _SAGE_WRAPS)(wrapped)
+
+    def wrap(wrapper: Any) -> Any:
+        """Sage's decorator, with only the wrapper left to the caller: it also
+        takes `assigned` and `updated` (first review of #364)."""
+        return decorate(wrapper)
+
+    return wrap
+
+
+# functools' own `update_wrapper`, for the guarded one to call.
+_UPDATE_WRAPPER = functools.update_wrapper
+
+
+def _guarded_update_wrapper(
+    wrapper: Any,
+    wrapped: Any,
+    assigned: Any = functools.WRAPPER_ASSIGNMENTS,
+    updated: Any = functools.WRAPPER_UPDATES,
+) -> Any:
+    """`functools.update_wrapper`, never from or onto a module, and merging no
+    dict but `__dict__` (REVIEW_ACTIONS 124).
+
+    Every copy of attributes by name comes here: `functools.wraps`, Sage's
+    `sage_wraps`, the decorators Sage builds on it (`specialize`, `options`,
+    `rename_keyword`, ...), and a tool fragment's `sage_wraps`, which is
+    Sage's own. A module as *wrapped* put the module's namespace on an object
+    the caller owns, and `updated=('__globals__',)` merged a Sage module's
+    globals, real `__builtins__` included, into the session namespace (first
+    review of #364).
+    """
+    if boundary.is_module(wrapped) or boundary.is_module(wrapper):
+        raise SecurityViolation(
+            "A wrapper cannot copy attributes from or onto a module: that copies the "
+            "module's names. Wrap the function you are decorating."
+        )
+    updated = tuple(updated)
+    if any(name != "__dict__" for name in updated):
+        raise SecurityViolation(
+            "A wrapper merges only the wrapped function's own __dict__; leave "
+            "updated out."
+        )
+    return _UPDATE_WRAPPER(wrapper, wrapped, assigned, updated)
+
+
+def _guard_attribute_copiers(modules: Iterable[Any]) -> None:
+    """Route every `update_wrapper` the process calls through the guard:
+    functools' own (which `functools.wraps` calls) and each loaded module's
+    copy of it, such as `sage.misc.decorators`' (which `sage_wraps` calls).
+    A module imported later takes functools' attribute, which is the guard."""
+    functools.update_wrapper = _guarded_update_wrapper
+    for module in modules:
+        if isinstance(module, types.ModuleType):
+            namespace = vars(module)
+            if namespace.get("update_wrapper") is _UPDATE_WRAPPER:
+                namespace["update_wrapper"] = _guarded_update_wrapper
+
+
+def _unguarded(value: Any) -> Any:
+    """Sage's own value behind a guard the worker put over it, so the allowlist
+    generator classifies what the name is rather than this package's guard."""
+    if value is _guarded_sage_wraps and _SAGE_WRAPS is not None:
+        return _SAGE_WRAPS
+    return value
+
+
+def _capture_sage_wraps(ns: dict[str, Any]) -> None:
+    """Keep Sage's `sage_wraps` the first time the namespace has it."""
+    global _SAGE_WRAPS
+    real = ns.get("sage_wraps")
+    if _SAGE_WRAPS is None and callable(real) and real is not _guarded_sage_wraps:
+        _SAGE_WRAPS = real
+
+
 def _install_caller_shims(ns: dict[str, Any]) -> None:
-    """Put the caller shims back after a scrub has removed them."""
+    """Put the caller shims back after a scrub has removed them, and the
+    guarded `sage_wraps` over Sage's, which every trusted call's prelude
+    imports again."""
     for name, shim in _CALLER_SHIMS.items():
         ns[name] = shim
+    if _SAGE_WRAPS is not None:
+        ns["sage_wraps"] = _guarded_sage_wraps
 
 
 def _auto_declarable_symbols(
@@ -284,7 +402,7 @@ def _build_namespace() -> dict[str, Any]:
     # preload statement so sessions can bootstrap Sage or the lightweight math
     # shim used during testing. By seeding __builtins__ explicitly we avoid
     # inheriting ambient globals from the worker process.
-    global _STARTUP_ERROR
+    global _STARTUP_ERROR, _STARTUP_NAMESPACE
     ns: dict[str, Any] = {"__builtins__": __builtins__}
     # Sage's `inject_variable` -- and through it `inject_shorthands` and every
     # other route into "the main global namespace" -- writes to
@@ -296,13 +414,25 @@ def _build_namespace() -> dict[str, Any]:
     # exactly this to its test namespace (`sage/doctest/forker.py`).
     ns["__name__"] = "__main__"
     preload = "from math import *" if PURE_PYTHON else STARTUP_CODE
-    if preload:
+    if preload and _WORKSPACE is not None and _STARTUP_NAMESPACE is not None:
+        # A reset in a hardened worker. The startup code first ran before
+        # `_harden_process` moved into the private directory and installed the
+        # process gate. It runs again where it ran then, so a relative path
+        # means what it meant, and under the gate, which never steps aside. If
+        # it cannot run there now (it starts a program the gate refuses), what
+        # it bound the first time is reused, so the session still works
+        # (first and second reviews of #364).
+        if not _run_startup_again(preload, ns):
+            ns.clear()
+            ns.update(_STARTUP_NAMESPACE)
+    elif preload:
         try:
             # The preload needs real builtins: importing sage.all uses
             # __import__, open and more. Restrict only afterwards, so user code
             # never sees them.
             exec(preload, ns)  # noqa: S102 - the server's own startup code, not a caller's
             _STARTUP_ERROR = None
+            _STARTUP_NAMESPACE = dict(ns)
         except Exception as exc:
             _STARTUP_ERROR = f"Startup code failed: {exc}"
             print(
@@ -311,6 +441,7 @@ def _build_namespace() -> dict[str, Any]:
             )
     ns["__builtins__"] = _restricted_builtins()
     if not PURE_PYTHON:
+        _capture_sage_wraps(ns)
         _secure_pari()
         _install_guarded_sage_eval()
         _refuse_external_sat_solvers()
@@ -854,20 +985,41 @@ def _error_payload(
     values_called: Callable[[BaseException], list[tuple[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """The failure response for *exc*: type, message (with a hint when one is
-    known), traceback and whatever stdout was produced before it."""
-    message = str(exc)
-    hint = _hint_for(exc, values_called)
-    if hint:
-        message = f"{message}. Hint: {hint}."
-    return {
-        "ok": False,
-        "stdout": stdout_value,
-        "error": {
-            "type": exc.__class__.__name__,
-            "message": message,
-            "traceback": traceback.format_exc(),
-        },
-    }
+    known), traceback and whatever stdout was produced before it.
+
+    Building it runs caller code: an exception's `__str__`, its class's name,
+    the values a hint reads. Whatever that raises, `SystemExit` included,
+    would leave the worker and the session with it (first review of #364), so
+    a failure here gives a plain message instead.
+    """
+    try:
+        message = str(exc)
+        hint = _hint_for(exc, values_called)
+        if hint:
+            message = f"{message}. Hint: {hint}."
+        return {
+            "ok": False,
+            "stdout": stdout_value,
+            "error": {
+                "type": exc.__class__.__name__,
+                "message": message,
+                "traceback": traceback.format_exc(),
+            },
+        }
+    except BaseException:  # caller code can raise anything here
+        name = _type_name(type(exc))
+        return {
+            "ok": False,
+            "stdout": stdout_value,
+            "error": {"type": name, "message": f"{name} (its message could not be shown)",
+                      "traceback": ""},
+        }
+
+
+def _type_name(cls: type) -> str:
+    """*cls*'s name, read with `type`'s own descriptor: a metaclass cannot
+    replace it with code."""
+    return str(vars(type)["__name__"].__get__(cls))
 
 
 def _format_result(value: Any) -> str:
@@ -1337,12 +1489,31 @@ def _execute(
                 "traceback": "",
             },
         }
+    except SystemExit as exc:
+        # Also a BaseException. `raise SystemExit` in caller code, or a library
+        # calling `sys.exit` (dot2tex does when Graphviz is missing), ended the
+        # worker and the session's variables with it (REVIEW_ACTIONS 122).
+        payload = _error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
+        try:
+            code = repr(exc.code)
+        except BaseException:  # the exit value is caller code too
+            code = "a value that cannot be shown"
+        payload["error"]["message"] = (
+            f"The code exited (SystemExit {code}); the worker keeps running "
+            "and the session's variables are kept."
+        )
+        return payload
     except Exception as exc:
         return _error_payload(
             exc,
             stdout_buffer.getvalue() if stdout_buffer else "",
             lambda error: _values_called(error, (compiled.prefix, compiled.tail), namespace),
         )
+    except BaseException as exc:
+        # The rest of the family: `raise GeneratorExit`, `raise BaseException()`,
+        # a BaseExceptionGroup, raised by caller code or a library. None is a
+        # reason to end the session (second review of #364).
+        return _error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
 
 
     finally:
@@ -1419,8 +1590,53 @@ def _read_frame(line: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None
     return message, None
 
 
-def _main() -> int:
+def _harden_process() -> None:
+    """Run in a private directory, and judge every process start (item 121).
+
+    `spawns` admits only Sage's mathematics programs, with plain options and
+    paths inside the temporary directory; a file name with no `/` lands in the
+    working directory, which is now this private one rather than wherever the
+    server was started. Called once, after the first namespace is built
+    (importing Sage starts programs of its own), and only by the worker
+    process: an audit hook cannot be removed, so tests must never install one.
+    """
+    global _WORKSPACE, _STARTUP_DIRECTORY
+    _STARTUP_DIRECTORY = os.getcwd()
+    _WORKSPACE = tempfile.TemporaryDirectory(prefix="sagemath-mcp-worker-")
+    os.chdir(_WORKSPACE.name)
+    spawns.install([_WORKSPACE.name, *_sage_temporary_directory()])
+    _guard_attribute_copiers(list(sys.modules.values()))
+
+
+def _run_startup_again(preload: str, ns: dict[str, Any]) -> bool:
+    """Run the startup code in the directory it first ran in; False if it
+    cannot run there now."""
+    try:
+        os.chdir(_STARTUP_DIRECTORY)
+        exec(preload, ns)  # noqa: S102 - the server's own startup code, not a caller's
+        return True
+    except Exception:
+        return False
+    finally:
+        os.chdir(cast(tempfile.TemporaryDirectory, _WORKSPACE).name)
+
+
+def _sage_temporary_directory() -> list[str]:
+    """Sage's own temporary directory, where `tmp_filename()` puts PALP's
+    input and output; none without Sage, or if a Sage moves it."""
+    if PURE_PYTHON:
+        return []
+    try:
+        temporary_file: Any = importlib.import_module("sage.misc.temporary_file")
+        return [str(temporary_file.TMP_DIR_FILENAME_BASE.name)]
+    except (ImportError, AttributeError):
+        return []
+
+
+def _main(*, harden: bool = False) -> int:
     namespace = _build_namespace()
+    if harden:
+        _harden_process()
     while True:
         try:
             raw = sys.stdin.readline()
@@ -1440,15 +1656,21 @@ def _main() -> int:
         msg_id = message.get("id")
 
         if msg_type == "execute":
-            response = _execute(
-                code=message["code"],
-                want_latex=bool(message.get("want_latex", False)),
-                capture_stdout=bool(message.get("capture_stdout", True)),
-                namespace=namespace,
-                trusted=bool(message.get("trusted", False)),
-                stream_id=msg_id if message.get("stream") else None,
-                lost=message.get("lost"),
-            )
+            try:
+                response = _execute(
+                    code=message["code"],
+                    want_latex=bool(message.get("want_latex", False)),
+                    capture_stdout=bool(message.get("capture_stdout", True)),
+                    namespace=namespace,
+                    trusted=bool(message.get("trusted", False)),
+                    stream_id=msg_id if message.get("stream") else None,
+                    lost=message.get("lost"),
+                )
+            except BaseException as exc:
+                # The last resort: whatever gets past `_execute`'s own handlers,
+                # such as an interrupt while a snippet is validated, costs this
+                # call, not the session (second review of #364).
+                response = _error_payload(exc, "")
             names = _caller_names(namespace)
             response.update(names)
             response["id"] = msg_id
@@ -1479,4 +1701,4 @@ def _main() -> int:
 
 if __name__ == "__main__":  # pragma: no cover - CLI entrypoint
     _shield_protocol_stream()
-    sys.exit(_main())
+    sys.exit(_main(harden=True))

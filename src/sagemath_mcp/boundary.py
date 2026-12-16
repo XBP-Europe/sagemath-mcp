@@ -162,6 +162,15 @@ _VETTED_ORIGINS = frozenset({
     "collections", "warnings", "_warnings", "ppl",
 })
 
+# Functions that copy attributes from one object onto another by name, and by
+# default a module's whole namespace: `update_wrapper(c, m)` put `m`'s imports
+# on `c`, where a read is no longer one off a module (item 124). functools is
+# vetted, so these are named; Sage's `sage_wraps` calls them.
+_ATTRIBUTE_COPIERS = frozenset({
+    ("functools", "update_wrapper"), ("functools", "wraps"),
+    ("sage.misc.decorators", "sage_wraps"),
+})
+
 # Why each kind is withheld, and what to use instead. The subject of a refusal
 # says what was refused; the advice is the part that ends the exchange.
 _WHY: dict[str, str] = {
@@ -337,6 +346,13 @@ def _resolved(proxy: Any) -> Any:
         return proxy
 
 
+def is_module(value: Any) -> bool:
+    """Is *value* a module, or a lazy-import proxy that stands for one?"""
+    if _verdict(value) is _LAZY:
+        value = _resolved(value)
+    return isinstance(value, types.ModuleType)
+
+
 def _classify(cls: type) -> Any:
     """The verdict for values of type *cls*, computed once and cached."""
     verdict: Any = _INTERNAL_TYPES.get(cls, _CLEAN)
@@ -412,6 +428,8 @@ def _withheld_origin(value: Any) -> str | None:
         origin, routine = _MODULE_OF(type(value)), False
     if not isinstance(origin, str):
         return "an unknown module"
+    if routine and (origin, getattr(value, "__qualname__", None)) in _ATTRIBUTE_COPIERS:
+        return f"{origin}, and it copies attributes by name"
     top = origin.partition(".")[0]
     if top == "sage":
         return origin if _dangerous(origin) else None

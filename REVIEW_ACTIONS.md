@@ -7564,3 +7564,264 @@ counterweight in `test_what_sages_databases_and_catalogs_offer_still_works`.
 ### Status
 
 Fixed 2026-12-15.
+
+## 121. Methods of offered objects passed caller text to a shell — critical — DONE
+
+### What was wrong
+
+Sage runs external programs for some of its mathematics, and several of the
+functions that do so build a `/bin/sh -c` command by pasting in a string
+argument:
+
+- `graphs.nauty_geng(options)`, `nauty_genbg`, `nauty_genktreeg`,
+  `digraphs.nauty_directg(..., options)`, `hypergraphs.nauty(..., options)`
+  and `graphs.planar_graphs` (plantri): the program path is quoted and the
+  options are not.
+- `LatticePolytope.poly_x(keys)` and `nef_x(keys)`, through
+  `sage.geometry.lattice_polytope._palp(command, ...)`, which resolves the
+  PALP program safely and pastes the rest of `command` into
+  `"%s <%s >%s"`, run with `shell=True`.
+- `lcalc(args)` and `sympow(args)`, "the complete command-line interface",
+  which run `os.popen('lcalc %s' % args)`.
+- `latex.check_file(name)` (`kpsewhich %s`, already refused by name) and
+  `SQLDatabase.save(filename)` (`os.system('cp ...')`, refused by the `save`
+  prefix).
+
+All of `graphs`, `digraphs`, `hypergraphs`, `lattice_polytope`, `lcalc` and
+`sympow` are offered, and none of the method names is one the validator
+knows. Item 119's origin check passes these functions, because they are
+defined in ordinary Sage modules. Raised by the third automated review of #363
+for PALP; a sweep of Sage's source (`shell=True`, `os.system`, `os.popen`)
+found the rest.
+
+Verified by reading the source, and by logging (an audit hook that blocked
+nothing) the commands Sage's documented examples issue on SageMath 10.10: the
+caller's options appear word for word in the `/bin/sh -c` string, for
+instance `.../bin/geng 3` for `nauty_geng("3")`.
+
+### Why critical
+
+Text in a shell command is a command.
+
+### The fix
+
+The worker judges every process start where Python announces it
+(`spawns.py`): an audit hook on `subprocess.Popen`, `os.system`,
+`os.posix_spawn`, `os.exec*` and `os.spawn*`, installed once, after the
+namespace is built, and never removable. It does not matter which Sage
+function asked, or whether its module imported `Popen` before the worker
+started. Every start needs a program from Sage's mathematics (`_PROGRAMS`, read
+off Sage's feature catalogue and a sweep of its source: nauty's generators,
+PALP, plantri, lcalc, sympow, gfan, cdd, lrs, LattE, 4ti2, msolve, and the
+interpreters Sage's own methods drive, such as Singular and GAP) that is not a
+file in the temporary directories. The TeX toolchain, ImageMagick, ffmpeg,
+Graphviz, java, compilers, SAT solvers and Sage's own scripts are not in it. A
+shell command, where caller text arrives, must also be plain:
+
+- no `;`, `|`, `&`, `$`, backquote, glob or newline, brackets only in quotes,
+  and one `-c` command;
+- `<`/`>` only into the temporary directories;
+- each argument an option or number, a bracketed list (sympow's curve), or a
+  path inside the temporary directories.
+
+An argument list (`Popen([...])`, `posix_spawn`, and the `exec` with which
+pexpect starts Singular) is one Sage builds from fixed options, its own
+temporary files and its installation (gap's `--systemfile`), and only its
+program is judged. `os.spawn*` is refused; Sage never uses it. A first version
+judged argument lists like shell words and refused libgap's start-up, cdd and
+Singular; the full integration suite found all three. The first automated
+review of #364 found `gentourng` (`digraphs.tournaments_nauty`) missing; nauty
+is now listed as Sage's feature declares it, under a distribution's
+`nauty-` prefix too.
+
+A reset rebuilt the namespace by running the startup code again, which now
+ran in the private directory and under the gate: an operator's startup that
+reads a relative path or starts a program broke every later call (first
+review of #364). A reset in a hardened worker now runs it again in the
+directory it first ran in, still under the gate, so it binds fresh objects.
+If it cannot run there now, what it bound the first time is reused, so the
+session keeps working (second review).
+
+The shell screen first read the whole command, quotes included, so an install
+path that `shlex.quote` had quoted (a space, `(`, `~`, an accented letter), or
+one with `@` or `%`, which it leaves alone and sh takes literally, made every
+nauty call fail (second review). It now follows sh's quoting. Inside single
+quotes nothing is interpreted. Inside double quotes `$`, backquotes and
+backslashes are refused. Outside quotes `@` and `%` are literal.
+
+The temporary directories are Sage's own (`tmp_filename()`, where PALP's files
+go) and the worker's private working directory. The worker now runs in the
+private one, not wherever the server was started, so a file name with no `/`
+lands there. A refusal raises `RefusedProgram`, both a `PermissionError` and a
+`CalledProcessError`. Sage's own probes (`sage -p` and the package-system
+hints the first sympow call runs, `kpsewhich`) catch one of the two and carry
+on, as when a program fails. It carries empty output, as a program that printed
+nothing would: on passagemath, libgap's start-up names its workspace file from
+`subprocess.getoutput('. "<sysinfo>" && echo ...')`, a shell command the gate
+refuses, and reads the output of the failure. `desolve_mintides` and `desolve_tides_mpfr`
+compile C code with `gcc` and run it, and are refused.
+
+The gate does not judge a program's own options, or what an admitted
+interpreter is later sent (item 112 holds interface objects). It does not see
+a process a C library starts without Python, which is why PARI keeps its
+`secure` default. Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_spawns.py` judges the commands Sage 10.10 issued (admitted) and
+shell syntax, other programs and outside paths (refused) without starting
+anything, and installs the hook in a child interpreter, where only absent
+programs are tried. On real Sage,
+`test_the_worker_starts_only_sages_mathematics_programs` and the counterweight
+`test_sages_external_programs_still_work` (nauty, res/mod, directg, posets,
+hypergraphs, PALP, lcalc, and on monolithic Sage sympow and gfan) pass on
+SageMath 10.10 and passagemath 10.8.16.
+
+### Status
+
+Fixed 2026-12-16.
+
+## 122. An exit ended the worker and the session — low — DONE
+
+### What was wrong
+
+`SystemExit` is a `BaseException`, and the worker's execute path caught
+`Exception` (and `KeyboardInterrupt`, for interrupts). `raise SystemExit` in
+caller code (`SystemExit` is offered, like every builtin exception), or a
+library calling `sys.exit`, ended the worker, and with it every variable in
+the session. On passagemath, `Graph.tikz()` defaults to dot2tex, which calls
+`sys.exit(1)` where Graphviz is missing. Found while fixing item 114.
+
+### Why low
+
+Only the caller's own session is lost; `cancel_sage_session` does the same.
+
+### The fix
+
+An exit is an error in that call (type `SystemExit`), and the session goes on.
+Reporting an error runs caller code (an exception's `__str__`, an exit's
+value), so a failure there, an exit included, gives a fixed message instead
+(first review of #364).
+
+So is everything else of the family that is not an `Exception`, such as
+`raise GeneratorExit`, `raise BaseException()` or a `BaseExceptionGroup`, and
+the main loop catches whatever still gets past the execute path, such as an
+interrupt while a snippet is validated. That costs one call, not the session
+(second review).
+With item 121, dot2tex's start of Graphviz's `dot` is refused where it is
+installed, and its `sys.exit(1)` is this error where it is not.
+
+### How to verify
+
+`tests/test_sage_worker.py::test_an_exit_is_an_error_and_the_session_survives`;
+on real Sage, the exit in `test_the_worker_starts_only_sages_mathematics_programs`
+and `test_a_default_tikz_keeps_the_session`, which on passagemath goes through
+dot2tex.
+
+### Status
+
+Fixed 2026-12-16.
+
+## 123. A positional class pattern read any attribute its class named — critical — DONE
+
+### What was wrong
+
+In `case C(p):`, Python binds `p` to `getattr(subject, C.__match_args__[0])`.
+Caller code cannot write a dunder, but `type()` takes one as a string key:
+`type('C', (), {'__match_args__': ('Popen',)})`, with an `__instancecheck__`
+from a metaclass made the same way so that any subject matches, read `Popen`
+off `lattice_polytope`. Item 113 refused keyword sub-patterns
+(`case C(name=v)`) and assumed `__match_args__` was out of reach. The boundary
+holds only a `match` statement's subject; what a pattern captures passes no
+guard. Raised by the fourth automated review of #363.
+
+### Why critical
+
+It read past every rule items 117 to 120 added, `subprocess.Popen` included.
+
+### The fix
+
+A positional sub-pattern is refused unless the class is one of the built-in
+types that match the subject itself (`int`, `str`, `tuple`, `bool`, `bytes`,
+`bytearray`, `dict`, `float`, `frozenset`, `list`, `set`) and the caller has
+not rebound that name, in this snippet or earlier in the session, whatever the
+name-allowlist setting (first review of #364). Those read no attribute. No Sage class defines
+`__match_args__`, so no other class pattern ever took a positional
+sub-pattern without failing. `case C():`, sequence, mapping and value patterns
+are unchanged.
+
+### How to verify
+
+`tests/test_security_bypass.py::test_a_positional_class_pattern_reads_nothing_unless_its_class_matches_itself`
+and the self-matching types in `test_class_patterns_that_read_no_attribute_still_match`.
+On real Sage, the `type()` spelling in
+`test_offered_modules_hand_out_only_their_mathematics`, and `case str(s)` in
+`test_what_sages_databases_and_catalogs_offer_still_works`.
+
+### Status
+
+Fixed 2026-12-16.
+
+## 124. `sage_wraps` copied a module's namespace onto a caller object — critical — DONE
+
+### What was wrong
+
+`sage_wraps` is offered, for writing decorators. It calls
+`functools.update_wrapper`, which reads each name in `assigned` off the wrapped
+object and merges each dict in `updated` into the wrapper.
+`sage_wraps(lattice_polytope)(c)` copied the module's whole namespace onto an
+object the caller owns (`updated` defaults to `('__dict__',)`), and
+`assigned=('Popen',)` named one attribute. A read off the caller's object is
+not a read off a module, so item 119's check never ran. `functools.wraps` and
+`update_wrapper` do the same, and functools is an origin item 119 vets. Raised
+by the fourth automated review of #363.
+
+### Why critical
+
+It handed out what item 119 withholds, `subprocess.Popen` included.
+
+### The fix
+
+- Every copy by name goes through `functools.update_wrapper`: `functools.wraps`
+  calls it, Sage's `sage_wraps` calls it, and so do the decorators Sage builds
+  on `sage_wraps` (`specialize`, `options`, `rename_keyword`,
+  `decorator_keywords`). The worker replaces it, as functools' attribute and
+  in every loaded module that bound it by value (`sage.misc.decorators`
+  among them), with a guarded version. That version refuses a module, or a
+  lazy-import proxy standing for one, on either side, and merges no dict but
+  `__dict__`. It is installed with the process gate, once, in the worker
+  process only.
+- The namespace's `sage_wraps` is a guarded version too. It refuses a module
+  and any `assigned` or `updated` other than the defaults, and it returns a
+  decorator that takes the wrapper and nothing else. Decorating a function
+  works as before.
+- `sage_wraps`, `functools.update_wrapper` and `functools.wraps` are refused
+  when read off a Sage module. On SageMath 10.10 only `sage.all` and
+  `sage.all_cmdline` hold one of them, behind the root package.
+
+A first version guarded only the namespace's `sage_wraps`. The first automated
+review of #364 found four ways around it, all closed by guarding
+`update_wrapper` itself:
+- a tool fragment's `sage_eval` scope, which is `vars(sage.all)`;
+- `from sage.structure.element import *`, which binds Sage's own `sage_wraps`;
+- Sage's decorators built on it;
+- the decorator `sage_wraps` returns, which takes `updated` again:
+  `updated=('__globals__',)` merged a Sage module's globals, real
+  `__builtins__` included, into the session namespace.
+
+Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_sage_worker.py::test_sage_wraps_copies_only_a_routines_metadata`,
+`test_update_wrapper_copies_nothing_from_or_onto_a_module` and
+`tests/test_boundary.py::test_attribute_copiers_are_withheld_off_modules`. On
+real Sage, `test_offered_modules_hand_out_only_their_mathematics` checks five
+spellings: the two above, the star export with a module and with `__globals__`,
+and `specialize` with a module. A decorator built with `sage_wraps`, and
+`specialize(5)(binomial)`, still work in
+`test_what_sages_databases_and_catalogs_offer_still_works`.
+
+### Status
+
+Fixed 2026-12-16.

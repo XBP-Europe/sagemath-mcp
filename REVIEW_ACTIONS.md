@@ -7637,7 +7637,10 @@ private one, not wherever the server was started, so a file name with no `/`
 lands there. A refusal raises `RefusedProgram`, both a `PermissionError` and a
 `CalledProcessError`. Sage's own probes (`sage -p` and the package-system
 hints the first sympow call runs, `kpsewhich`) catch one of the two and carry
-on, as when a program fails. `desolve_mintides` and `desolve_tides_mpfr`
+on, as when a program fails. It carries empty output, as a program that printed
+nothing would: on passagemath, libgap's start-up names its workspace file from
+`subprocess.getoutput('. "<sysinfo>" && echo ...')`, a shell command the gate
+refuses, and reads the output of the failure. `desolve_mintides` and `desolve_tides_mpfr`
 compile C code with `gcc` and run it, and are refused.
 
 The gate does not judge a program's own options, or what an admitted
@@ -7687,6 +7690,89 @@ installed, and its `sys.exit(1)` is this error where it is not.
 on real Sage, the exit in `test_the_worker_starts_only_sages_mathematics_programs`
 and `test_a_default_tikz_keeps_the_session`, which on passagemath goes through
 dot2tex.
+
+### Status
+
+Fixed 2026-12-16.
+
+## 123. A positional class pattern read any attribute its class named — critical — DONE
+
+### What was wrong
+
+In `case C(p):`, Python binds `p` to `getattr(subject, C.__match_args__[0])`.
+Caller code cannot write a dunder, but `type()` takes one as a string key:
+`type('C', (), {'__match_args__': ('Popen',)})`, with an `__instancecheck__`
+from a metaclass made the same way so that any subject matches, read `Popen`
+off `lattice_polytope`. Item 113 refused keyword sub-patterns
+(`case C(name=v)`) and assumed `__match_args__` was out of reach. The boundary
+holds only a `match` statement's subject; what a pattern captures passes no
+guard. Raised by the fourth automated review of #363.
+
+### Why critical
+
+It read past every rule items 117 to 120 added, `subprocess.Popen` included.
+
+### The fix
+
+A positional sub-pattern is refused unless the class is one of the built-in
+types that match the subject itself (`int`, `str`, `tuple`, `bool`, `bytes`,
+`bytearray`, `dict`, `float`, `frozenset`, `list`, `set`) and the caller has
+not rebound that name. Those read no attribute. No Sage class defines
+`__match_args__`, so no other class pattern ever took a positional
+sub-pattern without failing. `case C():`, sequence, mapping and value patterns
+are unchanged.
+
+### How to verify
+
+`tests/test_security_bypass.py::test_a_positional_class_pattern_reads_nothing_unless_its_class_matches_itself`
+and the self-matching types in `test_class_patterns_that_read_no_attribute_still_match`.
+On real Sage, the `type()` spelling in
+`test_offered_modules_hand_out_only_their_mathematics`, and `case str(s)` in
+`test_what_sages_databases_and_catalogs_offer_still_works`.
+
+### Status
+
+Fixed 2026-12-16.
+
+## 124. `sage_wraps` copied a module's namespace onto a caller object — critical — DONE
+
+### What was wrong
+
+`sage_wraps` is offered, for writing decorators. It calls
+`functools.update_wrapper`, which reads each name in `assigned` off the wrapped
+object and merges each dict in `updated` into the wrapper.
+`sage_wraps(lattice_polytope)(c)` copied the module's whole namespace onto an
+object the caller owns (`updated` defaults to `('__dict__',)`), and
+`assigned=('Popen',)` named one attribute. A read off the caller's object is
+not a read off a module, so item 119's check never ran. `functools.wraps` and
+`update_wrapper` do the same, and functools is an origin item 119 vets. Raised
+by the fourth automated review of #363.
+
+### Why critical
+
+It handed out what item 119 withholds, `subprocess.Popen` included.
+
+### The fix
+
+- The namespace's `sage_wraps` is a guarded version. It refuses a module, or a
+  lazy-import proxy that stands for one, as the wrapped object, and any
+  `assigned` or `updated` other than the defaults. Decorating a function works
+  as before. It is reinstalled with the other shims after every reseal.
+- `sage_wraps`, `functools.update_wrapper` and `functools.wraps` are refused
+  when read off a Sage module. On SageMath 10.10, only `sage.all` and
+  `sage.all_cmdline` hold one of them, and both sit behind the root package,
+  which items 117 and 119 withhold. This is the backstop if a future Sage
+  re-exports them somewhere offered.
+
+Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_sage_worker.py::test_sage_wraps_copies_only_a_routines_metadata`
+and `tests/test_boundary.py::test_attribute_copiers_are_withheld_off_modules`.
+On real Sage, both spellings in
+`test_offered_modules_hand_out_only_their_mathematics`, and a decorator built
+with `sage_wraps` in `test_what_sages_databases_and_catalogs_offer_still_works`.
 
 ### Status
 

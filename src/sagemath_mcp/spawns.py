@@ -107,8 +107,9 @@ class RefusedProgram(PermissionError, subprocess.CalledProcessError):
     def __init__(self, command: str, reason: str) -> None:
         message = f"Starting `{command}` is refused: {reason}. {_ADVICE}"
         PermissionError.__init__(self, message)
-        # 126 is the shell's "found but cannot execute".
-        subprocess.CalledProcessError.__init__(self, 126, command)
+        # 126 is the shell's "found but cannot execute"; it printed nothing,
+        # which `subprocess.getoutput` reads (passagemath's libgap start-up).
+        subprocess.CalledProcessError.__init__(self, 126, command, output="", stderr="")
         self.reason = reason
 
     def __str__(self) -> str:

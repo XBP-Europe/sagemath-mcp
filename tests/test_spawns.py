@@ -184,6 +184,9 @@ def test_the_hook_ignores_other_events_and_raises_on_a_refusal(gate: spawns._Gat
     assert isinstance(refusal, PermissionError)
     assert isinstance(refusal, subprocess.CalledProcessError)
     assert refusal.returncode == 126 and refusal.cmd == "gcc -o x x.c"
+    # As a failed program that printed nothing: `subprocess.getoutput` reads
+    # `output` (passagemath's libgap start-up does, through a refused shell).
+    assert refusal.output == "" and refusal.stdout == "" and refusal.stderr == ""
     assert "not one of" in refusal.reason
     assert str(refusal).startswith("Starting `gcc -o x x.c` is refused: ")
     assert "mathematics programs" in str(refusal)
@@ -218,6 +221,7 @@ def test_the_installed_hook_refuses_in_a_real_interpreter(tmp_path: Path) -> Non
             os.system("sagemcp-absent-program")
         except OSError as exc:
             print("system refused:", type(exc).__name__)
+        print("getoutput:", repr(subprocess.getoutput("sagemcp-absent-program")))
         """
     )
     src = Path(__file__).resolve().parents[1] / "src"
@@ -232,4 +236,5 @@ def test_the_installed_hook_refuses_in_a_real_interpreter(tmp_path: Path) -> Non
         "popen refused: `sagemcp-absent-program` is not one of SageMath's mathematics programs",
         "probe saw a failed program: 126",
         "system refused: RefusedProgram",
+        "getoutput: ''",
     ], result.stderr

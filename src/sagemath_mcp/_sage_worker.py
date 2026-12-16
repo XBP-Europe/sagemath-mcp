@@ -131,10 +131,65 @@ _CALLER_SHIMS: dict[str, Any] = {
 _OFFERED_SHIM_NAMES: frozenset[str] = frozenset({"set_verbose"})
 
 
+# Sage's own `sage_wraps`, kept at startup for the guarded one below to call.
+_SAGE_WRAPS: Callable[..., Any] | None = None
+
+
+def _guarded_sage_wraps(
+    wrapped: Any,
+    assigned: Any = functools.WRAPPER_ASSIGNMENTS,
+    updated: Any = functools.WRAPPER_UPDATES,
+) -> Any:
+    """Sage's `sage_wraps`, copying only what it copies by default, and never
+    from a module (REVIEW_ACTIONS 124).
+
+    `functools.update_wrapper` reads each name in *assigned* off *wrapped* and
+    merges each dict in *updated* into the wrapper:
+    `sage_wraps(lattice_polytope)(c)` put the module's whole namespace,
+    `Popen` included, on an object the caller owns, and `assigned=('Popen',)`
+    named one attribute outright. Decorating a function is what it is for.
+    """
+    if (
+        tuple(assigned) != functools.WRAPPER_ASSIGNMENTS
+        or tuple(updated) != functools.WRAPPER_UPDATES
+    ):
+        raise SecurityViolation(
+            "sage_wraps copies only the attributes it copies by default (the name, "
+            "docstring, module and annotations, and the function's own dict); "
+            "leave assigned and updated out."
+        )
+    if boundary.is_module(wrapped):
+        raise SecurityViolation(
+            "sage_wraps cannot wrap a module: it would copy the module's names onto "
+            "your function. Wrap the function you are decorating."
+        )
+    return cast(Callable[..., Any], _SAGE_WRAPS)(wrapped)
+
+
+def _unguarded(value: Any) -> Any:
+    """Sage's own value behind a guard the worker put over it, so the allowlist
+    generator classifies what the name is rather than this package's guard."""
+    if value is _guarded_sage_wraps and _SAGE_WRAPS is not None:
+        return _SAGE_WRAPS
+    return value
+
+
+def _capture_sage_wraps(ns: dict[str, Any]) -> None:
+    """Keep Sage's `sage_wraps` the first time the namespace has it."""
+    global _SAGE_WRAPS
+    real = ns.get("sage_wraps")
+    if _SAGE_WRAPS is None and callable(real) and real is not _guarded_sage_wraps:
+        _SAGE_WRAPS = real
+
+
 def _install_caller_shims(ns: dict[str, Any]) -> None:
-    """Put the caller shims back after a scrub has removed them."""
+    """Put the caller shims back after a scrub has removed them, and the
+    guarded `sage_wraps` over Sage's, which every trusted call's prelude
+    imports again."""
     for name, shim in _CALLER_SHIMS.items():
         ns[name] = shim
+    if _SAGE_WRAPS is not None:
+        ns["sage_wraps"] = _guarded_sage_wraps
 
 
 def _auto_declarable_symbols(
@@ -312,6 +367,7 @@ def _build_namespace() -> dict[str, Any]:
             )
     ns["__builtins__"] = _restricted_builtins()
     if not PURE_PYTHON:
+        _capture_sage_wraps(ns)
         _secure_pari()
         _install_guarded_sage_eval()
         _refuse_external_sat_solvers()

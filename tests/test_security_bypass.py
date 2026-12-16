@@ -2953,3 +2953,29 @@ def test_a_class_pattern_cannot_read_attributes(code: str) -> None:
 def test_class_patterns_that_read_no_attribute_still_match() -> None:
     _validate("match 3:\n    case int():\n        kind = 'int'\n    case str(s):\n        kind = s")
     _validate("match (1, 2):\n    case (a, b):\n        total = a + b")
+    for name in ("bool", "bytearray", "bytes", "dict", "float", "frozenset", "int", "list",
+                 "set", "str", "tuple"):
+        _validate(f"match x:\n    case {name}(w):\n        pass")
+
+
+# 123: a positional sub-pattern reads the attribute its class names in
+# `__match_args__`. Caller code cannot write a dunder, but `type()` takes one as a
+# string key: `type('C', (), {'__match_args__': ('Popen',)})`, with an
+# `__instancecheck__` from a metaclass made the same way, read `Popen` off any
+# subject. No Sage class defines `__match_args__`; only the built-in types that
+# match themselves take a positional sub-pattern without reading anything.
+CLASS_PATTERN_POSITIONAL_READS = [
+    "C = type('C', (), {})\nmatch lattice_polytope:\n    case C(p):\n        pass",
+    "match lattice_polytope:\n    case Integer(p):\n        pass",
+    "match lattice_polytope:\n    case lattice_polytope.LatticePolytope(p):\n        pass",
+    "int = type('C', (), {})\nmatch lattice_polytope:\n    case int(p):\n        pass",
+    "match x:\n    case [Integer(a, b)]:\n        pass",
+]
+
+
+@pytest.mark.parametrize("code", CLASS_PATTERN_POSITIONAL_READS)
+def test_a_positional_class_pattern_reads_nothing_unless_its_class_matches_itself(
+    code: str,
+) -> None:
+    with pytest.raises(SecurityViolation, match="positional sub-patterns"):
+        _validate(code)

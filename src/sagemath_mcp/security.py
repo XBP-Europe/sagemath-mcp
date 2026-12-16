@@ -481,12 +481,36 @@ def _refuse_global_statement(node: ast.Global, ctx: _ValidationContext) -> None:
 # (REVIEW_ACTIONS 113). Positional sub-patterns read the names the subject's own
 # class lists in `__match_args__`, which caller code cannot set (a dunder), and
 # patterns without a class read no attribute at all, so only keywords go.
+# The built-in types whose class pattern binds the subject itself: `case int(n)`
+# reads no attribute. Every other class reads what its `__match_args__` names,
+# and `type('C', (), {'__match_args__': ('Popen',)})` names anything (item 123).
+# No Sage class defines `__match_args__`, so nothing else matched positionally.
+_SELF_MATCHING_TYPES = frozenset(
+    {"bool", "bytearray", "bytes", "dict", "float", "frozenset", "int", "list", "set", "str",
+     "tuple"}
+)
+
+
 def _refuse_class_pattern_attributes(node: ast.MatchClass, ctx: _ValidationContext) -> None:
-    """Refuse a class pattern with keyword sub-patterns."""
+    """Refuse a class pattern that reads attributes: any keyword sub-pattern, and
+    a positional one unless the class is a built-in type that matches itself."""
     if node.kwd_attrs:
         _raise_violation(
             f"A class pattern that reads attributes ('{node.kwd_attrs[0]}=...') is not "
             "permitted: it reads them past every attribute rule. Match the value, "
+            "then read the attribute: case Point(): x = subject.x",
+            code=ctx.code,
+            policy=ctx.policy,
+        )
+    cls = node.cls
+    matches_itself = (
+        isinstance(cls, ast.Name) and cls.id in _SELF_MATCHING_TYPES and cls.id not in ctx.bound
+    )
+    if node.patterns and not matches_itself:
+        _raise_violation(
+            "A class pattern with positional sub-patterns reads the attributes its class "
+            "names in __match_args__, past every attribute rule; only the built-in types "
+            "that match themselves take one (case int(n), case str(s)). Match the class, "
             "then read the attribute: case Point(): x = subject.x",
             code=ctx.code,
             policy=ctx.policy,

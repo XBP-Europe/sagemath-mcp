@@ -845,7 +845,7 @@ def test_the_allowlist_generator_classifies_this_sage_cleanly():
     import importlib.util
     from pathlib import Path
 
-    from sagemath_mcp._sage_worker import _build_namespace
+    from sagemath_mcp._sage_worker import _build_namespace, _unguarded
 
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location(
@@ -859,7 +859,7 @@ def test_the_allowlist_generator_classifies_this_sage_cleanly():
         name: reason
         for name, value in namespace.items()
         if not name.startswith("_") and name not in gen._CALLER_SHIMS
-        and (reason := gen._classification_failure(name, value)) is not None
+        and (reason := gen._classification_failure(name, _unguarded(value))) is not None
     }
     assert not rejected, (
         "the allowlist generator cannot classify these names as mathematics; "
@@ -1473,6 +1473,13 @@ _IMPORTED_NAMES = [
     "def g():\n    yield me.gi_frame.f_back\nme = g()\nnext(me)",
     "def h():\n    yield 1\nk = h()\nk.gi_frame.f_builtins",
     "IntegerRing.func_globals['__builtins__']",
+    # Item 123: a positional class pattern reads what `__match_args__` names,
+    # which a class built with `type()` sets; refused before anything runs.
+    "C = type('C', (), {})\nmatch lattice_polytope:\n    case C(p):\n        pass",
+    # Item 124: `sage_wraps` copied a module's namespace onto a caller object,
+    # and any attribute named in `assigned`.
+    "class C:\n    pass\nc = C()\nsage_wraps(lattice_polytope)(c)",
+    "def f():\n    pass\nsage_wraps(f, assigned=('Popen',))",
 ]
 
 
@@ -1627,6 +1634,11 @@ async def test_what_sages_databases_and_catalogs_offer_still_works():
         "M = matrix(QQ, 2, [1, 2, 3, 4]); M[0, 0] += 5; M[0, 1] *= 3; M.list()": "[6, 6, 3, 4]",
         "class B:\n    pass\nb = B(); b.n = 1; b.n += 2; b.n": "3",
         "class S:\n    c = {'n': 1}\n    c['n'] += 2\nS.c['n']": "3",
+        # What items 123 and 124 judge still works where it is ordinary.
+        # (`7` is preparsed to a Sage Integer, which `int(n)` does not match.)
+        "match 'seven':\n    case str(s):\n        found = s\nfound": "'seven'",
+        "def deco(f):\n    @sage_wraps(f)\n    def g(*a):\n        return f(*a)\n    return g\n"
+        "@deco\ndef sq(n):\n    return n * n\nsq(3)": "9",
         "a = matrix(QQ, 2, [1, 2, 3, 4]).numpy(); (a.shape, int(a.sum()))": "((2, 2), 10)",
     }
     try:

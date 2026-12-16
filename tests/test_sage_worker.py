@@ -224,6 +224,53 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     assert order == ["namespace", "harden"]
 
 
+def test_sage_wraps_copies_only_a_routines_metadata(monkeypatch):
+    """`sage_wraps(module)(c)` copied the module's namespace onto `c`, and a
+    custom `assigned` copied any attribute by name (item 124). The shim keeps
+    the decorator use and refuses both."""
+    import functools
+
+    from sagemath_mcp import _sage_worker
+
+    def real(wrapped, assigned=functools.WRAPPER_ASSIGNMENTS, updated=functools.WRAPPER_UPDATES):
+        return functools.partial(functools.update_wrapper, wrapped=wrapped,
+                                 assigned=assigned, updated=updated)
+
+    monkeypatch.setattr(_sage_worker, "_SAGE_WRAPS", None)
+    namespace = {"sage_wraps": real}
+    _sage_worker._capture_sage_wraps(namespace)
+    _sage_worker._capture_sage_wraps({"sage_wraps": _sage_worker._guarded_sage_wraps})
+    assert _sage_worker._SAGE_WRAPS is real
+    # The allowlist generator classifies Sage's function, not the guard.
+    assert _sage_worker._unguarded(_sage_worker._guarded_sage_wraps) is real
+    assert _sage_worker._unguarded(real) is real
+    _sage_worker._install_caller_shims(namespace)
+    assert namespace["sage_wraps"] is _sage_worker._guarded_sage_wraps
+
+    def square(n):
+        """Square n."""
+        return n * n
+
+    def wrapper(*args):
+        return square(*args)
+
+    wrapped = _sage_worker._guarded_sage_wraps(square)(wrapper)
+    assert wrapped(3) == 9 and wrapped.__doc__ == "Square n." and wrapped.__name__ == "square"
+    with pytest.raises(SecurityViolation, match="module"):
+        _sage_worker._guarded_sage_wraps(types.ModuleType("sage.geometry.lattice_polytope"))
+    for keywords in ({"assigned": ("Popen",)}, {"updated": ()}):
+        with pytest.raises(SecurityViolation, match="default"):
+            _sage_worker._guarded_sage_wraps(square, **keywords)
+
+    # Without Sage there is no sage_wraps to guard, and nothing is installed.
+    monkeypatch.setattr(_sage_worker, "_SAGE_WRAPS", None)
+    bare: dict[str, object] = {}
+    _sage_worker._install_caller_shims(bare)
+    assert "sage_wraps" not in bare
+    guard = _sage_worker._guarded_sage_wraps
+    assert _sage_worker._unguarded(guard) is guard
+
+
 def test_main_returns_zero_on_exhausted_input(monkeypatch):
     from sagemath_mcp import _sage_worker
 

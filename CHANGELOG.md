@@ -121,6 +121,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when Graphviz is missing), stopped the worker and discarded the session's
   variables. It is now an error in that call, and the session goes on.
   `REVIEW_ACTIONS.md` item 122 (low).
+- **A positional class pattern read any attribute its class named.** `case
+  C(p):` binds `p` to the attribute named in `C.__match_args__`. Caller code
+  cannot write a dunder, but `type()` takes one as a string key, so a class
+  made with it read `Popen` off `lattice_polytope`. Positional sub-patterns are
+  now accepted only on the built-in types that match themselves (`case int(n)`,
+  `case str(s)`, ...). No Sage class defines `__match_args__`. Present since
+  `match` statements were accepted. `REVIEW_ACTIONS.md` item 123 (critical).
+- **`sage_wraps` copied a module's namespace onto a caller object.**
+  `sage_wraps(lattice_polytope)(c)` put the module's imports on `c`, where no
+  module rule judged a read. The offered `sage_wraps` now refuses a module and
+  any non-default `assigned`/`updated`, and still writes decorators.
+  `functools.update_wrapper` and `wraps` are refused when read off a Sage
+  module. Present since `sage_wraps` was offered. `REVIEW_ACTIONS.md` item 124
+  (critical).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for
   `MaximaWrapper` in `sage.interfaces.maxima_abstract`, where no such class

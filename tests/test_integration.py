@@ -1637,6 +1637,100 @@ async def test_what_sages_databases_and_catalogs_offer_still_works():
         await session.shutdown()
 
 
+# Item 121: the worker judges every process start. Each refusal below names a
+# program that does not run either way: `desolve_mintides` first asks a shell
+# `command -v gcc` (Sage's own probe, before compiling and running C), and
+# geng's output file is in a directory that does not exist.
+_REFUSED_STARTS = {
+    "var('t x y X Y'); f(t, x, y, X, Y) = [X, Y, -x, -y]\n"
+    "desolve_mintides(f, [0.8, 0, 0, 1.2], 0, 0.2, 0.1)": "`command` is not one of",
+    "list(graphs.nauty_geng('3 /nonexistent-sagemcp-dir/out'))": "is not an option",
+}
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_the_worker_starts_only_sages_mathematics_programs():
+    session = SageSession("spawn-gate", SageSettings(force_python_worker=False))
+    try:
+        for code, reason in _REFUSED_STARTS.items():
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert refused.value.error_type == "RefusedProgram", (code, refused.value)
+            assert reason in str(refused.value), (code, str(refused.value))
+        # Item 122: an exit is an error in that call; the session goes on.
+        await session.evaluate("kept = 41", want_latex=False, capture_stdout=False)
+        with pytest.raises(SageEvaluationError) as exited:
+            await session.evaluate("raise SystemExit(2)", want_latex=False, capture_stdout=False)
+        assert exited.value.error_type == "SystemExit"
+        kept = await session.evaluate("kept + 1", want_latex=False, capture_stdout=False)
+        assert kept.result == "42"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_a_default_tikz_keeps_the_session():
+    """passagemath's `Graph.tikz()` defaults to dot2tex, which starts Graphviz's
+    `dot` (refused now) or calls `sys.exit(1)` where it is absent, which ended
+    the worker (items 121, 122). Monolithic Sage takes the tkz_graph path and
+    returns a picture. Either way the session keeps its variables."""
+    session = SageSession("tikz-default", SageSettings(force_python_worker=False))
+    try:
+        await session.evaluate("kept = 41", want_latex=False, capture_stdout=False)
+        try:
+            await session.evaluate(
+                "graphs.PathGraph(2).tikz()", want_latex=False, capture_stdout=False
+            )
+        except SageEvaluationError as error:
+            assert error.error_type in {"SystemExit", "RefusedProgram"}, error
+        kept = await session.evaluate("kept + 1", want_latex=False, capture_stdout=False)
+        assert kept.result == "42"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_sages_external_programs_still_work():
+    """The counterweight to item 121: nauty, PALP, lcalc, sympow and gfan run
+    as Sage runs them. A fresh worker, so the first sympow call also meets
+    Sage's package-system probes, which the gate refuses and Sage survives."""
+    from sagemath_mcp._artifacts import IS_PASSAGEMATH
+
+    session = SageSession("spawn-maths", SageSettings(force_python_worker=False))
+    cases = {
+        "EllipticCurve('11a').lseries().zeros(2)": "[6.36261390, 8.60353962]",
+        "len(list(graphs.nauty_geng('3')))": "4",
+        # nauty's res/mod, a relative path to the gate: geng puts all eleven
+        # graphs on 4 vertices in part 0 of 2, as plain Sage does.
+        "tuple(len(list(graphs.nauty_geng(f'4 {part}/2'))) for part in (0, 1))": "(11, 0)",
+        "len(list(digraphs.nauty_directg(graphs.nauty_geng('3'))))": "16",
+        "len(list(posets(3)))": "5",
+        "len(list(hypergraphs.nauty(2, 2)))": "4",
+        "lattice_polytope.cross_polytope(3).npoints()": "7",
+        "len(lattice_polytope.cross_polytope(3).nef_partitions())": "5",
+        "lattice_polytope.cross_polytope(3).polar().nvertices()": "8",
+        "len(lattice_polytope.cross_polytope(2).poly_x('e')) > 0": "True",
+    }
+    if not IS_PASSAGEMATH:
+        # passagemath 10.8.16 ships neither `sage.lfunctions.sympow` nor
+        # `sage.rings.polynomial.groebner_fan`.
+        cases |= {
+            "EllipticCurve('11a').analytic_rank(algorithm='sympow')": "0",
+            "EllipticCurve('11a').modular_degree(algorithm='sympow')": "1",
+            "R.<x, y> = PolynomialRing(QQ, order='lex'); "
+            "len(R.ideal([x^2 - y]).groebner_fan().reduced_groebner_bases())": "2",
+        }
+    try:
+        for code, expected in cases.items():
+            result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, (code, result.result)
+    finally:
+        await session.shutdown()
+
+
 @requires_sage
 @pytest.mark.asyncio
 async def test_the_worker_does_not_carry_the_servers_secrets(monkeypatch):

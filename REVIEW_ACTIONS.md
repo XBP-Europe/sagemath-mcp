@@ -7564,3 +7564,130 @@ counterweight in `test_what_sages_databases_and_catalogs_offer_still_works`.
 ### Status
 
 Fixed 2026-12-15.
+
+## 121. Methods of offered objects passed caller text to a shell — critical — DONE
+
+### What was wrong
+
+Sage runs external programs for some of its mathematics, and several of the
+functions that do so build a `/bin/sh -c` command by pasting in a string
+argument:
+
+- `graphs.nauty_geng(options)`, `nauty_genbg`, `nauty_genktreeg`,
+  `digraphs.nauty_directg(..., options)`, `hypergraphs.nauty(..., options)`
+  and `graphs.planar_graphs` (plantri): the program path is quoted and the
+  options are not.
+- `LatticePolytope.poly_x(keys)` and `nef_x(keys)`, through
+  `sage.geometry.lattice_polytope._palp(command, ...)`, which resolves the
+  PALP program safely and pastes the rest of `command` into
+  `"%s <%s >%s"`, run with `shell=True`.
+- `lcalc(args)` and `sympow(args)`, "the complete command-line interface",
+  which run `os.popen('lcalc %s' % args)`.
+- `latex.check_file(name)` (`kpsewhich %s`, already refused by name) and
+  `SQLDatabase.save(filename)` (`os.system('cp ...')`, refused by the `save`
+  prefix).
+
+All of `graphs`, `digraphs`, `hypergraphs`, `lattice_polytope`, `lcalc` and
+`sympow` are offered, and none of the method names is one the validator
+knows. Item 119's origin check passes these functions, because they are
+defined in ordinary Sage modules. Raised by the third automated review of #363
+for PALP; a sweep of Sage's source (`shell=True`, `os.system`, `os.popen`)
+found the rest.
+
+Verified by reading the source, and by logging (an audit hook that blocked
+nothing) the commands Sage's documented examples issue on SageMath 10.10: the
+caller's options appear word for word in the `/bin/sh -c` string, for
+instance `.../bin/geng 3` for `nauty_geng("3")`.
+
+### Why critical
+
+Text in a shell command is a command.
+
+### The fix
+
+The worker judges every process start where Python announces it
+(`spawns.py`): an audit hook on `subprocess.Popen`, `os.system`,
+`os.posix_spawn`, `os.exec*` and `os.spawn*`, installed once, after the
+namespace is built, and never removable. It does not matter which Sage
+function asked, or whether its module imported `Popen` before the worker
+started. Every start needs a program from Sage's mathematics (`_PROGRAMS`, read
+off Sage's feature catalogue and a sweep of its source: nauty's generators,
+PALP, plantri, lcalc, sympow, gfan, cdd, lrs, LattE, 4ti2, msolve, and the
+interpreters Sage's own methods drive, such as Singular and GAP) that is not a
+file in the temporary directories. The TeX toolchain, ImageMagick, ffmpeg,
+Graphviz, java, compilers, SAT solvers and Sage's own scripts are not in it. A
+shell command, where caller text arrives, must also be plain:
+
+- no `;`, `|`, `&`, `$`, backquote, glob or newline, brackets only in quotes,
+  and one `-c` command;
+- `<`/`>` only into the temporary directories;
+- each argument an option or number, a bracketed list (sympow's curve), or a
+  path inside the temporary directories.
+
+An argument list (`Popen([...])`, `posix_spawn`, and the `exec` with which
+pexpect starts Singular) is one Sage builds from fixed options, its own
+temporary files and its installation (gap's `--systemfile`), and only its
+program is judged. `os.spawn*` is refused; Sage never uses it. A first version
+judged argument lists like shell words and refused libgap's start-up, cdd and
+Singular; the full integration suite found all three.
+
+The temporary directories are Sage's own (`tmp_filename()`, where PALP's files
+go) and the worker's private working directory. The worker now runs in the
+private one, not wherever the server was started, so a file name with no `/`
+lands there. A refusal raises `RefusedProgram`, both a `PermissionError` and a
+`CalledProcessError`. Sage's own probes (`sage -p` and the package-system
+hints the first sympow call runs, `kpsewhich`) catch one of the two and carry
+on, as when a program fails. `desolve_mintides` and `desolve_tides_mpfr`
+compile C code with `gcc` and run it, and are refused.
+
+The gate does not judge a program's own options, or what an admitted
+interpreter is later sent (item 112 holds interface objects). It does not see
+a process a C library starts without Python, which is why PARI keeps its
+`secure` default. Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_spawns.py` judges the commands Sage 10.10 issued (admitted) and
+shell syntax, other programs and outside paths (refused) without starting
+anything, and installs the hook in a child interpreter, where only absent
+programs are tried. On real Sage,
+`test_the_worker_starts_only_sages_mathematics_programs` and the counterweight
+`test_sages_external_programs_still_work` (nauty, res/mod, directg, posets,
+hypergraphs, PALP, lcalc, and on monolithic Sage sympow and gfan) pass on
+SageMath 10.10 and passagemath 10.8.16.
+
+### Status
+
+Fixed 2026-12-16.
+
+## 122. An exit ended the worker and the session — low — DONE
+
+### What was wrong
+
+`SystemExit` is a `BaseException`, and the worker's execute path caught
+`Exception` (and `KeyboardInterrupt`, for interrupts). `raise SystemExit` in
+caller code (`SystemExit` is offered, like every builtin exception), or a
+library calling `sys.exit`, ended the worker, and with it every variable in
+the session. On passagemath, `Graph.tikz()` defaults to dot2tex, which calls
+`sys.exit(1)` where Graphviz is missing. Found while fixing item 114.
+
+### Why low
+
+Only the caller's own session is lost; `cancel_sage_session` does the same.
+
+### The fix
+
+An exit is an error in that call (type `SystemExit`), and the session goes on.
+With item 121, dot2tex's start of Graphviz's `dot` is refused where it is
+installed, and its `sys.exit(1)` is this error where it is not.
+
+### How to verify
+
+`tests/test_sage_worker.py::test_an_exit_is_an_error_and_the_session_survives`;
+on real Sage, the exit in `test_the_worker_starts_only_sages_mathematics_programs`
+and `test_a_default_tikz_keeps_the_session`, which on passagemath goes through
+dot2tex.
+
+### Status
+
+Fixed 2026-12-16.

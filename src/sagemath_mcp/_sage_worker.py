@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import traceback
 from collections.abc import Callable
@@ -19,7 +20,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import quote
 
-from sagemath_mcp import boundary, scrub_catalog
+from sagemath_mcp import boundary, scrub_catalog, spawns
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
 from sagemath_mcp.policy import SECURITY_POLICY, SecurityViolation, trusted_policy
@@ -1337,6 +1338,16 @@ def _execute(
                 "traceback": "",
             },
         }
+    except SystemExit as exc:
+        # Also a BaseException. `raise SystemExit` in caller code, or a library
+        # calling `sys.exit` (dot2tex does when Graphviz is missing), ended the
+        # worker and the session's variables with it (REVIEW_ACTIONS 122).
+        payload = _error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
+        payload["error"]["message"] = (
+            f"The code exited (SystemExit {exc.code!r}); the worker keeps running "
+            "and the session's variables are kept."
+        )
+        return payload
     except Exception as exc:
         return _error_payload(
             exc,
@@ -1419,8 +1430,41 @@ def _read_frame(line: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None
     return message, None
 
 
-def _main() -> int:
+_WORKSPACE: tempfile.TemporaryDirectory[str] | None = None
+
+
+def _harden_process() -> None:
+    """Run in a private directory, and judge every process start (item 121).
+
+    `spawns` admits only Sage's mathematics programs, with plain options and
+    paths inside the temporary directory; a file name with no `/` lands in the
+    working directory, which is now this private one rather than wherever the
+    server was started. Called once, after the first namespace is built
+    (importing Sage starts programs of its own), and only by the worker
+    process: an audit hook cannot be removed, so tests must never install one.
+    """
+    global _WORKSPACE
+    _WORKSPACE = tempfile.TemporaryDirectory(prefix="sagemath-mcp-worker-")
+    os.chdir(_WORKSPACE.name)
+    spawns.install([_WORKSPACE.name, *_sage_temporary_directory()])
+
+
+def _sage_temporary_directory() -> list[str]:
+    """Sage's own temporary directory, where `tmp_filename()` puts PALP's
+    input and output; none without Sage, or if a Sage moves it."""
+    if PURE_PYTHON:
+        return []
+    try:
+        temporary_file: Any = importlib.import_module("sage.misc.temporary_file")
+        return [str(temporary_file.TMP_DIR_FILENAME_BASE.name)]
+    except (ImportError, AttributeError):
+        return []
+
+
+def _main(*, harden: bool = False) -> int:
     namespace = _build_namespace()
+    if harden:
+        _harden_process()
     while True:
         try:
             raw = sys.stdin.readline()
@@ -1479,4 +1523,4 @@ def _main() -> int:
 
 if __name__ == "__main__":  # pragma: no cover - CLI entrypoint
     _shield_protocol_stream()
-    sys.exit(_main())
+    sys.exit(_main(harden=True))

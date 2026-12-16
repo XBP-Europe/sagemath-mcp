@@ -14,8 +14,12 @@ removed from here once they ship or are decided against.
       talk to CoCalc (hosted Sage). Lead with the doctest-corpus acceptance
       figure — the strongest single credibility claim.
 
-- [ ] **SageMath 11.0 migration.** 11.0.rc0 was trialled on 2026-12-07; re-run
-      on the final image when it ships. On top of the 10.10 recipe (Dockerfile
+- [ ] **SageMath 11.0 migration.** 11.0.rc0 was trialled on 2026-12-07 and
+      11.0.rc1 on 2026-12-16. rc1 changed nothing below: the same Python, the
+      same denylist, allowlist and star-export differences (the generators'
+      output was byte-identical), the same corpus verdicts, and the same three
+      expected artifact-drift test failures. Re-run on the final image when it
+      ships. On top of the 10.10 recipe (Dockerfile
       `FROM`, setup scripts, badge, MONOLITHIC figures):
       - Python moves to 3.14.4 (10.10 has 3.12.3). The allowlist gains `fma`
         (from `math`, for the pure-Python worker) and the builtin

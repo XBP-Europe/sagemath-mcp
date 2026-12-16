@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -168,6 +169,59 @@ def test_an_augmented_assignment_last_is_still_a_statement(monkeypatch):
         assert response["ok"] is True, response
         assert response["result_type"] == "statement" and response["result"] is None
     assert namespace["d"] == {"a": 2} and namespace["b"].n == 2
+
+
+def test_an_exit_is_an_error_and_the_session_survives(monkeypatch):
+    """`raise SystemExit`, or a library's `sys.exit`, ended the worker and the
+    session with it (REVIEW_ACTIONS 122)."""
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    namespace = _sage_worker._build_namespace()
+    assert _sage_worker._execute("kept = 41", False, False, namespace)["ok"] is True
+    for code, shown in (("raise SystemExit", "None"), ("raise SystemExit(3)", "3")):
+        response = _sage_worker._execute(code, False, False, namespace)
+        assert response["ok"] is False and response["error"]["type"] == "SystemExit"
+        assert f"(SystemExit {shown})" in response["error"]["message"]
+        assert "variables are kept" in response["error"]["message"]
+    assert _sage_worker._execute("kept + 1", False, False, namespace)["result"] == "42"
+
+
+def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_path):
+    """The real hook and chdir would outlive this test process, so both are
+    recorded instead (REVIEW_ACTIONS 121)."""
+    from sagemath_mcp import _sage_worker, spawns
+
+    moves: list[str] = []
+    installs: list[list[str]] = []
+    monkeypatch.setattr(_sage_worker.os, "chdir", moves.append)
+    monkeypatch.setattr(spawns, "install", installs.append)
+    monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    _sage_worker._harden_process()
+    workspace = _sage_worker._WORKSPACE
+    assert workspace is not None and moves == [workspace.name]
+    assert os.path.dirname(workspace.name) == str(tmp_path) and installs == [[workspace.name]]
+    assert os.path.basename(workspace.name).startswith("sagemath-mcp-worker-")
+    workspace.cleanup()
+
+    # With Sage, its own temporary directory too: PALP's files are there.
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", False)
+    sage_base = SimpleNamespace(name="/tmp/sage_base")
+    fake = types.ModuleType("sage.misc.temporary_file")
+    fake.TMP_DIR_FILENAME_BASE = sage_base  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sage.misc.temporary_file", fake)
+    assert _sage_worker._sage_temporary_directory() == ["/tmp/sage_base"]
+    del fake.TMP_DIR_FILENAME_BASE  # type: ignore[attr-defined]
+    assert _sage_worker._sage_temporary_directory() == []
+
+    order: list[str] = []
+    monkeypatch.setattr(_sage_worker, "_build_namespace", lambda: order.append("namespace") or {})
+    monkeypatch.setattr(_sage_worker, "_harden_process", lambda: order.append("harden"))
+    monkeypatch.setattr(_sage_worker.sys, "stdin", io.StringIO(""))
+    assert _sage_worker._main(harden=True) == 0
+    assert order == ["namespace", "harden"]
 
 
 def test_main_returns_zero_on_exhausted_input(monkeypatch):

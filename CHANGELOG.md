@@ -98,6 +98,29 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   objects and tracebacks are now held at the runtime boundary, and so is any
   namespace dict. Generators themselves work as before. Present since caller
   code could define generators. `REVIEW_ACTIONS.md` item 120 (critical).
+- **Methods of offered objects passed caller text to a shell.** Several of
+  Sage's mathematics functions build a `/bin/sh -c` command by pasting in a
+  string argument: `graphs.nauty_geng(options)` and the other nauty
+  generators, `LatticePolytope.poly_x(keys)` and `nef_x` (PALP), and the
+  command-line interfaces `lcalc(args)` and `sympow(args)`. No validator rule
+  sees a shell inside a method. The worker now judges every process start
+  where Python announces it, whichever function asked. It admits only the
+  programs Sage's mathematics uses (nauty, PALP, gfan, cdd, lcalc, sympow,
+  Singular, GAP, ...), and a shell command only if it is plain: no shell
+  syntax, and paths only inside Sage's temporary directory or the worker's
+  own, which the worker now runs in instead of the directory the server was
+  started from. Everything those functions compute still works. What is
+  refused behaves like a failed program, so Sage's own probes carry on.
+  `desolve_mintides` and `desolve_tides_mpfr`, which compile and run C code,
+  are refused; `desolve_rk4` and `desolve_odeint` are the alternatives.
+  Verified by reading Sage's source and logging the commands its documented
+  examples issue. Present in every release to date. `REVIEW_ACTIONS.md` item
+  121 (critical).
+- **An exit ended the session.** `raise SystemExit`, or a library calling
+  `sys.exit` (passagemath's `Graph.tikz()` goes through dot2tex, which does
+  when Graphviz is missing), stopped the worker and discarded the session's
+  variables. It is now an error in that call, and the session goes on.
+  `REVIEW_ACTIONS.md` item 122 (low).
 - **The boundary's entry for the Maxima wrapper named the wrong module.** Item
   112 listed `x.maxima_methods()` as closed, but its table looked for
   `MaximaWrapper` in `sage.interfaces.maxima_abstract`, where no such class

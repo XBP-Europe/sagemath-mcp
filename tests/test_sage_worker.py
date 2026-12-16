@@ -187,6 +187,53 @@ def test_an_exit_is_an_error_and_the_session_survives(monkeypatch):
     assert _sage_worker._execute("kept + 1", False, False, namespace)["result"] == "42"
 
 
+def test_no_raise_of_any_kind_ends_the_session(monkeypatch):
+    """`GeneratorExit`, a bare `BaseException` and a `BaseExceptionGroup` got
+    past every handler and ended the worker (second review of #364)."""
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    namespace = _sage_worker._build_namespace()
+    assert _sage_worker._execute("kept = 41", False, False, namespace)["ok"] is True
+    for code, kind in (
+        ("raise GeneratorExit", "GeneratorExit"),
+        ("raise BaseException('odd')", "BaseException"),
+        ("raise BaseExceptionGroup('g', [KeyboardInterrupt()])", "BaseExceptionGroup"),
+    ):
+        response = _sage_worker._execute(code, False, False, namespace)
+        assert response["ok"] is False and response["error"]["type"] == kind, response
+    assert _sage_worker._execute("kept + 1", False, False, namespace)["result"] == "42"
+
+
+def test_what_escapes_execute_costs_one_call(monkeypatch):
+    """The main loop's last resort: an interrupt while a snippet is
+    validated, say, is an error for that call and the loop goes on."""
+    from sagemath_mcp import _sage_worker
+
+    calls: list[str] = []
+
+    def escaping(**kwargs):
+        calls.append(kwargs["code"])
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return {"ok": True, "result": "2"}
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    monkeypatch.setattr(_sage_worker, "_execute", escaping)
+    frames = [
+        json.dumps({"type": "execute", "id": "1", "code": "1+1"}),
+        json.dumps({"type": "execute", "id": "2", "code": "1+1"}),
+        json.dumps({"type": "shutdown", "id": "3"}),
+    ]
+    monkeypatch.setattr(_sage_worker.sys, "stdin", io.StringIO("\n".join(frames) + "\n"))
+    captured = io.StringIO()
+    monkeypatch.setattr(_sage_worker.sys, "stdout", captured)
+    assert _sage_worker._main() == 0
+    first, second, last = (json.loads(line) for line in captured.getvalue().splitlines())
+    assert first["id"] == "1" and first["error"]["type"] == "KeyboardInterrupt"
+    assert second["id"] == "2" and second["result"] == "2" and last == {"ok": True, "id": "3"}
+
+
 def test_an_error_that_cannot_be_shown_still_keeps_the_session(monkeypatch):
     """Formatting an error runs caller code; an exit raised there left the
     worker (first review of #364). A fixed message is given instead."""
@@ -251,30 +298,44 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     assert order == ["namespace", "harden"]
 
 
-def test_a_reset_after_hardening_reuses_the_startup_namespace(monkeypatch):
-    """The startup code ran before the worker moved into its private directory
-    and installed the process gate; a reset must not run it again there, where
-    an operator's startup could fail (first review of #364)."""
+def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch):
+    """The startup code first ran before the worker moved into its private
+    directory and installed the process gate. A reset runs it again in the
+    directory it ran in, under the gate, so it binds fresh objects; if it
+    cannot run there now, what it bound the first time is reused (first and
+    second reviews of #364)."""
     from sagemath_mcp import _sage_worker
 
     runs: list[str] = []
+    refuse = False
 
     def counting_exec(code, namespace):
         runs.append(code)
+        if refuse:
+            raise PermissionError("refused by the gate")
         exec(code, namespace)  # the test's own startup code
 
+    moves: list[str] = []
     monkeypatch.setattr(_sage_worker, "exec", counting_exec, raising=False)
-    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    monkeypatch.setattr(_sage_worker.os, "chdir", moves.append)
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", False)
+    monkeypatch.setattr(_sage_worker, "STARTUP_CODE", "fresh = []")
     monkeypatch.setattr(_sage_worker, "_STARTUP_NAMESPACE", None)
     monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
+    monkeypatch.setattr(_sage_worker, "_STARTUP_DIRECTORY", "/where/it/started")
     first = _sage_worker._build_namespace()
-    unhardened = _sage_worker._build_namespace()
-    assert runs == ["from math import *"] * 2  # before hardening, as always
-    monkeypatch.setattr(_sage_worker, "_WORKSPACE", object())
+    assert runs == ["fresh = []"] and moves == []
+
+    monkeypatch.setattr(_sage_worker, "_WORKSPACE", SimpleNamespace(name="/private"))
     again = _sage_worker._build_namespace()
-    assert runs == ["from math import *"] * 2
-    assert again is not first and again["sqrt"] is first["sqrt"] is unhardened["sqrt"]
-    assert again["__builtins__"] is not __builtins__  # restricted, as after a run
+    assert runs == ["fresh = []"] * 2 and moves == ["/where/it/started", "/private"]
+    assert again["fresh"] == [] and again["fresh"] is not first["fresh"]
+
+    refuse = True
+    fallback = _sage_worker._build_namespace()
+    assert runs == ["fresh = []"] * 3 and moves[-2:] == ["/where/it/started", "/private"]
+    assert fallback["fresh"] is first["fresh"]
+    assert fallback["__builtins__"] is not __builtins__  # restricted, as after a run
 
 
 def test_sage_wraps_copies_only_a_routines_metadata(monkeypatch):

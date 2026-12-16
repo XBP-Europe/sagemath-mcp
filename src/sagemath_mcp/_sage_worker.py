@@ -46,6 +46,8 @@ _STARTUP_ERROR: str | None = None
 _STARTUP_NAMESPACE: dict[str, Any] | None = None
 # The private working directory `_harden_process` moves into; None until then.
 _WORKSPACE: tempfile.TemporaryDirectory[str] | None = None
+# Where the worker started, and so where its startup code first ran.
+_STARTUP_DIRECTORY = os.getcwd()
 
 # Names the caller bound in code that passed validation.
 #
@@ -413,14 +415,16 @@ def _build_namespace() -> dict[str, Any]:
     ns["__name__"] = "__main__"
     preload = "from math import *" if PURE_PYTHON else STARTUP_CODE
     if preload and _WORKSPACE is not None and _STARTUP_NAMESPACE is not None:
-        # A reset in a hardened worker. The startup code ran once and
-        # succeeded, before `_harden_process` moved into the private directory
-        # and installed the process gate; run again, it would run somewhere
-        # else and under the gate, and an operator's startup that reads a
-        # relative path or starts a program would break every later call
-        # (first review of #364). What it bound is reused instead; for
-        # `from sage.all import *` those are the same objects.
-        ns.update(_STARTUP_NAMESPACE)
+        # A reset in a hardened worker. The startup code first ran before
+        # `_harden_process` moved into the private directory and installed the
+        # process gate. It runs again where it ran then, so a relative path
+        # means what it meant, and under the gate, which never steps aside. If
+        # it cannot run there now (it starts a program the gate refuses), what
+        # it bound the first time is reused, so the session still works
+        # (first and second reviews of #364).
+        if not _run_startup_again(preload, ns):
+            ns.clear()
+            ns.update(_STARTUP_NAMESPACE)
     elif preload:
         try:
             # The preload needs real builtins: importing sage.all uses
@@ -1505,6 +1509,11 @@ def _execute(
             stdout_buffer.getvalue() if stdout_buffer else "",
             lambda error: _values_called(error, (compiled.prefix, compiled.tail), namespace),
         )
+    except BaseException as exc:
+        # The rest of the family: `raise GeneratorExit`, `raise BaseException()`,
+        # a BaseExceptionGroup, raised by caller code or a library. None is a
+        # reason to end the session (second review of #364).
+        return _error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
 
 
     finally:
@@ -1591,11 +1600,25 @@ def _harden_process() -> None:
     (importing Sage starts programs of its own), and only by the worker
     process: an audit hook cannot be removed, so tests must never install one.
     """
-    global _WORKSPACE
+    global _WORKSPACE, _STARTUP_DIRECTORY
+    _STARTUP_DIRECTORY = os.getcwd()
     _WORKSPACE = tempfile.TemporaryDirectory(prefix="sagemath-mcp-worker-")
     os.chdir(_WORKSPACE.name)
     spawns.install([_WORKSPACE.name, *_sage_temporary_directory()])
     _guard_attribute_copiers(list(sys.modules.values()))
+
+
+def _run_startup_again(preload: str, ns: dict[str, Any]) -> bool:
+    """Run the startup code in the directory it first ran in; False if it
+    cannot run there now."""
+    try:
+        os.chdir(_STARTUP_DIRECTORY)
+        exec(preload, ns)  # noqa: S102 - the server's own startup code, not a caller's
+        return True
+    except Exception:
+        return False
+    finally:
+        os.chdir(cast(tempfile.TemporaryDirectory, _WORKSPACE).name)
 
 
 def _sage_temporary_directory() -> list[str]:
@@ -1633,15 +1656,21 @@ def _main(*, harden: bool = False) -> int:
         msg_id = message.get("id")
 
         if msg_type == "execute":
-            response = _execute(
-                code=message["code"],
-                want_latex=bool(message.get("want_latex", False)),
-                capture_stdout=bool(message.get("capture_stdout", True)),
-                namespace=namespace,
-                trusted=bool(message.get("trusted", False)),
-                stream_id=msg_id if message.get("stream") else None,
-                lost=message.get("lost"),
-            )
+            try:
+                response = _execute(
+                    code=message["code"],
+                    want_latex=bool(message.get("want_latex", False)),
+                    capture_stdout=bool(message.get("capture_stdout", True)),
+                    namespace=namespace,
+                    trusted=bool(message.get("trusted", False)),
+                    stream_id=msg_id if message.get("stream") else None,
+                    lost=message.get("lost"),
+                )
+            except BaseException as exc:
+                # The last resort: whatever gets past `_execute`'s own handlers,
+                # such as an interrupt while a snippet is validated, costs this
+                # call, not the session (second review of #364).
+                response = _error_payload(exc, "")
             names = _caller_names(namespace)
             response.update(names)
             response["id"] = msg_id

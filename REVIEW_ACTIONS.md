@@ -7637,8 +7637,17 @@ is now listed as Sage's feature declares it, under a distribution's
 A reset rebuilt the namespace by running the startup code again, which now
 ran in the private directory and under the gate: an operator's startup that
 reads a relative path or starts a program broke every later call (first
-review of #364). A reset in a hardened worker reuses what the startup bound
-the first time; for `from sage.all import *` those are the same objects.
+review of #364). A reset in a hardened worker now runs it again in the
+directory it first ran in, still under the gate, so it binds fresh objects.
+If it cannot run there now, what it bound the first time is reused, so the
+session keeps working (second review).
+
+The shell screen first read the whole command, quotes included, so an install
+path that `shlex.quote` had quoted (a space, `(`, `~`, an accented letter), or
+one with `@` or `%`, which it leaves alone and sh takes literally, made every
+nauty call fail (second review). It now follows sh's quoting. Inside single
+quotes nothing is interpreted. Inside double quotes `$`, backquotes and
+backslashes are refused. Outside quotes `@` and `%` are literal.
 
 The temporary directories are Sage's own (`tmp_filename()`, where PALP's files
 go) and the worker's private working directory. The worker now runs in the
@@ -7693,6 +7702,12 @@ An exit is an error in that call (type `SystemExit`), and the session goes on.
 Reporting an error runs caller code (an exception's `__str__`, an exit's
 value), so a failure there, an exit included, gives a fixed message instead
 (first review of #364).
+
+So is everything else of the family that is not an `Exception`, such as
+`raise GeneratorExit`, `raise BaseException()` or a `BaseExceptionGroup`, and
+the main loop catches whatever still gets past the execute path, such as an
+interrupt while a snippet is validated. That costs one call, not the session
+(second review).
 With item 121, dot2tex's start of Graphviz's `dot` is refused where it is
 installed, and its `sys.exit(1)` is this error where it is not.
 

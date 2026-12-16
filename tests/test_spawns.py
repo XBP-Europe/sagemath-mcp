@@ -8,6 +8,7 @@ Sage's mathematics and paths outside the temporary directory must not.
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -111,6 +112,32 @@ def test_shell_syntax_strangers_and_outside_paths_are_refused(
 ) -> None:
     reason = _verdict(gate, _shell(command, str(temporary)))
     assert reason is not None and why in reason, (command, reason)
+
+
+def test_an_install_path_sh_takes_literally_is_admitted(
+    gate: spawns._Gate, temporary: Path
+) -> None:
+    """Sage builds `shlex.quote(path) + options`: inside single quotes sh
+    interprets nothing, and `@` and `%` it leaves alone, so an install under
+    such a path still runs (second review of #364)."""
+    for directory in ("/home/J\u00fcrgen/sage", "/home/me/My Math (2026)", "/home/~me/s#ge",
+                      "/srv/sage@2026/100%"):
+        command = f"{shlex.quote(directory + '/bin/geng')} 4 0/2"
+        assert _verdict(gate, _shell(command, str(temporary))) is None, command
+    inside = temporary / "odd (dir)"
+    inside.mkdir()
+    lin_sys = f"/opt/sage/local/bin/geng 4 {shlex.quote(str(inside / 'out'))}"
+    assert _verdict(gate, _shell(lin_sys, str(temporary))) is None
+    for command, why in (
+        ('/opt/sage/local/bin/geng "$(true)"', "inside double quotes"),
+        ('/opt/sage/local/bin/geng "`true`"', "inside double quotes"),
+        ('/opt/sage/local/bin/geng "a\\b"', "inside double quotes"),
+        ("/opt/sage/local/bin/geng '$(true)'", "argument"),
+        ("/opt/sage/local/bin/geng 'a=/etc/x'", "argument"),
+        ("/opt/sage/local/bin/geng 'a b'", "argument"),
+    ):
+        reason = _verdict(gate, _shell(command, str(temporary)))
+        assert reason is not None and why in reason, (command, reason)
 
 
 def test_a_program_in_the_temporary_directory_is_refused(

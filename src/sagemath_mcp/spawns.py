@@ -17,9 +17,9 @@ Every start needs a program that is one of Sage's mathematics programs
 is not a file in the temporary directories. A shell command is where caller
 text arrives, so it must also be a plain one:
 
-- no character outside `_SHELL_SAFE` (so no `;`, `|`, `&`, `$`, backquote,
-  `*`, `?` or newline), brackets only inside quotes, and a single `-c`
-  command;
+- outside quotes, no character outside `_SHELL_SAFE` (so no `;`, `|`, `&`,
+  `$`, backquote, `*`, `?` or newline) and no bracket; inside double quotes,
+  no `$`, backquote or backslash; a single `-c` command;
 - `<` or `>` only into the temporary directories;
 - every argument an option or number (`_WORD`), a bracketed list (`_LIST`),
   or a path inside the temporary directories.
@@ -94,10 +94,13 @@ _PROGRAMS = re.compile(
     )
 )
 _SHELLS = frozenset({"sh", "bash", "dash"})
-_SHELL_SAFE = frozenset(string.ascii_letters + string.digits + " _-.,:=+/<>\"'[]")
+# Outside quotes: what sh takes literally, plus `<` and `>`. `shlex.quote`
+# leaves `@` and `%` unquoted, and sh gives them no meaning.
+_SHELL_SAFE = frozenset(string.ascii_letters + string.digits + " _-.,:=+/<>@%")
+# Inside double quotes sh still expands these.
+_DOUBLE_QUOTE_EXPANDS = frozenset("$`\\")
 _WORD = re.compile(r"[A-Za-z0-9_.,:=+-]+")
 _LIST = re.compile(r"\[[0-9,+-]*\]")
-_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _REDIRECTIONS = frozenset({"<", ">"})
 _EVENTS = frozenset(
     {"subprocess.Popen", "os.system", "os.posix_spawn", "os.exec", "os.spawn"}
@@ -122,6 +125,32 @@ class RefusedProgram(PermissionError, subprocess.CalledProcessError):
 
     def __str__(self) -> str:
         return str(self.args[0])
+
+
+def _shell_syntax(command: str) -> str | None:
+    """Why sh would read more into *command* than words and `<`/`>`; None if
+    it would not.
+
+    Inside single quotes sh interprets nothing, so an install path that
+    `shlex.quote` quoted may hold any character (second review of #364).
+    Inside double quotes it still expands `$`, backquotes and backslashes.
+    Outside quotes, only `_SHELL_SAFE` is literal, and brackets are patterns.
+    """
+    quote = None
+    for char in command:
+        if quote == "'":
+            quote = None if char == "'" else quote
+        elif quote == '"':
+            if char in _DOUBLE_QUOTE_EXPANDS:
+                return f"the shell would interpret {char!r} inside double quotes"
+            quote = None if char == '"' else quote
+        elif char in "\"'":
+            quote = char
+        elif char in "[]":
+            return "an unquoted bracket is a shell pattern"
+        elif char not in _SHELL_SAFE:
+            return f"the shell would interpret {char!r}"
+    return "a quotation is not closed" if quote is not None else None
 
 
 class _Gate:
@@ -160,17 +189,9 @@ class _Gate:
         return shlex.join(argv), self._program(executable, cwd)
 
     def _shell(self, command: str, cwd: str | None) -> str | None:
-        unsafe = sorted(set(command) - _SHELL_SAFE)
-        if unsafe:
-            return f"the shell would interpret {''.join(unsafe)!r}"
-        quote = None
-        for char in command:
-            if char in "\"'":
-                quote = None if quote == char else (char if quote is None else quote)
-            elif char in "[]" and quote is None:
-                return "an unquoted bracket is a shell pattern"
-        if quote is not None:
-            return "a quotation is not closed"
+        reason = _shell_syntax(command)
+        if reason is not None:
+            return reason
         lexer = shlex.shlex(command, posix=True, punctuation_chars="<>")
         lexer.whitespace_split = True
         tokens = list(lexer)
@@ -207,7 +228,9 @@ class _Gate:
         for word in words:
             if _WORD.fullmatch(word) or _LIST.fullmatch(word):
                 continue
-            pathlike = "/" in word and _PATH.fullmatch(word) and not word.startswith("-")
+            # A path may hold any character (it was quoted, or sh takes it
+            # literally), but not `=` or `:`, which make it an option's value.
+            pathlike = "/" in word and not word.startswith("-") and not set(word) & set("=:")
             if pathlike and self._inside(word, cwd):
                 continue
             return f"the argument {word!r} is not an option, a number or a temporary path"

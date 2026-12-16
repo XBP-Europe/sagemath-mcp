@@ -119,9 +119,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An exit ended the session.** `raise SystemExit`, or a library calling
   `sys.exit` (passagemath's `Graph.tikz()` goes through dot2tex, which does
   when Graphviz is missing), stopped the worker and discarded the session's
-  variables. It is now an error in that call, and the session goes on, even
-  if showing the error runs code that exits. `REVIEW_ACTIONS.md` item 122
-  (low).
+  variables. So did `raise GeneratorExit` and `raise BaseException()`. Each is
+  now an error in that call, and the session goes on, even if showing the error
+  runs code that exits. `REVIEW_ACTIONS.md` item 122 (low).
 - **A positional class pattern read any attribute its class named.** `case
   C(p):` binds `p` to the attribute named in `C.__match_args__`. Caller code
   cannot write a dunder, but `type()` takes one as a string key, so a class

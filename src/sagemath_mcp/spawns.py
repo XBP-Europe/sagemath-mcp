@@ -22,7 +22,7 @@ text arrives, so it must also be a plain one:
   no `$`, backquote or backslash; a single `-c` command;
 - `<` or `>` only into the temporary directories;
 - every argument an option or number (`_WORD`), a bracketed list (`_LIST`),
-  or a path inside the temporary directories.
+  or a path of plain characters (`_PATH`) inside the temporary directories.
 
 An argument list (`Popen([...])`, `posix_spawn`, and the `exec` with which
 pexpect starts Singular or GAP) is one Sage builds itself, from fixed options,
@@ -101,6 +101,11 @@ _SHELL_SAFE = frozenset(string.ascii_letters + string.digits + " _-.,:=+/<>@%")
 _DOUBLE_QUOTE_EXPANDS = frozenset("$`\\")
 _WORD = re.compile(r"[A-Za-z0-9_.,:=+-]+")
 _LIST = re.compile(r"\[[0-9,+-]*\]")
+# A path argument: what a file name needs, nothing a program could read as
+# code. A relative path resolves inside the working directory, one of the
+# temporary directories, so without this any text with a slash in it would
+# pass as a temporary path.
+_PATH = re.compile(r"[A-Za-z0-9_./@%+,-]+")
 _REDIRECTIONS = frozenset({"<", ">"})
 _EVENTS = frozenset(
     {"subprocess.Popen", "os.system", "os.posix_spawn", "os.exec", "os.spawn"}
@@ -135,9 +140,14 @@ def _shell_syntax(command: str) -> str | None:
     `shlex.quote` quoted may hold any character (second review of #364).
     Inside double quotes it still expands `$`, backquotes and backslashes.
     Outside quotes, only `_SHELL_SAFE` is literal, and brackets are patterns.
+    A `<` or `>` inside quotes is refused: shlex drops the quotes, so the gate
+    would judge it as a redirection that sh never makes, and the word after
+    it would skip the argument rules (review of #364 before 0.14.1).
     """
     quote = None
     for char in command:
+        if quote is not None and char in "<>":
+            return f"a {char!r} inside quotes is a word to sh but a redirection to shlex"
         if quote == "'":
             quote = None if char == "'" else quote
         elif quote == '"':
@@ -205,9 +215,9 @@ class _Gate:
         for token in rest:
             if token in _REDIRECTIONS:
                 target = next(rest, "")
-                if not target or not self._inside(target, cwd):
+                if set(target) <= set("<>") or not self._inside(target, cwd):
                     return f"`{token}` may redirect only into the temporary directories"
-            elif set(token) <= set("<>"):
+            elif token and set(token) <= set("<>"):
                 return f"the redirection `{token}` is not a plain `<` or `>`"
             else:
                 words.append(token)
@@ -217,6 +227,10 @@ class _Gate:
         name = os.path.basename(token)
         if not _PROGRAMS.fullmatch(name):
             return f"`{name}` is not one of SageMath's mathematics programs"
+        if "/" in token and not token.startswith("/"):
+            # A relative path, or an assignment such as `X=/usr/bin/geng`,
+            # after which sh runs the next word (review of #364 before 0.14.1).
+            return f"`{name}` must be named by an absolute path or by its name alone"
         path = token if "/" in token else self._which(token)
         if path is None:
             return f"`{name}` is not installed"
@@ -228,9 +242,10 @@ class _Gate:
         for word in words:
             if _WORD.fullmatch(word) or _LIST.fullmatch(word):
                 continue
-            # A path may hold any character (it was quoted, or sh takes it
-            # literally), but not `=` or `:`, which make it an option's value.
-            pathlike = "/" in word and not word.startswith("-") and not set(word) & set("=:")
+            # Not `=` or `:`, which make it an option's value; a quoted
+            # install path is the program's, a quoted temporary file a
+            # redirection's, neither an argument's.
+            pathlike = "/" in word and not word.startswith("-") and _PATH.fullmatch(word)
             if pathlike and self._inside(word, cwd):
                 continue
             return f"the argument {word!r} is not an option, a number or a temporary path"

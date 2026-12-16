@@ -234,6 +234,49 @@ def test_what_escapes_execute_costs_one_call(monkeypatch):
     assert second["id"] == "2" and second["result"] == "2" and last == {"ok": True, "id": "3"}
 
 
+def test_an_interrupt_during_the_reseal_does_not_leave_it_half_done(monkeypatch):
+    """A tool's prelude puts back every scrubbed name; the reseal after it
+    takes them away again. An interrupt landing inside the reseal used to end
+    the worker; with the main loop's last resort it would have kept a session
+    whose namespace was half resealed (review of #364 before 0.14.1). The
+    reseal runs to the end."""
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    namespace = _sage_worker._build_namespace()
+    reseal = _sage_worker._reseal_namespace
+    calls: list[frozenset[str]] = []
+
+    def interrupted_once(ns, introduced=frozenset()):
+        calls.append(introduced)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        reseal(ns, introduced)
+
+    monkeypatch.setattr(_sage_worker, "_reseal_namespace", interrupted_once)
+    response = _sage_worker._execute("_t = 2\n_t", False, False, namespace, trusted=True)
+    assert response["ok"] is True and response["result"] == "2", response
+    assert len(calls) == 2 and calls[0] == calls[1] and "_t" in calls[0]
+
+
+def test_what_escapes_a_trusted_call_still_ends_the_worker(monkeypatch):
+    """After a trusted call the namespace may still hold what its prelude put
+    back, if the reseal never ran; losing the session is the safe outcome
+    there, as it was before the last resort (review of #364 before 0.14.1)."""
+    from sagemath_mcp import _sage_worker
+
+    def escaping(**kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    monkeypatch.setattr(_sage_worker, "_execute", escaping)
+    frame = json.dumps({"type": "execute", "id": "1", "code": "1+1", "trusted": True})
+    monkeypatch.setattr(_sage_worker.sys, "stdin", io.StringIO(frame + "\n"))
+    monkeypatch.setattr(_sage_worker.sys, "stdout", io.StringIO())
+    with pytest.raises(KeyboardInterrupt):
+        _sage_worker._main()
+
+
 def test_an_error_that_cannot_be_shown_still_keeps_the_session(monkeypatch):
     """Formatting an error runs caller code; an exit raised there left the
     worker (first review of #364). A fixed message is given instead."""
@@ -272,7 +315,11 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
     monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    # Where the worker started, read before its startup code ran: a startup
+    # that changes directory must not move it (review of #364 before 0.14.1).
+    monkeypatch.setattr(_sage_worker, "_STARTUP_DIRECTORY", "/where/it/started")
     _sage_worker._harden_process()
+    assert _sage_worker._STARTUP_DIRECTORY == "/where/it/started"
     workspace = _sage_worker._WORKSPACE
     assert workspace is not None and moves == [workspace.name]
     assert os.path.dirname(workspace.name) == str(tmp_path) and installs == [[workspace.name]]
@@ -307,12 +354,12 @@ def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch
     from sagemath_mcp import _sage_worker
 
     runs: list[str] = []
-    refuse = False
+    failure: BaseException | None = None
 
     def counting_exec(code, namespace):
         runs.append(code)
-        if refuse:
-            raise PermissionError("refused by the gate")
+        if failure is not None:
+            raise failure
         exec(code, namespace)  # the test's own startup code
 
     moves: list[str] = []
@@ -331,11 +378,15 @@ def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch
     assert runs == ["fresh = []"] * 2 and moves == ["/where/it/started", "/private"]
     assert again["fresh"] == [] and again["fresh"] is not first["fresh"]
 
-    refuse = True
-    fallback = _sage_worker._build_namespace()
-    assert runs == ["fresh = []"] * 3 and moves[-2:] == ["/where/it/started", "/private"]
-    assert fallback["fresh"] is first["fresh"]
-    assert fallback["__builtins__"] is not __builtins__  # restricted, as after a run
+    # Refused by the gate, or interrupted or exited (review of #364 before
+    # 0.14.1): the first namespace is reused, and the worker goes on.
+    for case in (PermissionError("refused by the gate"), KeyboardInterrupt(), SystemExit(3)):
+        failure = case  # what `counting_exec` raises
+        fallback = _sage_worker._build_namespace()
+        assert runs[-1] == "fresh = []" and moves[-2:] == ["/where/it/started", "/private"]
+        assert fallback["fresh"] is first["fresh"]
+        assert fallback["__builtins__"] is not __builtins__  # restricted, as after a run
+    assert len(runs) == 5
 
 
 def test_sage_wraps_copies_only_a_routines_metadata(monkeypatch):

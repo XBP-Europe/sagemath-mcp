@@ -701,6 +701,22 @@ def _reseal_namespace(ns: dict[str, Any], introduced: frozenset[str] = frozenset
     )
 
 
+def _reseal_firmly(ns: dict[str, Any], introduced: frozenset[str]) -> None:
+    """Reseal to the end, however often an interrupt lands in it.
+
+    An interrupt inside the reseal used to end the worker. With the main
+    loop's last resort it would have kept a session whose namespace still held
+    what a tool's prelude put back (review of #364 before 0.14.1). Each step
+    of the reseal can be repeated, so it starts again until it completes.
+    """
+    while True:
+        try:
+            _reseal_namespace(ns, introduced)
+        except KeyboardInterrupt:
+            continue
+        return
+
+
 def _strip_from_sage_all(names: Any) -> int:
     """Remove names from `sage.all` itself, not only from the worker namespace.
 
@@ -1529,7 +1545,7 @@ def _execute(
             # catches an overwrite of a name the caller already had, and the
             # key diff catches what `from sage.all import *` brings in, which
             # no AST walk enumerates.
-            _reseal_namespace(
+            _reseal_firmly(
                 namespace,
                 (frozenset(namespace) - before_trusted) | compiled.bound_here,
             )
@@ -1600,8 +1616,7 @@ def _harden_process() -> None:
     (importing Sage starts programs of its own), and only by the worker
     process: an audit hook cannot be removed, so tests must never install one.
     """
-    global _WORKSPACE, _STARTUP_DIRECTORY
-    _STARTUP_DIRECTORY = os.getcwd()
+    global _WORKSPACE
     _WORKSPACE = tempfile.TemporaryDirectory(prefix="sagemath-mcp-worker-")
     os.chdir(_WORKSPACE.name)
     spawns.install([_WORKSPACE.name, *_sage_temporary_directory()])
@@ -1615,7 +1630,7 @@ def _run_startup_again(preload: str, ns: dict[str, Any]) -> bool:
         os.chdir(_STARTUP_DIRECTORY)
         exec(preload, ns)  # noqa: S102 - the server's own startup code, not a caller's
         return True
-    except Exception:
+    except BaseException:  # an interrupt or an exit too: reuse what it bound
         return False
     finally:
         os.chdir(cast(tempfile.TemporaryDirectory, _WORKSPACE).name)
@@ -1669,7 +1684,12 @@ def _main(*, harden: bool = False) -> int:
             except BaseException as exc:
                 # The last resort: whatever gets past `_execute`'s own handlers,
                 # such as an interrupt while a snippet is validated, costs this
-                # call, not the session (second review of #364).
+                # call, not the session (second review of #364). Not after a
+                # trusted call: its reseal may not have run, so the namespace
+                # may still hold what its prelude put back, and the worker ends
+                # as it did before (review of #364 before 0.14.1).
+                if message.get("trusted"):
+                    raise
                 response = _error_payload(exc, "")
             names = _caller_names(namespace)
             response.update(names)

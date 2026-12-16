@@ -99,7 +99,7 @@ def test_sages_own_commands_are_admitted(gate: spawns._Gate, temporary: Path) ->
         ("/opt/sage/local/bin/geng --out=/home/someone/x", "argument"),
         ("/opt/sage/local/bin/geng -o/home/someone/x", "argument"),
         ('/opt/sage/local/bin/geng "a b"', "argument"),
-        ('/opt/sage/local/bin/geng "a<b"', "argument"),
+        ('/opt/sage/local/bin/geng "a<b"', "inside quotes"),
         ("gcc -o x x.c", "not one of"),
         ("command -v gcc", "not one of"),
         ("sage -p", "not one of"),
@@ -126,8 +126,8 @@ def test_an_install_path_sh_takes_literally_is_admitted(
         assert _verdict(gate, _shell(command, str(temporary))) is None, command
     inside = temporary / "odd (dir)"
     inside.mkdir()
-    lin_sys = f"/opt/sage/local/bin/geng 4 {shlex.quote(str(inside / 'out'))}"
-    assert _verdict(gate, _shell(lin_sys, str(temporary))) is None
+    redirected = f"/opt/sage/local/bin/geng 4 > {shlex.quote(str(inside / 'out'))}"
+    assert _verdict(gate, _shell(redirected, str(temporary))) is None
     for command, why in (
         ('/opt/sage/local/bin/geng "$(true)"', "inside double quotes"),
         ('/opt/sage/local/bin/geng "`true`"', "inside double quotes"),
@@ -138,6 +138,59 @@ def test_an_install_path_sh_takes_literally_is_admitted(
     ):
         reason = _verdict(gate, _shell(command, str(temporary)))
         assert reason is not None and why in reason, (command, reason)
+
+
+def test_a_path_argument_is_plain_characters(gate: spawns._Gate, temporary: Path) -> None:
+    """A relative path resolves inside the working directory, one of the
+    temporary directories, so once quotes admitted any character, any text
+    with a slash in it passed as a temporary path -- code an interpreter would
+    run included (review of #364 before 0.14.1). An argument path is the
+    characters a file name needs; a redirection target may still be any file
+    in the temporary directories, and the program any quoted install path."""
+    cwd = str(temporary)
+    for argument in ("0/2", "out/graphs.g6", "sub-dir/a_b.c,d+e@f%g", str(temporary / "x")):
+        command = f"/opt/sage/local/bin/geng 4 {shlex.quote(argument)}"
+        assert _verdict(gate, _shell(command, cwd)) is None, command
+    for argument in ('f("x")/2', "a/b c", "(1)/2", "x/'y", "~/x", "a/b#c", str(temporary / "a b"),
+                     "a b/;touch x", "x/$(id)", "x/\nid", ""):
+        command = f"/opt/sage/local/bin/geng 4 {shlex.quote(argument)}"
+        reason = _verdict(gate, _shell(command, cwd))
+        assert reason is not None and "argument" in reason, (command, reason)
+    reason = _verdict(gate, _shell('/opt/sage/local/bin/geng 4 "a b/;id"', cwd))
+    assert reason is not None and "argument" in reason
+
+
+def test_a_quoted_angle_bracket_is_refused(gate: spawns._Gate, temporary: Path) -> None:
+    """shlex drops the quotes, so a quoted `'<'` reached the gate as a
+    redirection while sh passes it on as a word; the word after it then
+    skipped every argument rule (review of #364 before 0.14.1)."""
+    cwd = str(temporary)
+    for command in (
+        "/opt/sage/local/bin/geng 4 '<' --out=/etc/passwd",
+        '/opt/sage/local/bin/geng 4 ">" -o/etc/passwd',
+        "/opt/sage/local/bin/geng 4 'a>b'",
+    ):
+        reason = _verdict(gate, _shell(command, cwd))
+        assert reason is not None and "inside quotes" in reason, (command, reason)
+    for command in ("/opt/sage/local/bin/geng 4 > <", "/opt/sage/local/bin/geng 4 >"):
+        reason = _verdict(gate, _shell(command, cwd))
+        assert reason is not None and "may redirect only" in reason, (command, reason)
+    assert _verdict(gate, _shell(f"/opt/sage/local/bin/geng 4 > {temporary}/out", cwd)) is None
+
+
+def test_a_program_is_named_by_its_name_or_an_absolute_path(
+    gate: spawns._Gate, temporary: Path
+) -> None:
+    """`X=/opt/.../geng rm ..` passed as the program `geng`: sh reads the
+    first word as an assignment and runs the second. Only the working
+    directory being a temporary one refused it (review of #364 before
+    0.14.1)."""
+    for command, cwd in (
+        ("X=/opt/sage/local/bin/geng 4", "/"),
+        ("local/bin/geng 4", "/opt/sage"),
+    ):
+        reason = _verdict(gate, _shell(command, cwd))
+        assert reason is not None and "absolute path" in reason, (command, reason)
 
 
 def test_a_program_in_the_temporary_directory_is_refused(

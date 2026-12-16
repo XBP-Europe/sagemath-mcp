@@ -7649,6 +7649,30 @@ nauty call fail (second review). It now follows sh's quoting. Inside single
 quotes nothing is interpreted. Inside double quotes `$`, backquotes and
 backslashes are refused. Outside quotes `@` and `%` are literal.
 
+That change also let an argument that looked like a path hold any character.
+A relative path resolves inside the working directory, which is one of the
+temporary directories, so any quoted text with a slash in it passed as a
+temporary path, including a call such as `f("x")/2` that an interpreter would
+run (review of the second round before 0.14.1). No caller-reachable shell
+command in Sage 10.10, Sage 11.0.rc1 or passagemath 10.8.16 lets the caller
+choose an interpreter as its program, because `_palp` looks its program up as
+a PALP executable, so this widened the rule without opening a route. An
+argument path is again plain characters (`_PATH`). A quoted install path is
+still admitted as the program, and a quoted temporary file as the target of
+`<` or `>`, which are the only places Sage's own commands put them.
+
+The same review found two older gaps in the first round's grammar. shlex drops
+quotes, so a quoted `'<'` reached the gate as a redirection while sh passes it
+on as a word, and the word after it was checked only for resolving inside the
+working directory: `geng 4 '<' --out=/etc/passwd` was admitted. A `<` or `>`
+inside quotes is now refused, so every redirection the gate sees is one sh
+makes, and a target that is empty or another operator is refused too. The
+program was judged by its last path component, so `X=/opt/sage/local/bin/geng
+rm ..`, where sh reads the first word as an assignment and runs `rm`, was
+refused only because the working directory is a temporary one. No Sage
+command puts caller text first. A program is now named by its name alone or
+by an absolute path.
+
 The temporary directories are Sage's own (`tmp_filename()`, where PALP's files
 go) and the worker's private working directory. The worker now runs in the
 private one, not wherever the server was started, so a file name with no `/`
@@ -7708,6 +7732,18 @@ So is everything else of the family that is not an `Exception`, such as
 the main loop catches whatever still gets past the execute path, such as an
 interrupt while a snippet is validated. That costs one call, not the session
 (second review).
+
+That last resort must not keep a session after a trusted call (review of the
+second round before 0.14.1). A tool's prelude runs `from sage.all import *`,
+which puts back every name the scrub removed, and the reseal in `_execute`'s
+`finally` takes them away again. An interrupt landing inside the reseal used
+to end the worker. With the last resort it would have kept a session whose
+namespace still held those names, with a caller's dead-code reservations of
+them still honoured. The reseal now starts again until it completes, and
+whatever still gets past `_execute` on a trusted call ends the worker as
+before. A reset whose startup code is interrupted or exits reuses what it
+bound the first time, and the directory the startup first ran in is read
+before it runs, not after.
 With item 121, dot2tex's start of Graphviz's `dot` is refused where it is
 installed, and its `sys.exit(1)` is this error where it is not.
 

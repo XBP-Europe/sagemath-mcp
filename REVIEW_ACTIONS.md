@@ -7269,3 +7269,298 @@ in-process counterweight in `test_what_those_objects_show_still_works`.
 ### Status
 
 Fixed 2026-12-15.
+
+## 117. An array's ctypes interface handed caller code the ctypes module — critical — DONE
+
+### What was wrong
+
+`matrix(...).numpy()` is offered and returns a numpy array. Its `.ctypes`
+attribute is numpy's ctypes interface (`numpy._core._internal._ctypes`), whose
+constructor keeps the `ctypes` module as `self._ctypes`. So `a.ctypes._ctypes`
+was the live `ctypes` module, and `a.ctypes.shape` a ctypes array. The validator
+accepts each of those spellings: none is a dunder, and no attribute rule names
+`ctypes`, `_ctypes` or `shape`. At runtime the boundary passed every module
+through as an ordinary value: item 112 holds the objects of other interpreters
+by class, and a module is not one.
+
+Reported 2026-12-15 by the second automated review of #362, and kept out of it
+as pre-existing. Verified on real SageMath 10.10 through the worker, harmlessly:
+`repr(a.ctypes._ctypes)` was `<module 'ctypes' from
+'/usr/lib/python3.12/ctypes/__init__.py'>`. Nothing was called on it. Present
+since numpy arrays were reachable through `.numpy()`.
+
+### Why critical
+
+The ctypes module loads native libraries (`CDLL`) and reaches the interpreter
+(`pythonapi`) and raw memory: arbitrary code in the worker, which is what the
+validator exists to prevent. The route was not exercised beyond the repr.
+
+### The fix
+
+- Modules are held at the boundary. A module hands out whatever it imported, so
+  one reaches caller code only when caller code is offered it anyway: Sage's
+  own (`sage.*`: the catalogs such as `codes`, `designs` and `groups`, but not
+  the root package, `sage.all` or a dangerous module, item 119), and `math` and
+  `operator`, the two the allowlist generator vets (`_SAFE_MODULE_NAMES`). Any
+  other module that a call, attribute read, subscript or loop produces becomes
+  an `InterpreterView` of kind "module", and a container holding one is
+  refused. Before choosing that set, every module reachable from an offered
+  name was listed on 10.10, following module attributes and lazy imports. With
+  the root package withheld there are 84: 62 of Sage's, `math`, `operator`, and
+  20 that Sage's modules imported (`os`, `sys`, `re`, `shlex` and `copyreg`
+  among them), which the rule now holds. The name
+  is read from the module's own namespace through `ModuleType`'s descriptor, so
+  a module subclass cannot answer for it. The server's generated code reaches
+  modules only through `import` statements and `sage.all`, so the tools are
+  untouched.
+- numpy's interface class and the six exported ctypes base classes
+  (`_SimpleCData`, `Array`, `Structure`, `Union`, `_Pointer`, `CFuncPtr`; their
+  common base `_CData` is not exported) join `INTERPRETER_CLASSES` under the
+  kind "ctypes". So `a.ctypes` itself is a view and `a.ctypes.shape` is refused.
+  A unit test fails if Python adds a seventh base.
+
+Both act at runtime, so corpus verdicts do not move.
+
+### How to verify
+
+In `tests/test_boundary.py`, `test_a_module_caller_code_is_not_offered_becomes_a_view`,
+`test_a_module_is_judged_by_the_name_it_was_made_with`,
+`test_the_ctypes_interface_of_an_array_is_held`, `test_a_ctypes_object_is_held`
+and `test_every_kind_of_ctypes_object_is_held` (fail on `main`), with
+`test_the_modules_caller_code_is_offered_stay_usable` as their counterweight. On
+real Sage, `test_numpys_ctypes_interface_is_held` (three spellings, none calling
+into ctypes) and `test_what_sages_databases_and_catalogs_offer_still_works`
+(`codes.HammingCode`, `groups.permutation.Symmetric`, `math`, `operator`, numpy).
+
+### Status
+
+Fixed 2026-12-15.
+
+## 118. Sage's SQL databases created files wherever caller code chose — critical — DONE
+
+### What was wrong
+
+Three doors, one layer under them:
+
+- `SQLDatabase` is offered. `SQLDatabase(path, read_only=False)` passes any
+  path ending in `.db` to `sqlite3.connect`, which creates the file. SQLite
+  opens files in C, so stripping `open` from caller builtins does nothing here,
+  and item 114's sweep for `open(<parameter>, "w")` could not see it.
+- `GenericGraphQuery(sql)` and `SQLQuery(database, sql)` run the SQL they are
+  given. Their database is Sage's own graph database, whose connection is
+  writable whatever `read_only` says: in `sage.databases.sql_db`, `read_only` is
+  a flag the table-editing methods check, and the connection itself opens
+  read-write. So `GenericGraphQuery("ATTACH DATABASE '<path>' AS a")
+  .query_results()` created a file at any path, and `VACUUM INTO '<path>'`
+  writes a copy of the database to one.
+- `get_cursor()` and `get_connection()` on any of these databases hand out the
+  raw sqlite3 objects. A cursor runs any SQL. A connection can also lift its
+  own limits, including `enable_load_extension` (read from the sqlite3 API, not
+  tried).
+
+Removing the names `SQLDatabase` and `SQLQuery`, the fix the review proposed,
+would have left the second and third doors open: `GenericGraphQuery`,
+`GraphQuery`, `GraphDatabase` and `CremonaDatabase` are offered too.
+
+Reported 2026-12-15 by the fifth automated review of #362 (the constructor and
+the raw cursor), and kept out of it as pre-existing; the query-object door was
+found while verifying. Verified on real SageMath 10.10 through the worker, into
+a temporary directory: `SQLDatabase(path, read_only=False)` created `caller.db`,
+`repr(D.get_cursor())` and `repr(GraphDatabase().get_connection())` were raw
+sqlite3 objects, and `GenericGraphQuery("ATTACH DATABASE '<path>' AS a")
+.query_results()` created `attached.db`. Present since those names were
+allowlisted.
+
+### Why critical
+
+It creates and writes files at any path the worker's user can write, with
+tables and rows of the caller's choosing: item 114's class. A raw connection
+adds native-extension loading.
+
+### The fix
+
+- At startup the worker (`_secure_sql_databases`) gives
+  `sage.databases.sql_db` a `sqlite3` whose `connect` opens every database
+  read-only (`mode=ro`), with ATTACH limited to none. SQLite then refuses every
+  write, creates no file that is not there, and refuses `ATTACH` and
+  `VACUUM INTO` (which attaches its target), whoever runs the SQL. Checked first
+  on plain SQLite against temporary files.
+- `SQLDatabase.__init__` refuses unless the instance's class is one Sage
+  defines (`GraphDatabase`, `MiniCremonaDatabase`, `LargeCremonaDatabase`),
+  each of which opens a database it locates itself, compared by identity with
+  the class its module defines. A caller's subclass is refused too, and so is a
+  class that only claims to be Sage's: three-argument `type()` sets a class's
+  module and name from a dict (third review of #363). An integration test fails when a Sage release adds another
+  subclass. A reset rebuilds the namespace in the same worker and runs this
+  again, so the guard is installed once and recognised after that; wrapping it
+  once more per reset would have stacked until a query hit the recursion limit
+  (review of #363). The worker imports `sqlite3` only once Sage's SQL layer
+  has, so a Python built without that optional module still starts a worker
+  (same review).
+- The boundary holds `sqlite3.Connection` and `sqlite3.Cursor` under the kind
+  "SQLite connection", so caller code can neither lift those limits nor run
+  SQL on a raw cursor.
+
+Sage's databases still answer: `GraphQuery(...).query_results()` and
+`CremonaDatabase().elliptic_curve('11a1')` read as before. A database of the
+caller's own (`SQLDatabase()`, in a temporary file) is no longer offered: it is
+storage rather than mathematics, and it reached the same SQL. All of this acts
+at runtime, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_sage_worker.py::test_the_worker_opens_sages_sql_databases_read_only`
+and `tests/test_boundary.py::test_a_raw_sqlite_connection_or_cursor_is_held`
+(fail on `main`). On real Sage, `test_sages_sql_databases_write_nothing` (six
+doors; the directory stays empty), `test_every_sage_sql_database_is_one_the_worker_lets_open`, `test_the_sql_guard_survives_resets_without_stacking`,
+and the database counterweights in
+`test_what_sages_databases_and_catalogs_offer_still_works`.
+
+### Status
+
+Fixed 2026-12-15.
+
+## 119. Offered modules handed out what they had imported — critical — DONE
+
+### What was wrong
+
+A module's namespace holds the names it imported as well as the ones it
+defines, and an attribute read on an offered module reached all of them. On
+SageMath 10.10:
+
+- `lattice_polytope.Popen` was `subprocess.Popen`, and
+  `lattice_polytope.tmp_filename` Sage's temporary-file helper;
+- `graph_coloring.LazyImport` was Sage's lazy importer, which binds any
+  attribute of any module to a name, and `designs.lazy_import` (and the same
+  name on five more modules) its function;
+- `lattice_polytope.sage` was the root `sage` package, because the module does
+  `import sage....`, and from it every module: `sage.all`,
+  `sage.misc.lazy_import`, `sage.interfaces`, `sage.repl`;
+- `type()` of any of the 433 offered names that are lazy-import proxies
+  (`codes`, `groups`, `lattice_polytope`, ...) was the lazy importer's class.
+
+The validator accepts each spelling: it refuses the names it knows (`persist`,
+`os`), and none of these is one. At runtime nothing judged them: item 112 holds
+interpreter objects by class and item 117 module objects by name, and these are
+classes and functions. Most offered modules are lazy-import proxies, which
+forward attribute reads to the module, so a check on module objects alone would
+have missed them as well.
+
+Raised 2026-12-15 by the second automated review of #363 (the root package, as
+pre-existing); the imported helpers and the proxies' class were found while
+verifying it. Verified on real SageMath 10.10 through the worker, harmlessly,
+by the repr of each value: `<class 'subprocess.Popen'>`,
+`<class 'sage.misc.lazy_import.LazyImport'>`, `<cyfunction lazy_import ...>`,
+`<module 'sage' ...>`, `<module 'sage.misc.lazy_import' ...>`. None was
+called. Present since those modules were offered.
+
+### Why critical
+
+`Popen` runs any program, and the lazy importer reaches any function of any
+module: arbitrary code in the worker.
+
+### The fix
+
+- A value read off one of Sage's modules, directly or through a lazy-import
+  proxy, is judged by where it comes from. It is refused if that is a module
+  the namespace scrub treats as dangerous (`scrub_catalog.DANGEROUS_SAGE_MODULES`:
+  the lazy importer, temporary files, pickling and the rest), or a module
+  outside Sage other than a few vetted ones (`math`, `operator`, `copy`,
+  `functools`, `collections`, `warnings`, `ppl`; builtin classes and data, not
+  builtin functions). Across the 38 offered Sage modules on 10.10, 619 values
+  come from Sage and 20 from outside it. The rule refuses `Popen`, the
+  lazy-import helpers and `tmp_filename`, and also `StringIO`, `IOBase` and a
+  `copyreg` helper, which nothing needs.
+- A lazy-import proxy is judged by what it stands for, wherever it turns up:
+  a proxy for an interpreter object or a withheld module is held like the
+  object itself, and a proxy for anything else is handed out unchanged.
+- The lazy importer's class is withheld as a value, so `type(codes)` is a view.
+- The module rule holds the root `sage` package, `sage.all` and the dangerous
+  modules, so `lattice_polytope.sage` is a view.
+- The same checks apply where a name is read some other way. `attrcall` reads
+  its name through the boundary, so `attrcall('Popen', ...)(lattice_polytope)`
+  is refused as the dotted read is. Augmented assignment (`t.name += x`,
+  `t[k] += x`) loaded its target with no guard and handed it to the other
+  operand's `__radd__`; it now loads it through the same checks and refuses a
+  value a read would hold. `sage.interfaces` joins the dangerous origins, as the
+  namespace scrub treats it. All three from the third review of #363. The
+  fourth review caught two regressions in the augmented-assignment rewrite
+  before merge, both fixed: a function read as the target's object stays the
+  function (`C.f.calls += 1`), and a snippet that ends with one still reports a
+  statement. The fifth review caught the fix for the second one nesting a list
+  in a class body, the one statement list the boundary walks itself, so
+  `class S:` / `c['n'] += 1` failed to compile; the class body is now
+  flattened as every other body is (`test_augmented_assignment_in_a_class_body_compiles`).
+
+The server's generated code reads attributes only off modules it imports from
+outside Sage (`json`, `base64`, `io`), which this does not judge, and calls
+`hasattr` on `sage.all`. All of it acts at runtime, so corpus verdicts do not
+move.
+
+### How to verify
+
+In `tests/test_boundary.py`, `test_an_offered_module_withholds_what_it_imported`,
+`test_the_root_package_sage_all_and_dangerous_modules_are_held`,
+`test_the_lazy_importer_class_is_withheld` and
+`test_a_proxy_is_judged_by_what_it_stands_for` (fail on `main`), with
+`test_an_offered_module_hands_out_its_mathematics` and the proxy edge cases as
+counterweights. On real Sage, `test_offered_modules_hand_out_only_their_mathematics`
+(six spellings, none called) and the catalog counterweights in
+`test_what_sages_databases_and_catalogs_offer_still_works`
+(`lattice_polytope.LatticePolytope`, `designs.steiner_triple_system`,
+`graph_coloring.vertex_coloring`, `propcalc.formula`).
+
+### Status
+
+Fixed 2026-12-15.
+
+## 120. Frames and module namespaces reached the interpreter's real builtins — critical — DONE
+
+### What was wrong
+
+Caller code may define generators, and a generator's `gi_frame` is its frame.
+Inside a running generator, `me.gi_frame.f_back` is the frame of the caller
+code that resumed it, and that frame's `f_back` is the worker's own, whose
+`f_builtins` is the interpreter's real builtins dict: `open`, `__import__`,
+`eval`, everything the restricted builtins leave out. A Cython function's
+`func_globals` (every offered Cython function has one) is its module's
+namespace, `__builtins__` included. The validator knows none of `gi_frame`,
+`f_back`, `f_builtins`, `f_globals`, `tb_frame` or `func_globals`, and at runtime
+frames and dicts were ordinary values.
+
+Raised 2026-12-15 by the third automated review of #363, as pre-existing.
+Verified on real SageMath 10.10 through the worker, harmlessly: inside a running
+generator, `'open' in b` and `'__import__' in b` were both true for
+`b = me.gi_frame.f_back.f_back.f_builtins`. Nothing in it was called. On `main`
+the `func_globals` dicts of all 73 offered Cython functions reached caller code;
+item 117's module rule happens to refuse each one, because each holds a module,
+and this item no longer relies on that. Present since caller code could define
+generators.
+
+### Why critical
+
+The real builtins are arbitrary code in the worker.
+
+### The fix
+
+- Frames, code objects and tracebacks are held by type (`types.FrameType`,
+  `CodeType` and `TracebackType`, none of which can be subclassed) under the
+  kind "interpreter internals". So `g.gi_frame`, `g.gi_code`, `cr_frame` and
+  `tb_frame` are views, and `f_back`, `f_builtins` and `f_globals` are refused
+  on them.
+- A dict that carries `__builtins__` is a module's or a function's namespace,
+  and is held under the kind "namespace", alone or inside a container.
+
+A generator's values are untouched: `next(g)`, `list(g)` and `for` loops work
+as before. Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_boundary.py::test_frames_code_and_tracebacks_are_held` and
+`test_a_namespace_dict_is_held` (fail on `main`). On real Sage, three spellings
+in `test_offered_modules_hand_out_only_their_mathematics`, and the generator
+counterweight in `test_what_sages_databases_and_catalogs_offer_still_works`.
+
+### Status
+
+Fixed 2026-12-15.

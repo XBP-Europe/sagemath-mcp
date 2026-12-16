@@ -44,6 +44,15 @@ toolchain and write theirs -- a matplotlib figure's canvas, whose
 rules know. The figure itself is not held: the plot tools build one and render
 it through guarded code, and its own `savefig` is refused by name.
 
+Modules are held too (item 117). A module hands out everything it imported, and
+the boundary used to pass every one: an array's `.ctypes._ctypes` was the live
+`ctypes` module. Now a module reaches caller code only when caller code is
+offered it by name anyway -- Sage's own (`codes`, `designs`, `groups`, ...),
+`math` and `operator` -- and numpy's ctypes interface and every ctypes object
+are held by class. So are the raw SQLite connection and cursor any of Sage's SQL
+databases hands out (item 118), which ran any SQL: `ATTACH` created a file at any
+path.
+
 This module imports nothing from Sage: interpreter classes are recognised by
 the module and name of a class in the value's MRO, so the table matches a class
 whether or not its module has been imported yet, and the unit suite can exercise
@@ -53,12 +62,14 @@ all of it with stand-ins.
 from __future__ import annotations
 
 import ast
+import operator
 import string
 import types
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, cast
 
 from .policy import SecurityViolation
+from .scrub_catalog import DANGEROUS_SAGE_MODULES
 
 # (module, class name) -> the interpreter the class is a handle on, or what else
 # makes its values unsafe to hand out. A class matches when it or any class in
@@ -86,7 +97,70 @@ INTERPRETER_CLASSES: dict[tuple[str, str], str] = {
     # writes the problem to `filename` and runs `command` through Popen. The
     # in-process solvers (`SAT()`, `SAT(solver='LP')`) are not DIMACS.
     ("sage.sat.solvers.dimacs", "DIMACS"): "external SAT solver",
+    # Item 117: numpy's ctypes interface (`a.ctypes`). Its `_ctypes` is the live
+    # `ctypes` module and its `shape` a ctypes array; any ctypes object reaches
+    # raw memory. Their common base `_CData` is not exported, so its six exported
+    # subclasses are listed; a unit test fails if Python adds a seventh.
+    ("numpy._core._internal", "_ctypes"): "ctypes",
+    ("_ctypes", "_SimpleCData"): "ctypes",
+    ("_ctypes", "Array"): "ctypes",
+    ("_ctypes", "Structure"): "ctypes",
+    ("_ctypes", "Union"): "ctypes",
+    ("_ctypes", "_Pointer"): "ctypes",
+    ("_ctypes", "CFuncPtr"): "ctypes",
+    # Item 118: what `get_cursor()` and `get_connection()` hand out on any of
+    # Sage's SQL databases, its graph database included. A cursor runs any SQL
+    # -- `ATTACH` creates a file anywhere -- and a connection can switch on
+    # loading native extensions.
+    ("sqlite3", "Connection"): "SQLite connection",
+    ("sqlite3", "Cursor"): "SQLite connection",
 }
+
+# The kind of a module caller code is not offered by name (item 117). Modules
+# are judged by name, not class, so this kind is not in the table above.
+MODULE_KIND = "module"
+# The modules from outside Sage that caller code is offered by name: the
+# allowlist generator's `_SAFE_MODULE_NAMES`. Sage's own modules are offered as
+# a family (`codes`, `designs`, `groups`, ...); nothing an offered name reaches
+# one attribute further is a module from outside Sage.
+_OFFERED_MODULES = frozenset({"math", "operator"})
+
+# Item 119. A module's namespace holds what it imported as well as what it
+# defines, and most offered modules are lazy-import proxies that forward to one.
+# `lattice_polytope.Popen` was `subprocess.Popen`; `type(codes)` was the lazy
+# importer's class, which binds any attribute of any module.
+IMPORTED_KIND = "imported name"
+LAZY_IMPORTER_KIND = "lazy importer"
+# Sage's lazy-import proxy, matched like the classes above. Its instances are
+# judged by what they stand for; the class itself is withheld.
+_LAZY_IMPORT = ("sage.misc.lazy_import", "LazyImport")
+# Sage modules whose values are not handed out: those the namespace scrub
+# removes names from, with their submodules, and the external interfaces it
+# removes (`sage.interfaces`, third review of #363). With the root package and
+# `sage.all`, which reach every module, they are not handed out as modules either.
+_DANGEROUS_ORIGINS = frozenset({*DANGEROUS_SAGE_MODULES, "sage.interfaces"})
+_DANGEROUS_PREFIXES = tuple(f"{name}." for name in _DANGEROUS_ORIGINS)
+
+# Item 120. The interpreter's own frames, code objects and tracebacks: inside a
+# running generator, `me.gi_frame.f_back.f_back.f_builtins` was the worker's real
+# builtins. None of them can be subclassed, so they are matched by identity.
+INTERNALS_KIND = "interpreter internals"
+_INTERNAL_TYPES: dict[type, str] = {
+    types.FrameType: INTERNALS_KIND,
+    types.CodeType: INTERNALS_KIND,
+    types.TracebackType: INTERNALS_KIND,
+}
+# A module's or a function's globals -- a Cython function's `func_globals` --
+# holds `__builtins__` and every name the module imported.
+NAMESPACE_KIND = "namespace"
+# Where a value read off one of Sage's modules may come from outside Sage. Each
+# was found among the names the offered modules import, and is harmless;
+# anything else (`subprocess`, `io`, `copyreg`) is withheld. `builtins` is
+# judged apart: its classes and data are ordinary, its functions (`eval`) not.
+_VETTED_ORIGINS = frozenset({
+    "math", "cmath", "operator", "_operator", "copy", "functools", "_functools",
+    "collections", "warnings", "_warnings", "ppl",
+})
 
 # Why each kind is withheld, and what to use instead. The subject of a refusal
 # says what was refused; the advice is the part that ends the exchange.
@@ -105,6 +179,21 @@ _WHY: dict[str, str] = {
                  "told and runs external encoders",
     "external SAT solver": "An external SAT solver object writes its problem to any file "
                            "it is given and runs a program the caller can name",
+    MODULE_KIND: "A module object hands out everything it holds, and the modules "
+                 "caller code is not offered by name include ctypes, os and subprocess",
+    "ctypes": "numpy's ctypes interface (an array's .ctypes) and ctypes objects reach "
+              "raw memory and native libraries",
+    "SQLite connection": "A raw SQLite connection or cursor runs any SQL, which creates "
+                         "and writes database files at any path, and can load native "
+                         "extensions",
+    IMPORTED_KIND: "A module also holds the names it imported, and only the mathematics "
+                   "in it is handed out",
+    LAZY_IMPORTER_KIND: "Sage's lazy importer binds any attribute of any module to a "
+                        "name, os.system included",
+    INTERNALS_KIND: "A frame, code or traceback object reaches the interpreter running "
+                    "this server, its real builtins included",
+    NAMESPACE_KIND: "A module's namespace holds its real builtins and every name it "
+                    "imported",
 }
 _ADVICE: dict[str, str] = {
     "PARI": "the Sage object's own methods call PARI for you: E.conductor(), "
@@ -126,6 +215,22 @@ _ADVICE: dict[str, str] = {
                  "single rendered images",
     "external SAT solver": "SAT() and SAT(solver='LP') solve in-process: "
                            "s = SAT(); s.add_clause((1, 2)); s()",
+    MODULE_KIND: "use what Sage offers by name; the modules among it -- Sage's catalogs "
+                 "such as codes, designs and groups, and math and operator -- work as "
+                 "before",
+    "ctypes": "the array's own values are offered: a.tolist(), a.shape, a.dtype, "
+              "a.sum(), or matrix(a) to compute with it in Sage",
+    "SQLite connection": "Sage's databases answer through their own methods: "
+                         "GraphQuery(display_cols=['graph6'], num_vertices=4)"
+                         ".query_results(), CremonaDatabase().elliptic_curve('11a1')",
+    IMPORTED_KIND: "use the module's mathematics, such as "
+                   "lattice_polytope.LatticePolytope(points) or codes.HammingCode(GF(2), 3), "
+                   "or the name where Sage offers it directly",
+    LAZY_IMPORTER_KIND: "a lazily imported name works as it is: codes.HammingCode(GF(2), 3) "
+                        "resolves when it is used",
+    INTERNALS_KIND: "a generator's values are offered: next(g), list(g), for x in g",
+    NAMESPACE_KIND: "use the names Sage offers directly, or the module's own "
+                    "mathematics by attribute",
 }
 
 # Kinds whose `str()` is a fuller text than their repr, kept for printing. Sage's
@@ -142,6 +247,9 @@ ATTRIBUTE = "sagemcp.attribute"
 ATTRIBUTE_REFERENCE = "sagemcp.attribute_reference"
 REACH = "sagemcp.reach"
 ITERATE = "sagemcp.iterate"
+AUGMENT = "sagemcp.augment"
+AUGMENT_ITEM = "sagemcp.augment_item"
+SLICE = "sagemcp.slice"
 
 # Verdicts cached per class; anything else in the cache is the kind of an
 # interpreter class (a str). Small ints, compared with `is` on the hot path:
@@ -151,6 +259,8 @@ _CONTAINER = 1   # a builtin container: look inside
 _CLASS = 2       # a class: is it an interpreter class?
 _ROUTINE = 3     # a function or method: what it returns needs holding
 _VIEW = 4        # an InterpreterView
+_MODULE = 5      # a module: judged by its name, value by value
+_LAZY = 6        # a lazy-import proxy: judged by what it stands for
 
 _VERDICTS: dict[type, Any] = {}
 _verdict_of = _VERDICTS.get
@@ -188,19 +298,65 @@ _MODULE_OF = type.__dict__["__module__"].__get__
 _QUALNAME_OF = type.__dict__["__qualname__"].__get__
 _NAME_OF = type.__dict__["__name__"].__get__
 _MRO_OF = type.__dict__["__mro__"].__get__
+# A module's own namespace, read through `ModuleType`'s descriptor: the name a
+# module was made with, which a subclass cannot answer for.
+_MODULE_DICT_OF: Callable[[types.ModuleType], dict[str, Any]] = (
+    vars(types.ModuleType)["__dict__"].__get__
+)
+
+
+def _is_sage(name: str) -> bool:
+    return name == "sage" or name.startswith("sage.")
+
+
+def _dangerous(origin: str) -> bool:
+    return origin in _DANGEROUS_ORIGINS or origin.startswith(_DANGEROUS_PREFIXES)
+
+
+def _module_kind(module: types.ModuleType) -> str | None:
+    """None for a module caller code is offered; otherwise MODULE_KIND.
+
+    Sage's modules are, but not the root package or `sage.all`, which reach every
+    module (`lattice_polytope.sage` was the root, item 119), nor a dangerous one.
+    """
+    name = _MODULE_DICT_OF(module).get("__name__")
+    if isinstance(name, str):
+        if name in _OFFERED_MODULES:
+            return None
+        withheld = name in ("sage", "sage.all") or name.startswith("sage.all__")
+        if _is_sage(name) and not withheld and not _dangerous(name):
+            return None
+    return MODULE_KIND
+
+
+def _resolved(proxy: Any) -> Any:
+    """What a lazy-import proxy stands for, or the proxy if it cannot say."""
+    try:
+        return proxy._get_object()
+    except Exception:
+        return proxy
 
 
 def _classify(cls: type) -> Any:
     """The verdict for values of type *cls*, computed once and cached."""
-    verdict: Any = _CLEAN
+    verdict: Any = _INTERNAL_TYPES.get(cls, _CLEAN)
+    if verdict is not _CLEAN:
+        _VERDICTS[cls] = verdict
+        return verdict
     for base in _MRO_OF(cls):
-        kind = INTERPRETER_CLASSES.get((_MODULE_OF(base), _QUALNAME_OF(base)))
+        key = (_MODULE_OF(base), _QUALNAME_OF(base))
+        kind = INTERPRETER_CLASSES.get(key)
         if kind is not None:
             verdict = kind
+            break
+        if key == _LAZY_IMPORT:
+            verdict = _LAZY
             break
     else:
         if cls is InterpreterView:
             verdict = _VIEW
+        elif issubclass(cls, types.ModuleType):
+            verdict = _MODULE
         elif issubclass(cls, type):
             verdict = _CLASS
         elif issubclass(cls, _CONTAINER_TYPES):
@@ -219,11 +375,74 @@ def _verdict(value: Any) -> Any:
 
 
 def _class_kind(cls: type) -> str | None:
-    """The interpreter whose class *cls* is, or None: values of it are handles."""
+    """The interpreter whose class *cls* is, or None: values of it are handles.
+
+    The lazy importer's class too: it constructs a proxy to any module attribute.
+    """
     verdict = _verdict_of(cls)
     if verdict is None:
         verdict = _classify(cls)
+    if verdict is _LAZY:
+        return LAZY_IMPORTER_KIND
     return verdict if isinstance(verdict, str) else None
+
+
+def _lazy_kind(proxy: Any) -> str | None:
+    """The kind a lazy-import proxy's target is held as, or None."""
+    target = _resolved(proxy)
+    if target is proxy:
+        return None
+    held = hold(target)
+    return held._kind if isinstance(held, InterpreterView) else None
+
+
+def _withheld_origin(value: Any) -> str | None:
+    """Where *value* comes from, if that is not somewhere a Sage module may hand
+    out a value from (item 119); None if it may.
+
+    A module is left to the module rule, where it is held.
+    """
+    if isinstance(value, types.ModuleType):
+        return None
+    if isinstance(value, type):
+        origin, routine = _MODULE_OF(value), False
+    elif _verdict(value) is _ROUTINE:
+        origin, routine = getattr(value, "__module__", None), True
+    else:
+        origin, routine = _MODULE_OF(type(value)), False
+    if not isinstance(origin, str):
+        return "an unknown module"
+    top = origin.partition(".")[0]
+    if top == "sage":
+        return origin if _dangerous(origin) else None
+    if top == "builtins":
+        return origin if routine else None
+    return None if top in _VETTED_ORIGINS else origin
+
+
+def _refuse_imported(owner: Any, verdict: Any, name: str, result: Any) -> None:
+    """Refuse a name one of Sage's modules imported rather than defined (item 119).
+
+    *owner* is the module the name was read off, or a lazy-import proxy for it.
+    """
+    module = owner if verdict is _MODULE else _resolved(owner)
+    if not isinstance(module, types.ModuleType):
+        return
+    module_name = _MODULE_DICT_OF(module).get("__name__")
+    if not (isinstance(module_name, str) and _is_sage(module_name)):
+        return  # the server's own imports, math and operator
+    if _verdict(result) is _LAZY:
+        target = _resolved(result)
+        if target is result:
+            return  # a proxy that cannot resolve cannot be used either
+        result = target
+    origin = _withheld_origin(result)
+    if origin is not None:
+        raise SecurityViolation(
+            f"'{name}' of the module {module_name} is not offered. "
+            f"{_WHY[IMPORTED_KIND]} (this one comes from {origin}). "
+            f"Instead, {_ADVICE[IMPORTED_KIND]}"
+        )
 
 
 def _shown(where: str) -> str:
@@ -314,11 +533,22 @@ def _refuse_contents(container: Any, where: str) -> None:
             kind = verdict if isinstance(verdict, str) else None
             if verdict is _CLASS:
                 kind = _class_kind(item)
+            elif verdict is _MODULE:
+                kind = _module_kind(item)
+            elif verdict is _LAZY:
+                kind = _lazy_kind(item)
+            elif verdict is _CONTAINER and _is_namespace(item):
+                kind = NAMESPACE_KIND
             elif verdict is _CONTAINER and id(item) not in seen:
                 seen.add(id(item))
                 pending.append(item)
             if kind is not None:
                 raise _refusal(kind, f"A container holding a {kind} value (from `{_shown(where)}`)")
+
+
+def _is_namespace(container: Any) -> bool:
+    """A module's or function's globals, which carry `__builtins__` (item 120)."""
+    return isinstance(container, dict) and "__builtins__" in container
 
 
 def _held(value: Any, verdict: Any, where: str) -> Any:
@@ -329,12 +559,24 @@ def _held(value: Any, verdict: Any, where: str) -> Any:
             return value
     if isinstance(verdict, str):
         return _view(verdict, value, where)
+    if verdict is _MODULE:
+        kind = _module_kind(value)
+        return value if kind is None else _view(kind, value, where)
+    if verdict is _LAZY:
+        # Judged by what it stands for; an ordinary target keeps the proxy.
+        target = _resolved(value)
+        if target is value:
+            return value
+        held = hold(target, where)
+        return held if isinstance(held, InterpreterView) else value
     if verdict is _CONTAINER:
         # A plain tuple or list of ordinary values -- what `enumerate` and
         # `zip` yield on every step -- is settled at C speed.
         cls = type(value)
         if (cls is tuple or cls is list) and _HARMLESS.issuperset(map(type, value)):
             return value
+        if _is_namespace(value):
+            return _view(NAMESPACE_KIND, value, where)
         _refuse_contents(value, where)
         return value
     # A class: an interpreter class constructs an interpreter, or is one.
@@ -388,10 +630,16 @@ class HeldRoutine:
 def reach(value: Any, attribute: str) -> Any:
     """An object whose attribute caller code reads: refused if it is an interpreter's."""
     verdict = _verdict(value)
-    if verdict is _CLEAN or verdict is _CONTAINER or verdict is _ROUTINE:
+    # A module in hand is one caller code is offered, or the server's own import.
+    if verdict is _CLEAN or verdict is _CONTAINER or verdict is _ROUTINE or verdict is _MODULE:
         return value
     if isinstance(verdict, str):
         raise _refusal(verdict, f"Attribute '{attribute}' of a {verdict} value")
+    if verdict is _LAZY:
+        target = _resolved(value)
+        if target is not value:
+            reach(target, attribute)
+        return value
     if verdict is _VIEW:
         raise _refusal(value._kind, f"Attribute '{attribute}' of `{_shown(value._where)}`")
     kind = _class_kind(value)
@@ -458,11 +706,27 @@ def _refuse_format(value: Any, attribute: str) -> None:
 
 def _read(value: Any, name: str) -> Any:
     verdict = _verdict_of(type(value))
-    if not (verdict is _CLEAN or verdict is _ROUTINE or verdict is _CONTAINER):
+    if verdict is None:
+        verdict = _classify(type(value))
+    if not (verdict is _CLEAN or verdict is _ROUTINE or verdict is _CONTAINER
+            or verdict is _MODULE):
         reach(value, name)
     if name in _FORMAT_METHODS:
         _refuse_format(value, name)
-    return getattr(value, name)
+    result = getattr(value, name)
+    if verdict is _MODULE or verdict is _LAZY:
+        _refuse_imported(value, verdict, name, result)
+    return result
+
+
+def read(value: Any, name: str) -> Any:
+    """`getattr(value, name)` for a name given as a string, judged as `value.name` is.
+
+    `attrcall('Popen', ...)(lattice_polytope)` read a name a module imported, past
+    the dotted read's check (third review of #363). What it returns is not held:
+    the caller holds what it does with it.
+    """
+    return _read(value, name)
 
 
 def attribute(value: Any, name: str, where: str = "") -> Any:
@@ -491,6 +755,30 @@ def attribute_reference(value: Any, name: str, where: str = "") -> Any:
     if _verdict(result) is _ROUTINE and not isinstance(value, types.ModuleType):
         return HeldRoutine(result, where)
     return hold(result, where)
+
+
+def _settled(current: Any, where: str) -> Any:
+    """The value an augmented assignment loaded, refused if a read would hold it.
+
+    `t.name += x` loads `t.name` with no guard and hands it to `x.__radd__`, so a
+    held value must not be loaded at all (third review of #363).
+    """
+    held = hold(current, where)
+    if held is not current:
+        raise _refusal(held._kind, f"Augmenting `{_shown(where)}`")
+    return current
+
+
+def augment(target: Any, name: str, operation: str, value: Any, where: str = "") -> None:
+    """`target.name op= value`: the value loaded is judged like any read."""
+    current = _settled(_read(target, name), where)
+    setattr(target, name, getattr(operator, operation)(current, value))
+
+
+def augment_item(target: Any, key: Any, operation: str, value: Any, where: str = "") -> None:
+    """`target[key] op= value`: the item loaded is judged like any subscript."""
+    current = _settled(target[key], where)
+    target[key] = getattr(operator, operation)(current, value)
 
 
 def _checked(iterable: Any, where: str) -> Iterator[Any]:
@@ -534,6 +822,17 @@ GUARDS: dict[str, Callable[..., Any]] = {
     ATTRIBUTE_REFERENCE: attribute_reference,
     REACH: reach,
     ITERATE: iterate,
+    AUGMENT: augment,
+    AUGMENT_ITEM: augment_item,
+    SLICE: slice,
+}
+
+# `x op= y` in place, by the name of its `operator` function.
+_IN_PLACE: dict[type, str] = {
+    ast.Add: "iadd", ast.Sub: "isub", ast.Mult: "imul", ast.MatMult: "imatmul",
+    ast.Div: "itruediv", ast.FloorDiv: "ifloordiv", ast.Mod: "imod", ast.Pow: "ipow",
+    ast.LShift: "ilshift", ast.RShift: "irshift", ast.BitOr: "ior", ast.BitXor: "ixor",
+    ast.BitAnd: "iand",
 }
 
 
@@ -600,7 +899,13 @@ class _Boundary(ast.NodeTransformer):
         node.bases = [self.visit(item) for item in node.bases]
         node.keywords = [self.visit(item) for item in node.keywords]
         self._classes.append(node.name)
-        node.body = [self.visit(statement) for statement in node.body]
+        # Flat, as `generic_visit` keeps every other body: an augmented
+        # assignment becomes two statements (fifth review of #363).
+        body: list[ast.stmt] = []
+        for statement in node.body:
+            visited = self.visit(statement)
+            body.extend(visited if isinstance(visited, list) else [visited])
+        node.body = body
         self._classes.pop()
         return node
 
@@ -626,6 +931,54 @@ class _Boundary(ast.NodeTransformer):
         if not isinstance(node.ctx, ast.Load):
             return node
         return _guard(HOLD, node, self._where(node))
+
+    def _key(self, node: ast.expr) -> ast.expr:
+        """A subscript's key as an expression: a slice becomes a `slice` object."""
+        if isinstance(node, ast.Slice):
+            parts = [node.lower, node.upper, node.step]
+            arguments: list[ast.expr] = [
+                ast.Constant(None) if part is None else self.visit(part) for part in parts
+            ]
+            call = ast.Call(func=ast.Name(id=SLICE, ctx=ast.Load()), args=arguments, keywords=[])
+            return ast.copy_location(call, node)
+        if isinstance(node, ast.Tuple):
+            return ast.copy_location(
+                ast.Tuple(elts=[self._key(item) for item in node.elts], ctx=ast.Load()), node
+            )
+        return cast(ast.expr, self.visit(node))
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST | list[ast.stmt]:
+        """`t.name op= x` and `t[k] op= x` load their target with no guard; route
+        them through `augment`, which judges what it loads (third review of #363).
+        `t` and `k` are evaluated before `x` rather than after the load, a
+        difference only side effects in `x` on `t` itself could observe.
+
+        `t` is used in place, as the object of any attribute read or subscript
+        is, so a function read there stays the function (`C.f.calls += 1`). A
+        `pass` follows the call, so a snippet that ends with one still ends with
+        a statement and shows no value (fourth review of #363).
+        """
+        target = node.target
+        operation = ast.Constant(_IN_PLACE[type(node.op)])
+        if isinstance(target, (ast.Attribute, ast.Subscript)):
+            self._used_in_place.add(id(target.value))
+        if isinstance(target, ast.Attribute):
+            arguments = [
+                self.visit(target.value), ast.Constant(_mangled(target.attr, self._classes)),
+                operation, self.visit(node.value), self._where(target),
+            ]
+            guard = AUGMENT
+        elif isinstance(target, ast.Subscript):
+            arguments = [
+                self.visit(target.value), self._key(target.slice), operation,
+                self.visit(node.value), self._where(target),
+            ]
+            guard = AUGMENT_ITEM
+        else:
+            return self.generic_visit(node)
+        call = ast.Call(func=ast.Name(id=guard, ctx=ast.Load()), args=arguments, keywords=[])
+        statement = ast.copy_location(ast.Expr(value=ast.copy_location(call, node)), node)
+        return [statement, ast.copy_location(ast.Pass(), node)]
 
     def visit_For(self, node: ast.For) -> ast.AST:
         self.generic_visit(node)

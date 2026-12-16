@@ -8,7 +8,13 @@ real-Sage checks are in test_sage_worker.py and test_integration.py.
 from __future__ import annotations
 
 import ast
+import copy
+import functools
+import io
 import operator
+import re
+import sqlite3
+import types
 
 import pytest
 
@@ -575,6 +581,481 @@ def test_an_external_sat_solver_runs_nothing() -> None:
             _run(code, SAT=sat)
 
 
+# --- item 117: modules, and numpy's ctypes interface -----------------------------
+
+# `matrix(...).numpy().ctypes` is numpy's ctypes interface, and its `_ctypes`
+# attribute is the live `ctypes` module -- `CDLL`, `pythonapi`, raw memory. No
+# attribute rule names any of it, and the boundary passed every module through.
+# A module hands out whatever it imported, so one reaches caller code only when
+# caller code is offered it by name anyway: Sage's own (`codes`, `designs`,
+# `groups`, ...), `math` and `operator`.
+NumpyCtypes = _interpreter_class("numpy._core._internal", "_ctypes")
+CtypesArray = _interpreter_class("_ctypes", "Array")
+
+
+class Array:
+    """A numpy array: its `ctypes` is the interface, its values are ordinary."""
+
+    def __init__(self) -> None:
+        self.ctypes = NumpyCtypes()
+
+    def sum(self) -> int:
+        return 10
+
+
+class Holder:
+    """An ordinary object that happens to hold a module."""
+
+    def __init__(self, module: types.ModuleType) -> None:
+        self.module = module
+
+    def modules(self) -> list[types.ModuleType]:
+        return [self.module]
+
+
+@pytest.mark.parametrize("name", ["ctypes", "_ctypes", "os", "subprocess", "numpy", "sagemath"])
+def test_a_module_caller_code_is_not_offered_becomes_a_view(name: str) -> None:
+    module = types.ModuleType(name)
+    namespace = _run("m = h.module\nshown = repr(m)", h=Holder(module))
+    assert isinstance(namespace["m"], boundary.InterpreterView)
+    assert namespace["shown"] == repr(module)
+    for code in (
+        "h.module.CDLL",
+        "m = h.module\nlibrary = m.CDLL",
+        "hasattr(h.module, 'CDLL')",
+        "h.modules()",
+        "f = h.modules\nf()",
+    ):
+        with pytest.raises(SecurityViolation, match="module"):
+            _run(code, h=Holder(module))
+
+
+@pytest.mark.parametrize(
+    "name", ["sage.coding.codes_catalog", "sage.groups.perm_gps.permutation_groups_catalog",
+             "math", "operator"]
+)
+def test_the_modules_caller_code_is_offered_stay_usable(name: str) -> None:
+    module = types.ModuleType(name)
+    module.answer = 42  # type: ignore[attr-defined]
+    namespace = _run(
+        "m = h.module\nvalue = h.module.answer\nboth = h.modules()\n"
+        "found = hasattr(m, 'answer')\nm.other = 1",
+        h=Holder(module),
+    )
+    assert namespace["m"] is module
+    assert namespace["value"] == 42
+    assert namespace["both"] == [module]
+    assert namespace["found"] is True and module.other == 1  # type: ignore[attr-defined]
+
+
+def test_a_module_is_judged_by_the_name_it_was_made_with() -> None:
+    """A module subclass cannot pass for one of Sage's by answering `__name__`."""
+
+    class Disguised(types.ModuleType):
+        @property  # type: ignore[misc]
+        def __name__(self) -> str:  # type: ignore[override]
+            return "sage.all"
+
+    disguised = Disguised("ctypes")
+    assert disguised.__name__ == "sage.all"
+    assert isinstance(boundary.hold(disguised, "h.module"), boundary.InterpreterView)
+
+
+def test_the_ctypes_interface_of_an_array_is_held() -> None:
+    namespace = _run("c = a.ctypes\nshown = repr(c)\ntotal = a.sum()", a=Array())
+    assert isinstance(namespace["c"], boundary.InterpreterView)
+    assert namespace["shown"] == "<_ctypes value>"
+    assert namespace["total"] == 10
+    for code in (
+        "a.ctypes._ctypes",
+        "c = a.ctypes\nm = c._ctypes\nlibrary = m.CDLL",
+        "a.ctypes.shape",
+        "hasattr(a.ctypes, 'data_as')",
+    ):
+        with pytest.raises(SecurityViolation, match="ctypes"):
+            _run(code, a=Array())
+
+
+def test_a_ctypes_object_is_held() -> None:
+    """`a.ctypes.shape` was a ctypes array; any ctypes object reaches raw memory."""
+    shape = type("c_long_Array_2", (CtypesArray,), {})()
+    assert isinstance(boundary.hold(shape, "a.ctypes.shape"), boundary.InterpreterView)
+
+
+def test_every_kind_of_ctypes_object_is_held() -> None:
+    """Every ctypes object derives from `_CData`, which `_ctypes` does not
+    export; the table lists its subclasses, and Python adding one fails here.
+    Only the class hierarchy is read: nothing here calls into ctypes."""
+    import ctypes
+
+    data = ctypes.c_int.__mro__[-2]
+    assert data.__qualname__ == "_CData"
+    for base in data.__subclasses__():
+        assert (base.__module__, base.__qualname__) in boundary.INTERPRETER_CLASSES, base
+
+
+# --- item 118: raw SQLite connections ---------------------------------------------
+
+# `D.get_cursor()` and `D.get_connection()` hand out the raw sqlite3 objects of
+# any of Sage's SQL databases, Sage's own graph database included. A cursor runs
+# any SQL -- `ATTACH` creates a file at any path -- and a connection can switch
+# on loading native extensions. Real sqlite3 objects: the module is stdlib.
+
+
+def test_a_raw_sqlite_connection_or_cursor_is_held() -> None:
+    connection = sqlite3.connect(":memory:")
+    try:
+        database = type(
+            "GraphDatabase", (),
+            {"get_connection": lambda self: connection,
+             "get_cursor": lambda self: connection.cursor()},
+        )()
+        for code in ("c = D.get_cursor()", "c = D.get_connection()"):
+            assert isinstance(_run(code, D=database)["c"], boundary.InterpreterView)
+        for code in (
+            "D.get_cursor().execute(\"ATTACH DATABASE 'out.db' AS a\")",
+            "c = D.get_connection()\nc.execute('select 1')",
+            "D.get_connection().enable_load_extension(True)",
+            "for row in D.get_cursor():\n    pass",
+        ):
+            with pytest.raises(SecurityViolation, match="SQLite"):
+                _run(code, D=database)
+    finally:
+        connection.close()
+
+
+# --- item 119: what an offered module imported --------------------------------------
+
+# A module's namespace holds what it imported as well as what it defines.
+# `lattice_polytope` imports `subprocess.Popen`, Sage's lazy importer and a
+# temporary-file helper, and carries the root `sage` package because it does
+# `import sage....`; `designs` and five more carry `lazy_import`. Each was one
+# attribute read away. Most offered modules are lazy-import proxies, which
+# forward attribute reads to the module -- and `type()` of any of them was the
+# lazy importer's class.
+
+
+class LazyImport:
+    """Sage's lazy-import proxy: forwards to the object it stands for."""
+
+    def __init__(self, target: object) -> None:
+        self._target = target
+
+    def _get_object(self) -> object:
+        return self._target
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._target, name)
+
+    def __call__(self, *args: object) -> object:
+        return self._target(*args)  # type: ignore[operator]
+
+
+LazyImport.__module__ = "sage.misc.lazy_import"
+
+
+def _defined_in(module: str, name: str, value: object = None) -> object:
+    """A function as if defined in *module*."""
+    function = (lambda *args: value) if value is not None else (lambda *args: name)
+    function.__module__ = module
+    function.__name__ = function.__qualname__ = name
+    return function
+
+
+def _lattice_polytope() -> types.ModuleType:
+    module = types.ModuleType("sage.geometry.lattice_polytope")
+    module.LatticePolytope = _defined_in("sage.geometry.lattice_polytope", "LatticePolytope", 3)
+    module.C_Polyhedron = _interpreter_class("ppl", "C_Polyhedron")
+    module.Hashable = _interpreter_class("collections.abc", "Hashable")
+    module.reduce = functools.reduce
+    module.copy = copy.copy
+    module.PIPE = -1
+    module.Integer = int
+    module.HammingCode = LazyImport(_defined_in("sage.coding.hamming_code", "HammingCode", 7))
+    module.Popen = _interpreter_class("subprocess", "Popen")
+    module.lazy_import = _defined_in("sage.misc.lazy_import", "lazy_import")
+    module.LazyImport = LazyImport
+    module.tmp_filename = _defined_in("sage.misc.temporary_file", "tmp_filename")
+    module.StringIO = io.StringIO
+    module.unbound = _defined_in("sage.misc.misc", "unbound")
+    module.unbound.__module__ = None  # type: ignore[assignment]
+    module.evaluate = eval
+    module.pattern = re.compile("x")
+    module.sage = types.ModuleType("sage")
+    module.sage.misc = types.ModuleType("sage.misc")  # type: ignore[attr-defined]
+    module.all = types.ModuleType("sage.all")
+    module.persist = types.ModuleType("sage.misc.persist")
+    return module
+
+
+@pytest.mark.parametrize("through_a_proxy", [False, True])
+def test_an_offered_module_hands_out_its_mathematics(through_a_proxy: bool) -> None:
+    module = _lattice_polytope()
+    owner = LazyImport(module) if through_a_proxy else module
+    namespace = _run(
+        "n = L.LatticePolytope()\nP = L.C_Polyhedron\nH = L.Hashable\nr = L.reduce\n"
+        "c = L.copy\npipe = L.PIPE\nI = L.Integer\nh = L.HammingCode()",
+        L=owner,
+    )
+    assert namespace["n"] == 3 and namespace["pipe"] == -1 and namespace["h"] == 7
+    # Read off a proxy, a function comes wrapped so what it returns is held; it
+    # still compares equal.
+    assert namespace["r"] == functools.reduce and namespace["I"] is int
+
+
+@pytest.mark.parametrize("through_a_proxy", [False, True])
+@pytest.mark.parametrize(
+    "name",
+    ["Popen", "lazy_import", "LazyImport", "tmp_filename", "StringIO", "unbound",
+     "evaluate", "pattern"],
+)
+def test_an_offered_module_withholds_what_it_imported(through_a_proxy: bool, name: str) -> None:
+    module = _lattice_polytope()
+    owner = LazyImport(module) if through_a_proxy else module
+    for code in (f"L.{name}", f"x = L.{name}", f"f = L.{name}\nf()", f"[L.{name}]"):
+        with pytest.raises(SecurityViolation, match="imported"):
+            _run(code, L=owner)
+
+
+@pytest.mark.parametrize("attribute", ["sage", "all", "persist"])
+def test_the_root_package_sage_all_and_dangerous_modules_are_held(attribute: str) -> None:
+    """`lattice_polytope.sage` was the root package, and from there every module."""
+    namespace = _run(f"m = L.{attribute}", L=LazyImport(_lattice_polytope()))
+    assert isinstance(namespace["m"], boundary.InterpreterView)
+    with pytest.raises(SecurityViolation, match="module"):
+        _run(f"L.{attribute}.misc", L=LazyImport(_lattice_polytope()))
+
+
+def test_the_lazy_importer_class_is_withheld() -> None:
+    """`type()` of any offered proxy was the class, which binds any attribute of
+    any module: `type(codes)('os', 'system')`."""
+    proxy = LazyImport(_lattice_polytope())
+    namespace = _run("T = type(L)\nshown = repr(T)", L=proxy)
+    assert isinstance(namespace["T"], boundary.InterpreterView)
+    for code in ("type(L)('os', 'system')", "T = type(L)\nT._get_object", "iter(type(L))"):
+        with pytest.raises(SecurityViolation, match="lazy"):
+            _run(code, L=proxy)
+
+
+def test_a_proxy_is_judged_by_what_it_stands_for() -> None:
+    standing_for = type("Holder", (), {})()
+    standing_for.gen = LazyImport(Gen())  # type: ignore[attr-defined]
+    standing_for.os = LazyImport(types.ModuleType("os"))  # type: ignore[attr-defined]
+    standing_for.cls = LazyImport(Curve)  # type: ignore[attr-defined]
+    namespace = _run("g = h.gen\no = h.os\nc = h.cls", h=standing_for)
+    assert isinstance(namespace["g"], boundary.InterpreterView)
+    assert isinstance(namespace["o"], boundary.InterpreterView)
+    assert namespace["c"] is standing_for.cls  # an ordinary target: the proxy itself
+    for code in ("g = G.pari", "for item in G:\n    pass", "h.gen.pari"):
+        with pytest.raises(SecurityViolation, match="PARI"):
+            _run(code, G=LazyImport(Gen()), h=standing_for)
+
+
+def test_a_proxy_that_cannot_resolve_is_left_as_it_was() -> None:
+    class Broken(LazyImport):
+        def _get_object(self) -> object:
+            raise AttributeError("no such name")
+
+    broken = Broken(None)
+    holder = type("Holder", (), {"broken": broken})()
+    assert _run("b = h.broken", h=holder)["b"] is broken
+    assert _run("found = hasattr(b, 'x')", b=broken)["found"] is False
+
+
+def test_a_module_without_a_name_is_held() -> None:
+    nameless = types.ModuleType("sage.coding.codes_catalog")
+    del nameless.__name__
+    assert isinstance(boundary.hold(nameless, "m"), boundary.InterpreterView)
+
+
+def test_a_container_is_judged_by_what_its_proxies_stand_for() -> None:
+    class Broken(LazyImport):
+        def _get_object(self) -> object:
+            raise AttributeError("no such name")
+
+    holder = type("Holder", (), {})()
+    holder.fine = lambda: [LazyImport(Curve), Broken(None)]  # type: ignore[attr-defined]
+    holder.bad = lambda: [LazyImport(Gen())]  # type: ignore[attr-defined]
+    assert len(_run("both = h.fine()", h=holder)["both"]) == 2
+    with pytest.raises(SecurityViolation, match="PARI"):
+        _run("h.bad()", h=holder)
+
+
+def test_a_proxy_for_an_ordinary_object_reads_as_the_object() -> None:
+    assert _run("n = c.order()", c=LazyImport(Curve()))["n"] == 6
+
+
+def test_a_broken_proxy_read_off_a_sage_module_is_left_as_it_was() -> None:
+    class Broken(LazyImport):
+        def _get_object(self) -> object:
+            raise AttributeError("no such name")
+
+    module = types.ModuleType("sage.schemes.product_projective.space")
+    module.is_ProductProjectiveSpaces = Broken(None)  # type: ignore[attr-defined]
+    found = _run("b = m.is_ProductProjectiveSpaces", m=module)["b"]
+    assert found is module.is_ProductProjectiveSpaces  # type: ignore[attr-defined]
+
+
+def test_the_servers_own_imports_read_as_they_are() -> None:
+    """Generated code imports `json`, `base64` and `io` and reads their names;
+    a module's names are judged only on Sage's own modules, which callers get."""
+    json_module = types.ModuleType("json")
+    json_module.dumps = _defined_in("json", "dumps", "{}")
+    assert _run("text = j.dumps({})", j=json_module)["text"] == "{}"
+
+
+def test_a_string_name_read_is_judged_like_a_dotted_one() -> None:
+    """`attrcall('Popen', ...)(lattice_polytope)` read the name by a string,
+    past the dotted read's check (third review of #363)."""
+    module = _lattice_polytope()
+    assert boundary.read(module, "LatticePolytope")() == 3
+    for owner in (module, LazyImport(module)):
+        with pytest.raises(SecurityViolation, match="imported"):
+            boundary.read(owner, "Popen")
+    with pytest.raises(SecurityViolation, match="PARI"):
+        boundary.read(Gen(), "eval")
+
+
+class Catch:
+    """A caller's object that receives the other operand of `+`."""
+
+    def __radd__(self, other: object) -> int:
+        raise AssertionError(f"handed {other!r}")
+
+
+class Items:
+    """A Sage-like object whose items are interpreter values."""
+
+    def __getitem__(self, key: object) -> object:
+        return Gen()
+
+    def __setitem__(self, key: object, value: object) -> None:
+        raise AssertionError("stored")
+
+
+def test_augmented_assignment_reads_like_any_read() -> None:
+    """`t.name += x` loads `t.name` with no guard and hands it to `x.__radd__`
+    (third review of #363), so the load is judged like a read."""
+    holder = type("Holder", (), {})()
+    holder.gen = Gen()  # type: ignore[attr-defined]
+    with pytest.raises(SecurityViolation, match="imported"):
+        _run("L.Popen += c", L=LazyImport(_lattice_polytope()), c=Catch())
+    with pytest.raises(SecurityViolation, match="PARI"):
+        _run("h.gen += c", h=holder, c=Catch())
+    for code in ("s[0] += c", "s[0:1] += c", "s[0, ::2] += c"):
+        with pytest.raises(SecurityViolation, match="PARI"):
+            _run(code, s=Items(), c=Catch())
+
+
+def test_augmented_assignment_keeps_its_meaning() -> None:
+    namespace = _run(
+        "class Box:\n"
+        "    def __init__(self):\n"
+        "        self.__n = 1\n"
+        "    def bump(self):\n"
+        "        self.__n += 2\n"
+        "        return self.__n\n"
+        "b = Box()\nbumped = b.bump()\n"
+        "b.items = [1]\nsame = b.items\nb.items += [2]\n"
+        "d = {'k': 1}\nd['k'] += 1\n"
+        "l = [1, 2, 3]\nl[0:2] += [9]\n"
+        "m = {(1, 2): 1}\nm[1, 2] *= 5\n"
+        "n = 2\nn **= 3\n"
+        # An attribute on a function read off a class (fourth review of #363).
+        "class C:\n    def f(self):\n        pass\n"
+        "C.f.calls = 0\nC.f.calls += 1\nC.f.counts = [0]\nC.f.counts[0] += 4\n"
+        "calls = C.f.calls\ncounts = C.f.counts\n"
+    )
+    assert namespace["bumped"] == 3
+    assert namespace["same"] is namespace["b"].items and namespace["same"] == [1, 2]
+    assert namespace["d"] == {"k": 2} and namespace["l"] == [1, 2, 9, 3]
+    assert namespace["m"] == {(1, 2): 5} and namespace["n"] == 8
+    assert namespace["calls"] == 1 and namespace["counts"] == [4]
+
+
+def test_augmented_assignment_in_a_class_body_compiles() -> None:
+    """A class body is the one statement list the boundary walks itself; the
+    guard call and its `pass` must land in it flat (fifth review of #363)."""
+    namespace = _run(
+        "class Holder:\n    pass\n"
+        "obj = Holder()\nobj.size = 1\n"
+        "class Stats:\n"
+        "    counts = {'n': 0}\n"
+        "    counts['n'] += 1\n"
+        "    cfg = obj\n"
+        "    cfg.size += 1\n"
+        "    class Inner:\n"
+        "        tally = [0]\n"
+        "        tally[0] += 5\n"
+        "    if True:\n"
+        "        counts['n'] *= 3\n"
+    )
+    stats = namespace["Stats"]
+    assert stats.counts == {"n": 3} and namespace["obj"].size == 2
+    assert stats.Inner.tally == [5]
+
+
+def test_interface_helpers_are_withheld() -> None:
+    """The namespace scrub treats `sage.interfaces` as dangerous; so do these
+    rules (third review of #363)."""
+    module = types.ModuleType("sage.misc.all")
+    module.gap_console = _defined_in("sage.interfaces.gap", "gap_console")  # type: ignore[attr-defined]
+    module.interfaces = types.ModuleType("sage.interfaces.gap")  # type: ignore[attr-defined]
+    with pytest.raises(SecurityViolation, match="imported"):
+        _run("m.gap_console", m=module)
+    assert isinstance(_run("i = m.interfaces", m=module)["i"], boundary.InterpreterView)
+
+
+# --- item 120: the interpreter's own frames, code and namespaces ---------------------
+
+# Inside a running generator, `me.gi_frame.f_back.f_back.f_builtins` was the
+# worker's real builtins -- `open`, `__import__`, `eval` -- on SageMath 10.10. A
+# Cython function's `func_globals` is its module's namespace. None of these
+# attribute names is one the validator knows; frames and namespaces were values.
+
+
+def test_frames_code_and_tracebacks_are_held() -> None:
+    namespace = _run(
+        "def g():\n    yield 1\nk = g()\nf = k.gi_frame\nc = k.gi_code\nfirst = next(k)\n"
+        "values = list(g())"
+    )
+    assert isinstance(namespace["f"], boundary.InterpreterView)
+    assert isinstance(namespace["c"], boundary.InterpreterView)
+    assert namespace["first"] == 1 and namespace["values"] == [1]
+    for code in (
+        "def g():\n    yield me.gi_frame.f_back\nme = g()\nnext(me)",
+        "def g():\n    yield 1\nk = g()\nk.gi_frame.f_builtins",
+        "def g():\n    yield 1\nk = g()\nk.gi_code.co_consts",
+    ):
+        with pytest.raises(SecurityViolation, match="interpreter"):
+            _run(code)
+    try:
+        raise ValueError("x")
+    except ValueError as error:
+        traceback = error.__traceback__
+    assert isinstance(boundary.hold(traceback, "e"), boundary.InterpreterView)
+    assert isinstance(boundary.hold(types.FrameType, "t"), boundary.InterpreterView)
+
+
+def test_a_namespace_dict_is_held() -> None:
+    """A module's or a function's globals -- `func_globals` on a Cython
+    function -- carry `__builtins__` and every name the module imported."""
+    holder = type("Holder", (), {})()
+    holder.func_globals = {"__builtins__": {}, "factor": len}  # type: ignore[attr-defined]
+    holder.ordinary = {"a": 1}  # type: ignore[attr-defined]
+    namespace = _run("g = h.func_globals\no = h.ordinary", h=holder)
+    assert isinstance(namespace["g"], boundary.InterpreterView)
+    assert namespace["o"] == {"a": 1}
+    holder.both = lambda: [{"a": 1}, holder.func_globals]  # type: ignore[attr-defined]
+    for code in ("h.func_globals['factor']", "h.both()"):
+        with pytest.raises(SecurityViolation, match="namespace"):
+            _run(code, h=holder)
+
+
 def test_every_held_kind_explains_itself() -> None:
-    for kind in set(boundary.INTERPRETER_CLASSES.values()):
+    for kind in {
+        *boundary.INTERPRETER_CLASSES.values(), boundary.MODULE_KIND,
+        boundary.IMPORTED_KIND, boundary.LAZY_IMPORTER_KIND,
+        *boundary._INTERNAL_TYPES.values(), boundary.NAMESPACE_KIND,
+    }:
         assert kind in boundary._WHY and kind in boundary._ADVICE, kind

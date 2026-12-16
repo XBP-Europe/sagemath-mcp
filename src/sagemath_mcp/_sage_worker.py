@@ -6,6 +6,7 @@ import ast
 import builtins
 import contextlib
 import functools
+import importlib
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import traceback
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import quote
 
 from sagemath_mcp import boundary, scrub_catalog
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
@@ -69,8 +71,7 @@ def _guarded_attrcall(name: object, *args: Any, **kwds: Any) -> Any:
     attribute = cast(str, name)
     if PURE_PYTHON:
         def _call(obj: Any) -> Any:
-            boundary.reach(obj, attribute)
-            return boundary.hold(getattr(obj, attribute)(*args, **kwds), attribute)
+            return boundary.hold(boundary.read(obj, attribute)(*args, **kwds), attribute)
 
         return _call
     return _bounded_attrcall_class()(attribute, args, kwds)
@@ -81,8 +82,11 @@ def _bounded_attrcall_class() -> type:
     """Sage's `AttrCallObject`, behind the runtime boundary (item 112).
 
     `attrcall(name)` reads an attribute by a string and is called from inside
-    `map`, `sorted` and friends, where no inserted guard runs. So the object it
-    is applied to passes `reach`, and what it returns passes `hold`. Built once:
+    `map`, `sorted` and friends, where no inserted guard runs. So the name is
+    read through `boundary.read`, judged as the dotted read is (a module's
+    imported names included, third review of #363), and what the call returns
+    passes `hold`. Sage's own `__call__` is one line, restated here so the read
+    goes through the boundary. Built once:
     Sage's equality compares classes, so `attrcall('x') == attrcall('x')` needs
     both to be the same one.
     """
@@ -90,8 +94,10 @@ def _bounded_attrcall_class() -> type:
 
     class BoundedAttrCall(AttrCallObject):
         def __call__(self, x: Any, *args: Any) -> Any:
-            boundary.reach(x, self.name)
-            return boundary.hold(super().__call__(x, *args), f"attrcall({self.name!r})")
+            method = boundary.read(x, self.name)
+            return boundary.hold(
+                method(*(self.args + args), **self.kwds), f"attrcall({self.name!r})"
+            )
 
     return BoundedAttrCall
 
@@ -308,6 +314,7 @@ def _build_namespace() -> dict[str, Any]:
         _secure_pari()
         _install_guarded_sage_eval()
         _refuse_external_sat_solvers()
+        _secure_sql_databases()
     _strip_forbidden_modules(ns)
     _strip_dangerous_sage_names(ns)
     # The scrub removed Sage's `attrcall` with the rest of `sage.misc.call`,
@@ -377,6 +384,94 @@ def _refuse_external_sat_solvers() -> None:
         raise SecurityViolation(_EXTERNAL_SAT_REFUSAL)
 
     DIMACS.__init__ = refuse
+
+
+# The classes Sage defines on `SQLDatabase`, each of which opens a database it
+# locates itself: the graph database and the two Cremona databases. An
+# integration test fails when a Sage release adds another.
+_SAGE_SQL_DATABASES = frozenset({
+    ("sage.graphs.graph_database", "GraphDatabase"),
+    ("sage.databases.cremona", "MiniCremonaDatabase"),
+    ("sage.databases.cremona", "LargeCremonaDatabase"),
+})
+
+_SQL_DATABASE_REFUSAL = (
+    "Building an SQL database is not offered: SQLDatabase opens or creates a "
+    "database file at any path it is given. Sage's own databases answer, "
+    "read-only: GraphQuery(display_cols=['graph6'], num_vertices=4).query_results(), "
+    "CremonaDatabase().elliptic_curve('11a1')"
+)
+
+
+class _ReadOnlySQLite:
+    """`sqlite3` as Sage's SQL layer sees it in the worker (REVIEW_ACTIONS 118).
+
+    Every connection opens read-only, so SQLite itself refuses to write and
+    does not create a file that is not there, and with ATTACH limited to none,
+    which stops `VACUUM INTO` as well. The rest is `sqlite3`'s own. It is handed
+    the module rather than importing it, so a Python built without the optional
+    `sqlite3` still starts a worker (review of #363).
+    """
+
+    def __init__(self, sqlite: Any) -> None:
+        self._sqlite = sqlite
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sqlite, name)
+
+    def connect(self, database: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs["uri"] = True
+        location = f"file:{quote(os.fspath(database))}?mode=ro"
+        connection = self._sqlite.connect(location, *args, **kwargs)
+        connection.setlimit(self._sqlite.SQLITE_LIMIT_ATTACHED, 0)
+        return connection
+
+
+# The guard installed over `SQLDatabase.__init__`. A reset rebuilds the namespace
+# in the same worker and runs `_secure_sql_databases` again, and wrapping the
+# guard a second time per reset would stack until a query hit the recursion
+# limit (review of #363).
+_sql_database_guard: Callable[..., None] | None = None
+
+
+def _secure_sql_databases() -> None:
+    """Open Sage's SQL databases read-only, and only Sage's (REVIEW_ACTIONS 118).
+
+    `SQLDatabase(path, read_only=False)` created a database file at any path,
+    and a query object (`GenericGraphQuery(sql)`, `SQLQuery(db, sql)`) ran any
+    SQL on Sage's own graph database, whose connection is writable whatever
+    `read_only` says: `ATTACH` created a file anywhere. Every connection the SQL
+    layer opens is now read-only with ATTACH off, and only the classes Sage
+    defines may open one. The boundary also holds the raw connection and cursor
+    `get_connection()`/`get_cursor()` hand out, so neither limit can be lifted.
+    """
+    try:
+        sql_db: Any = importlib.import_module("sage.databases.sql_db")
+    except ImportError:
+        return
+    import sqlite3  # Sage's SQL layer imported it already
+
+    global _sql_database_guard
+    sql_db.sqlite = _ReadOnlySQLite(sqlite3)
+    database = sql_db.SQLDatabase
+    if database.__init__ is _sql_database_guard:
+        return
+    opens = database.__init__
+
+    def guarded(self: Any, *args: Any, **kwargs: Any) -> None:
+        # By identity with the class its module defines: three-argument `type()`
+        # sets a class's module and name from a dict (third review of #363).
+        cls = type(self)
+        home = sys.modules.get(cls.__module__)
+        if (
+            (cls.__module__, cls.__qualname__) not in _SAGE_SQL_DATABASES
+            or getattr(home, cls.__qualname__, None) is not cls
+        ):
+            raise SecurityViolation(_SQL_DATABASE_REFUSAL)
+        opens(self, *args, **kwargs)
+
+    database.__init__ = guarded
+    _sql_database_guard = guarded
 
 
 def _guarded_sage_eval(

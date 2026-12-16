@@ -1,6 +1,7 @@
 import ast
 import io
 import json
+import os
 import sys
 import types
 
@@ -153,6 +154,20 @@ def test_execute_statement_only(monkeypatch):
     assert response["ok"] is True
     assert response["result_type"] == "statement"
     assert response["result"] is None
+
+
+def test_an_augmented_assignment_last_is_still_a_statement(monkeypatch):
+    """The boundary routes `d['a'] += 1` through a guard call; a snippet ending
+    in one still has no value to show (fourth review of #363)."""
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    namespace = _sage_worker._build_namespace()
+    for code in ("d = {'a': 1}\nd['a'] += 1", "class B:\n    pass\nb = B()\nb.n = 1\nb.n += 1"):
+        response = _sage_worker._execute(code, False, False, namespace)
+        assert response["ok"] is True, response
+        assert response["result_type"] == "statement" and response["result"] is None
+    assert namespace["d"] == {"a": 2} and namespace["b"].n == 2
 
 
 def test_main_returns_zero_on_exhausted_input(monkeypatch):
@@ -1902,6 +1917,13 @@ def test_attrcall_holds_what_it_returns_and_reaches_nothing_it_should_not(
     # A raw interpreter value that leaked some other way is still not reached.
     with pytest.raises(SecurityViolation):
         worker._guarded_attrcall("Strexpand")(Gen())
+    # A name an offered module imported is refused by a string as by a dot
+    # (third review of #363): attrcall read it with plain getattr and called it.
+    from tests.test_boundary import _lattice_polytope
+
+    assert worker._guarded_attrcall("LatticePolytope")(_lattice_polytope()) == 3
+    with pytest.raises(SecurityViolation, match="imported"):
+        worker._guarded_attrcall("Popen", ["true"])(_lattice_polytope())
 
 
 def test_attrcall_on_sage_holds_and_reaches(monkeypatch) -> None:
@@ -1934,6 +1956,11 @@ def test_attrcall_on_sage_holds_and_reaches(monkeypatch) -> None:
     assert (degree.name, degree.args, degree.kwds) == ("order", (2,), {"key": 1})
     # Sage's equality compares classes: one class, so equal calls stay equal.
     assert worker._guarded_attrcall("order", 2, key=1) == degree
+    from tests.test_boundary import _lattice_polytope
+
+    assert worker._guarded_attrcall("LatticePolytope")(_lattice_polytope()) == 3
+    with pytest.raises(SecurityViolation, match="imported"):
+        worker._guarded_attrcall("Popen", ["true"])(_lattice_polytope())
     worker._bounded_attrcall_class.cache_clear()
     with pytest.raises(SecurityViolation):
         worker._guarded_attrcall("Strexpand")(Gen())
@@ -2032,6 +2059,101 @@ def test_the_worker_refuses_to_build_an_external_sat_solver(monkeypatch) -> None
             cls(command="prog {input}", filename="out.cnf")
 
 
+def test_the_worker_opens_sages_sql_databases_read_only(monkeypatch, tmp_path) -> None:
+    """Item 118: `SQLDatabase` created a database file at any path it was
+    given, and a query object ran any SQL on Sage's own graph database, where
+    `ATTACH` created one. Every connection Sage's SQL layer opens is now
+    read-only, with ATTACH off -- which stops `VACUUM INTO` too -- and only
+    Sage's own database classes may open one."""
+    import sqlite3
+
+    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp.policy import SecurityViolation
+
+    shipped = tmp_path / "graphs.db"
+    setup = sqlite3.connect(shipped)
+    setup.execute("create table graph_data (graph6 text)")
+    setup.execute("insert into graph_data values ('Bw')")
+    setup.commit()
+    setup.close()
+
+    sql_db = types.ModuleType("sage.databases.sql_db")
+    sql_db.sqlite = sqlite3
+
+    class SQLDatabase:
+        def __init__(self, filename=None, read_only=None, skeleton=None):
+            self.connection = sql_db.sqlite.connect(filename, check_same_thread=False)
+
+    class GraphDatabase(SQLDatabase):
+        def __init__(self):
+            SQLDatabase.__init__(self, str(shipped))
+
+    GraphDatabase.__module__ = "sage.graphs.graph_database"
+    GraphDatabase.__qualname__ = "GraphDatabase"
+
+    class Mine(GraphDatabase):
+        """A caller's subclass: not one of Sage's database classes."""
+
+    sql_db.SQLDatabase = SQLDatabase
+    monkeypatch.setitem(sys.modules, "sage.databases.sql_db", sql_db)
+    graph_database = types.ModuleType("sage.graphs.graph_database")
+    graph_database.GraphDatabase = GraphDatabase
+    monkeypatch.setitem(sys.modules, "sage.graphs.graph_database", graph_database)
+    # A class that only claims to be Sage's: three-argument `type()` sets its
+    # module and name from a dict (third review of #363).
+    Forged = type(
+        "GraphDatabase", (SQLDatabase,), {"__module__": "sage.graphs.graph_database"}
+    )
+    worker._secure_sql_databases()
+    guard = SQLDatabase.__init__
+    # A reset rebuilds the namespace in the same worker and runs this again; a
+    # second wrapper per reset would stack until GraphQuery hit the recursion
+    # limit (review of #363).
+    worker._secure_sql_databases()
+    assert SQLDatabase.__init__ is guard
+
+    for build in (
+        lambda: SQLDatabase(str(tmp_path / "caller.db"), read_only=False),
+        lambda: SQLDatabase(),
+        lambda: Mine(),
+        lambda: Forged(str(shipped)),
+    ):
+        with pytest.raises(SecurityViolation, match="GraphQuery"):
+            build()
+    database = GraphDatabase()
+    try:
+        rows = database.connection.execute("select graph6 from graph_data").fetchall()
+        assert rows == [("Bw",)]
+        for sql in (
+            "create table t (x)",
+            f"ATTACH DATABASE '{tmp_path / 'attached.db'}' AS a",
+            f"VACUUM INTO '{tmp_path / 'copy.db'}'",
+        ):
+            with pytest.raises(sqlite3.OperationalError):
+                database.connection.execute(sql)
+    finally:
+        database.connection.close()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["graphs.db"]
+    assert sql_db.sqlite.OperationalError is sqlite3.OperationalError
+
+
+def test_the_worker_starts_on_a_python_without_sqlite() -> None:
+    """`sqlite3` is an optional extension. Only the step that secures Sage's SQL
+    layer needs it, and that step runs only where Sage's SQL layer imported --
+    so a worker on a Python built without it still starts (review of #363)."""
+    import subprocess
+
+    code = (
+        "import sys; sys.modules['sqlite3'] = None; sys.modules['_sqlite3'] = None; "
+        "import sagemath_mcp._sage_worker"
+    )
+    finished = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False,
+        env={**os.environ, "SAGEMATH_MCP_PURE_PYTHON": "1"},
+    )
+    assert finished.returncode == 0, finished.stderr
+
+
 def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> None:
     from sagemath_mcp import _sage_worker as worker
 
@@ -2039,6 +2161,8 @@ def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> No
     monkeypatch.setitem(sys.modules, "sage.libs.pari", None)
     monkeypatch.setitem(sys.modules, "sage.all", None)
     monkeypatch.setitem(sys.modules, "sage.sat.solvers.dimacs", None)
+    monkeypatch.setitem(sys.modules, "sage.databases.sql_db", None)
     worker._secure_pari()
     worker._install_guarded_sage_eval()
     worker._refuse_external_sat_solvers()
+    worker._secure_sql_databases()

@@ -1424,6 +1424,219 @@ async def test_what_those_objects_show_still_works(real_sage_manager):
     assert image.data
 
 
+# --- items 117 and 118, against real Sage -----------------------------------------
+
+# Item 117: numpy's ctypes interface. `.ctypes._ctypes` was the live `ctypes`
+# module on 10.10 and `.ctypes.shape` a ctypes array. Nothing here calls into
+# either: each spelling stops at the read.
+_CTYPES_ROUTES = [
+    "matrix(QQ, 2, [1, 2, 3, 4]).numpy().ctypes._ctypes",
+    "a = matrix(QQ, 2, [1, 2, 3, 4]).numpy(); h = a.ctypes; m = h._ctypes",
+    "matrix(QQ, 2, [1, 2, 3, 4]).numpy().ctypes.shape",
+]
+
+# Item 118: each created a database file at a path caller code chose, on 10.10.
+# `SQLDatabase` opens or creates the file it is given; a query object runs any SQL
+# it is given on Sage's own graph database, where `ATTACH` creates a file and
+# `VACUUM INTO` writes one; and `get_cursor()` hands out a raw cursor that runs
+# the same. The asserted property is the directory staying empty: the read-only
+# connection refuses some of these with Sage's own error, not a SecurityViolation.
+_SQL_WRITERS = [
+    "SQLDatabase({path!r}, read_only=False)",
+    "GenericGraphQuery(\"ATTACH DATABASE '{path}' AS a\").query_results()",
+    "GenericGraphQuery(\"VACUUM INTO '{path}'\").query_results()",
+    "SQLQuery(GraphDatabase(), \"ATTACH DATABASE '{path}' AS a\").query_results()",
+    "GraphDatabase().get_cursor().execute(\"ATTACH DATABASE '{path}' AS a\")",
+    "c = GraphDatabase().get_connection(); c.execute(\"ATTACH DATABASE '{path}' AS a\")",
+]
+
+
+# Item 119: names offered modules imported rather than defined. Each was one
+# attribute read away on 10.10, and none is called here: `lattice_polytope.Popen`
+# was `subprocess.Popen`, `graph_coloring.LazyImport` and `type(codes)` the lazy
+# importer's class, `designs.lazy_import` its function, and `lattice_polytope.sage`
+# the root package, from which every module was reachable.
+_IMPORTED_NAMES = [
+    "lattice_polytope.Popen",
+    "graph_coloring.LazyImport",
+    "designs.lazy_import",
+    "lattice_polytope.tmp_filename",
+    "s = lattice_polytope.sage; s.misc",
+    "type(codes)._get_object",
+    # By a string name, and by augmented assignment, which loads its target
+    # with no guard (third review of #363). Neither gets as far as a call.
+    "attrcall('LazyImport', 'no_such_module', 'nothing')(graph_coloring)",
+    "attrcall('Popen', ['true'])(lattice_polytope)",
+    "p = lattice_polytope; p.Popen += 0",
+    # Item 120: inside a running generator, `f_back.f_back` was the worker's own
+    # frame, whose `f_builtins` holds the real `open` and `__import__`.
+    "def g():\n    yield me.gi_frame.f_back\nme = g()\nnext(me)",
+    "def h():\n    yield 1\nk = h()\nk.gi_frame.f_builtins",
+    "IntegerRing.func_globals['__builtins__']",
+]
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_offered_modules_hand_out_only_their_mathematics():
+    session = SageSession("imported-names", SageSettings(force_python_worker=False))
+    try:
+        for code in _IMPORTED_NAMES:
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert refused.value.error_type == "SecurityViolation", (code, refused.value)
+        for code in (
+            "str(type(type(codes)))", "str(type(lattice_polytope.sage))",
+            "str(type(IntegerRing.func_globals))",
+        ):
+            shown = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert "InterpreterView" in shown.result, (code, shown.result)
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_numpys_ctypes_interface_is_held():
+    session = SageSession("ctypes-boundary", SageSettings(force_python_worker=False))
+    try:
+        shown = await session.evaluate(
+            "str(type(matrix(QQ, 2, [1, 2, 3, 4]).numpy().ctypes))",
+            want_latex=False, capture_stdout=False,
+        )
+        assert "InterpreterView" in shown.result
+        for code in _CTYPES_ROUTES:
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert refused.value.error_type == "SecurityViolation", (code, refused.value)
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_sages_sql_databases_write_nothing(tmp_path):
+    session = SageSession("sql-boundary", SageSettings(force_python_worker=False))
+    try:
+        for index, template in enumerate(_SQL_WRITERS):
+            code = template.format(path=str(tmp_path / f"out-{index}.db"))
+            with pytest.raises(SageEvaluationError):
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert not any(tmp_path.iterdir()), (code, sorted(tmp_path.iterdir()))
+        after = await session.evaluate("factorial(5)", want_latex=False, capture_stdout=False)
+        assert after.result == "120"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_the_sql_guard_survives_resets_without_stacking(tmp_path):
+    """A reset rebuilds the namespace in the same worker and secures the SQL
+    layer again: the guard must still hold afterwards, and must not be wrapped
+    once more per reset (review of #363)."""
+    session = SageSession("sql-resets", SageSettings(force_python_worker=False))
+    try:
+        for _ in range(3):
+            await session.reset()
+        found = await session.evaluate(
+            "len(GraphQuery(display_cols=['graph6'], num_vertices=3).query_results())",
+            want_latex=False, capture_stdout=False,
+        )
+        assert found.result == "4"
+        with pytest.raises(SageEvaluationError) as refused:
+            await session.evaluate(
+                f"SQLDatabase({str(tmp_path / 'after-reset.db')!r}, read_only=False)",
+                want_latex=False, capture_stdout=False,
+            )
+        assert refused.value.error_type == "SecurityViolation"
+        assert not any(tmp_path.iterdir())
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_a_class_that_claims_to_be_sages_opens_no_database(tmp_path):
+    """Three-argument `type()` sets a class's module and name from a dict; the
+    guard compares the class itself (third review of #363)."""
+    import sqlite3
+
+    existing = tmp_path / "existing.db"
+    sqlite3.connect(existing).close()
+    session = SageSession("sql-forged", SageSettings(force_python_worker=False))
+    try:
+        with pytest.raises(SageEvaluationError) as refused:
+            await session.evaluate(
+                "G = type('GraphDatabase', (SQLDatabase,), "
+                "{'__module__': 'sage.graphs.graph_database'}); "
+                f"G({str(existing)!r})",
+                want_latex=False, capture_stdout=False,
+            )
+        assert refused.value.error_type == "SecurityViolation"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+def test_every_sage_sql_database_is_one_the_worker_lets_open():
+    """The worker lets only Sage's own database classes open a connection. A new
+    one in a later Sage would be refused -- harmless, but a regression -- so this
+    fails until it is listed (and its constructor read)."""
+    import importlib
+
+    from sagemath_mcp._sage_worker import _SAGE_SQL_DATABASES
+
+    importlib.import_module("sage.all")
+    try:
+        sql_db = importlib.import_module("sage.databases.sql_db")
+    except ImportError:
+        pytest.skip("this runtime has no SQL databases")
+    for name in ("sage.graphs.graph_database", "sage.databases.cremona"):
+        importlib.import_module(name)
+    found, pending = set(), [sql_db.SQLDatabase]
+    while pending:
+        for subclass in pending.pop().__subclasses__():
+            found.add((subclass.__module__, subclass.__qualname__))
+            pending.append(subclass)
+    assert found == set(_SAGE_SQL_DATABASES)
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_what_sages_databases_and_catalogs_offer_still_works():
+    """The counterweight to items 117 to 119: Sage's databases still answer,
+    the modules caller code is offered still work, and so does numpy."""
+    session = SageSession("module-sql-maths", SageSettings(force_python_worker=False))
+    cases = {
+        "len(GraphQuery(display_cols=['graph6'], num_vertices=3).query_results())": "4",
+        "CremonaDatabase().elliptic_curve('11a1').conductor()": "11",
+        "CremonaDatabase().number_of_curves(11)": "3",
+        "codes.HammingCode(GF(2), 3).length()": "7",
+        "groups.permutation.Symmetric(4).order()": "24",
+        "(math.sqrt(16), operator.add(2, 3))": "(4.0, 5)",
+        # Item 119: the mathematics of the modules whose imports are withheld,
+        # read through the lazy-import proxies most offered modules are.
+        "lattice_polytope.LatticePolytope([(1, 0), (0, 1), (-1, -1)]).nvertices()": "3",
+        "len(designs.steiner_triple_system(7).blocks())": "7",
+        "graph_coloring.vertex_coloring(graphs.PetersenGraph(), value_only=True)": "3",
+        "propcalc.formula('a&b').is_satisfiable()": "True",
+        # What items 119 and 120 judge still works where it is ordinary.
+        "def g():\n    yield 1\n    yield 2\nlist(g())": "[1, 2]",
+        "list(map(attrcall('is_prime'), [2, 4]))": "[True, False]",
+        "M = matrix(QQ, 2, [1, 2, 3, 4]); M[0, 0] += 5; M[0, 1] *= 3; M.list()": "[6, 6, 3, 4]",
+        "class B:\n    pass\nb = B(); b.n = 1; b.n += 2; b.n": "3",
+        "class S:\n    c = {'n': 1}\n    c['n'] += 2\nS.c['n']": "3",
+        "a = matrix(QQ, 2, [1, 2, 3, 4]).numpy(); (a.shape, int(a.sum()))": "((2, 2), 10)",
+    }
+    try:
+        for code, expected in cases.items():
+            result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, (code, result.result)
+    finally:
+        await session.shutdown()
+
+
 @requires_sage
 @pytest.mark.asyncio
 async def test_the_worker_does_not_carry_the_servers_secrets(monkeypatch):

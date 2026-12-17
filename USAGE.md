@@ -1018,6 +1018,23 @@ attribute `x` of the subject, and no attribute rule sees a pattern, so
 `case object(__class__=c)` read a dunder. Keyword sub-patterns in a class pattern
 are refused; `case int():`, `case str(s):` and sequence patterns are not.
 
+**Strings Sage evaluates hold only mathematics.** Sage evaluates some strings as
+Python itself: `PolynomialRing(QQ, 'a,b')('a*b')` reads its argument with `eval`,
+and so do string elements of number fields, fraction fields and finite fields,
+`timeit` and `CartanType`. That text never meets the validator, so the worker
+judges it where Python evaluates it: it may hold numbers, names, arithmetic and
+calls, and no attribute, import, class, dunder or withheld name.
+`R('a^2/3 + b')` works; `R('a.degree()')` is refused. See REVIEW_ACTIONS.md item 126.
+
+**Names are identifiers.** Sage writes the names of symbols and formal functions
+into the source it sends Maxima, GAP and SymPy, so `function('...')` and
+`SR.symbol('...')` take only identifiers, as `var()` always has, and so does a
+function's `conversions` mapping. A value inside an expression must be a number,
+a Sage element or a constant such as `pi`, not a wrapped string, and
+`SR._force_pyobject` is not offered. A formal function named after a SymPy
+function stays formal when converted (`function('expand')` does not expand).
+See REVIEW_ACTIONS.md item 125.
+
 **The worker does not inherit the server's environment.** It is started with the
 variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary
 directories, the Python and library paths, `SAGE_*` and the other variables

@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import quote
 
-from sagemath_mcp import boundary, scrub_catalog, spawns
+from sagemath_mcp import boundary, conversions, evals, scrub_catalog, spawns
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
 from sagemath_mcp.policy import SECURITY_POLICY, SecurityViolation, trusted_policy
@@ -430,7 +430,7 @@ def _build_namespace() -> dict[str, Any]:
             # The preload needs real builtins: importing sage.all uses
             # __import__, open and more. Restrict only afterwards, so user code
             # never sees them.
-            exec(preload, ns)  # noqa: S102 - the server's own startup code, not a caller's
+            exec(_startup_code(preload), ns)  # noqa: S102 - the server's own startup code
             _STARTUP_ERROR = None
             _STARTUP_NAMESPACE = dict(ns)
         except Exception as exc:
@@ -446,6 +446,7 @@ def _build_namespace() -> dict[str, Any]:
         _install_guarded_sage_eval()
         _refuse_external_sat_solvers()
         _secure_sql_databases()
+        conversions.install()
     _strip_forbidden_modules(ns)
     _strip_dangerous_sage_names(ns)
     # The scrub removed Sage's `attrcall` with the rest of `sage.misc.call`,
@@ -1607,20 +1608,29 @@ def _read_frame(line: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None
 
 
 def _harden_process() -> None:
-    """Run in a private directory, and judge every process start (item 121).
+    """Run in a private directory, and judge every process start (item 121)
+    and every string Sage evaluates as Python (item 126).
 
     `spawns` admits only Sage's mathematics programs, with plain options and
     paths inside the temporary directory; a file name with no `/` lands in the
     working directory, which is now this private one rather than wherever the
-    server was started. Called once, after the first namespace is built
-    (importing Sage starts programs of its own), and only by the worker
-    process: an audit hook cannot be removed, so tests must never install one.
+    server was started. `evals` lets runtime text Sage evaluates hold only
+    mathematics. Called once, after the first namespace is built (importing
+    Sage starts programs of its own), and only by the worker process: an audit
+    hook cannot be removed, so tests must never install one.
     """
     global _WORKSPACE
     _WORKSPACE = tempfile.TemporaryDirectory(prefix="sagemath-mcp-worker-")
     os.chdir(_WORKSPACE.name)
     spawns.install([_WORKSPACE.name, *_sage_temporary_directory()])
+    evals.install()
     _guard_attribute_copiers(list(sys.modules.values()))
+
+
+def _startup_code(preload: str) -> types.CodeType:
+    """The startup code, compiled under the name the evaluation gate knows as
+    the worker's own (item 126): on a reset it runs again under the gate."""
+    return compile(preload, "<sagemcp-startup>", "exec")
 
 
 def _run_startup_again(preload: str, ns: dict[str, Any]) -> bool:
@@ -1628,7 +1638,7 @@ def _run_startup_again(preload: str, ns: dict[str, Any]) -> bool:
     cannot run there now."""
     try:
         os.chdir(_STARTUP_DIRECTORY)
-        exec(preload, ns)  # noqa: S102 - the server's own startup code, not a caller's
+        exec(_startup_code(preload), ns)  # noqa: S102 - the server's own startup code
         return True
     except BaseException:  # an interrupt or an exit too: reuse what it bound
         return False

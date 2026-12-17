@@ -7861,3 +7861,163 @@ and `specialize` with a module. A decorator built with `sage_wraps`, and
 ### Status
 
 Fixed 2026-12-16.
+
+## 125. Names and wrapped objects were written into Maxima, GAP and SymPy source — critical — DONE
+
+### What was wrong
+
+Sage converts a symbolic expression for another interpreter by writing that
+interpreter's source, and it took the text of names and wrapped objects as it
+found them:
+
+- **Names.** For Maxima, which Sage runs inside the worker through ECL, a
+  symbol becomes `_SAGE_VAR_name` and a formal function `'name`, and the text
+  goes through `MaximaLib._eval_line`, which splits it on `$` and `;` and reads
+  each piece as a statement. GAP gets an expression's repr inside double
+  quotes, unescaped. `var('...')` requires an identifier, but `function('...')`
+  checks nothing beyond splitting on commas and spaces, and `SR.symbol('...')`
+  nothing at all. On SageMath 10.10, `function('a;b')._maxima_init_()` is
+  `"'a;b"`: the `;` ends Sage's statement and starts the caller's.
+- **Wrapped objects.** `SR._force_pyobject(obj)` (offered, since only dunder
+  attributes were refused) wraps any Python object in an expression, and Sage
+  wraps some itself: an entry of `hypergeometric([...], [...], z)` or `cases`
+  that is not a number stays a wrapped Python object. Maxima's converter
+  writes the object's repr into its source (`hypergeometric(['a'],[],x)`
+  becomes `"hypergeometric(['a'],[],_SAGE_VAR_x)"`); its direct converter
+  hands a wrapped string to `EclObject`, which is ECL's reader; and SymPy's
+  converter passes a wrapped object through unchanged, so a string reaches
+  `sympify`, which SymPy documents as `eval`. The conversion runs before item
+  112's boundary sees a SymPy result.
+- **SymPy names.** For a formal function, SymPy's converter calls
+  `getattr(sympy, name)` -- the function's name, or its `conversions['sympy']`
+  -- with the operands. On SageMath 10.10, `function('expand')((x+1)^2)._sympy_()`
+  was SymPy's `expand` applied, `x**2 + 2*x + 1`: the caller's name chose a
+  SymPy function to run.
+
+Found 2026-12-17 checking whether caller text could become the code of an
+interpreter linked into the worker, whose own process starts item 121's gate
+cannot see. Verified by reading Sage's source and by the three text-only
+checks above on real Sage; nothing was sent to Maxima or GAP. Present in
+every release to date.
+
+### Why critical
+
+Maxima and GAP run in the worker and can write files and start programs below
+Python, and `sympify` is Python's `eval`.
+
+### The fix
+
+The worker installs guards in Sage's conversions once, whoever converts
+(`src/sagemath_mcp/conversions.py`):
+
+- `function_factory`, which `function()` calls for each name, takes a name
+  only if it is an identifier, as `var()` requires of a symbol, and a
+  `conversions` mapping only of identifiers;
+- the Maxima/GAP converter (`InterfaceInit`) and SymPy's write a symbol only if
+  its name is an identifier;
+- both converters, and `maxima_lib.pyobject_to_max`, take a wrapped object only
+  if it is a number, one of Sage's elements or a symbolic constant (`pi` is a
+  wrapped `Pi`), and not an instance of a class the caller defined or an object
+  `rename()` gave a caller's repr. A string, a container or a set (whose repr
+  shows its members) is refused. `pyobject_to_max` refuses with a `TypeError`,
+  because its one caller falls back to the guarded converter on one, as it
+  does for `pi`;
+- SymPy's converter turns a formal function into `sympy.Function(name)`
+  applied to its operands, never the `sympy` attribute it is named after.
+
+`function_factory` is loaded with Sage; the converters and `maxima_lib` are
+imported lazily, and are guarded as they are imported (an import hook that
+finds nothing itself), because importing `maxima_lib` up front starts Maxima,
+0.67 s on every worker start. The boundary refuses `SR.symbol` a name that is
+not an identifier, however `symbol` is reached, and refuses
+`SR._force_pyobject` outright. Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_conversions.py` tests each guard with stand-ins for Sage's classes,
+and `tests/test_boundary.py` the two `SymbolicRing` rules. On real Sage,
+`test_names_and_wrapped_objects_sage_writes_as_source_are_plain` failed before
+the fix (Sage accepted `function('a;b')`) and passes after it, and the
+counterweight `test_formal_functions_symbols_and_numbers_still_convert`
+(formal functions in calculus, `desolve`, Maxima conversions, `SR.symbol`,
+SymPy integration, hypergeometric simplification, float and `QQbar`
+coefficients) passes. A wrapped string sent to `integrate` is refused through
+Maxima's direct converter too, in a `maxima_lib` guarded as it was imported.
+
+### Status
+
+Fixed 2026-12-17.
+
+## 126. Sage evaluated caller strings as Python with the worker's builtins — critical — DONE
+
+### What was wrong
+
+Caller code is validated before it runs, but Sage evaluates strings as Python
+itself, and some of those strings are the caller's. Building a multivariate
+polynomial from a string, `PolynomialRing(QQ, 'a,b')('a*b')`, runs
+`eval(element, gens, {})` in compiled Cython (`sage_eval` when the string has a
+`/`); so do string elements of number fields, fraction fields, free and shuffle
+algebras, quotient and infinite polynomial rings, givaro and NTL finite fields
+and Boolean polynomial rings. `timeit`, `CartanType`, `OrderedTree`,
+`PermutationGroup` given cycle strings, `plot3d`'s coordinate transformations
+and `desolve_laplace` evaluate text built from their arguments. Text evaluated
+there never met the validator or the boundary. An empty globals dictionary
+gets the calling frame's builtins -- the worker's restricted ones, which keep
+`__import__` because Sage's compiled code needs it (item 18).
+
+Found 2026-12-17 in the same sweep as item 125, which read every `eval`,
+`exec`, `compile` and `sage_eval` in Sage 10.10's library. Verified on real
+Sage with an inert string: before the fix `R('a.degree()')` ran the caller's
+attribute call inside Sage's `eval` and returned.
+
+### Why critical
+
+Python with the real `__import__` is everything.
+
+### The fix
+
+The worker judges every evaluation where Python announces it
+(`src/sagemath_mcp/evals.py`): an audit hook on `exec`, which `eval` and
+`exec` raise with the code object they are about to run, installed after the
+namespace is built with item 121's, and never removable. Code compiled from a
+file runs as it is (an import, which Sage makes lazily during a call), and so
+does the worker's own (`<sagecell>`, the guarded `<sage_eval>`, and the
+startup code, now compiled as `<sagemcp-startup>`). Anything else is text a
+library compiled at runtime, and it may hold only mathematics: no attribute
+read or write, import or class statement, no dunder name, and none of the
+names the worker withholds (the builtins that open, evaluate or introspect,
+and the scrub catalogue's Sage names). Numbers, names, arithmetic, calls,
+literals and lambdas pass, so `R('a^2*b + 3*a - 1')` and `R('a^2/3 + b')` still
+parse.
+
+Three kinds of runtime text are left alone, all found by the full integration
+suite: what a module evaluates while it is imported, however deep in its
+import (gmpy2's initialisation; scipy's array-API layer, which runs
+`exec("from numpy import *")` from a helper), unless caller code is nearer on
+the stack, because Python can run a caller's `__del__` in the middle of an
+import; what `namedtuple` and `dataclasses` build from identifiers they have
+checked themselves; and a library function's own template where it reads an
+attribute or imports a module, which may do that and nothing more:
+`desolve_laplace` evaluates `soln.substitute(...)`, and SymPy's `parse_expr`
+fills its namespace with `exec('from sympy import *', ...)` (SymPy's own
+`S('3/2')`, in its Meijer-G tables) while the text it parses is evaluated from
+another function, which gets no allowance.
+
+A refusal is `RefusedEvaluation`, a `SecurityViolation`. Runtime only, so
+corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_evals.py` judges compiled text without running it (mathematics
+passes; attributes, imports, classes, dunder and withheld names do not), the
+exemptions with stand-in frames, and installs the hook in a child interpreter.
+On real Sage, `test_sage_evaluates_only_mathematics_from_a_string` failed
+before the fix and passes after it, and the counterweight
+`test_strings_sage_reads_as_mathematics_still_work` (polynomials over QQ and
+GF(7), a univariate ring, `desolve_laplace`, SymPy integration and summation)
+passes, with the full integration suite (2,004 tests) and an unchanged corpus
+fingerprint.
+
+### Status
+
+Fixed 2026-12-17.

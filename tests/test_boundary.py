@@ -1078,3 +1078,62 @@ def test_every_held_kind_explains_itself() -> None:
         *boundary._INTERNAL_TYPES.values(), boundary.NAMESPACE_KIND,
     }:
         assert kind in boundary._WHY and kind in boundary._ADVICE, kind
+
+
+class SymbolicRing:
+    """Sage's symbolic ring, as the boundary matches it: by module and name."""
+
+    def symbol(self, name: object = None, latex_name: object = None) -> str:
+        return f"symbol {name}"
+
+    def var(self, name: object) -> str:
+        return f"var {name}"
+
+    def _force_pyobject(self, obj: object) -> object:
+        raise AssertionError("wrapped")
+
+
+SymbolicRing.__module__ = "sage.symbolic.ring"
+
+
+class SymbolicSubring(SymbolicRing):
+    pass
+
+
+SymbolicSubring.__module__ = "sage.symbolic.subring"
+
+
+def test_a_symbol_is_named_by_an_identifier_however_symbol_is_reached() -> None:
+    """Item 125: `SR.symbol` took any string, and a symbol's name is source text
+    for Maxima and GAP. `SR.var` checks its own."""
+    for ring in (SymbolicRing(), SymbolicSubring()):
+        assert boundary.attribute(ring, "symbol")("w") == "symbol w"
+        assert boundary.attribute(ring, "symbol")() == "symbol None"
+        assert boundary.read(ring, "symbol")(name="w", latex_name="\\omega") == "symbol w"
+        assert boundary.attribute(ring, "var")("a;b") == "var a;b"  # Sage refuses it
+        for name in ("a;b", 'a"b'):
+            with pytest.raises(SecurityViolation, match="must be an identifier"):
+                boundary.attribute(ring, "symbol")(name)
+        with pytest.raises(SecurityViolation, match="must be an identifier"):
+            boundary.read(ring, "symbol")(name="a b")
+    unbound = boundary.attribute(SymbolicRing, "symbol")
+    assert unbound(SymbolicRing(), "w") == "symbol w"
+    with pytest.raises(SecurityViolation, match="must be an identifier"):
+        unbound(SymbolicRing(), "a;b")
+    held = boundary.attribute_reference(SymbolicRing(), "symbol")
+    with pytest.raises(SecurityViolation, match="must be an identifier"):
+        held("a;b")
+
+
+def test_force_pyobject_is_refused_off_the_symbolic_ring() -> None:
+    for owner in (SymbolicRing(), SymbolicSubring(), SymbolicRing):
+        with pytest.raises(SecurityViolation, match="_force_pyobject is not offered"):
+            boundary.attribute(owner, "_force_pyobject")
+        with pytest.raises(SecurityViolation, match="_force_pyobject is not offered"):
+            boundary.read(owner, "_force_pyobject")
+
+
+def test_the_symbolic_ring_rules_leave_other_objects_alone() -> None:
+    other = types.SimpleNamespace(symbol=lambda name: f"other {name}", _force_pyobject=1)
+    assert boundary.attribute(other, "symbol")("a;b") == "other a;b"
+    assert boundary.attribute(other, "_force_pyobject") == 1

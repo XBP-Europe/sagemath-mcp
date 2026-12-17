@@ -68,6 +68,7 @@ import types
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
+from .conversions import check_name
 from .policy import SecurityViolation
 from .scrub_catalog import DANGEROUS_SAGE_MODULES
 
@@ -722,7 +723,44 @@ def _refuse_format(value: Any, attribute: str) -> None:
         )
 
 
+# Item 125: a symbol's name is source text for Maxima and GAP, and a wrapped
+# Python object is source text for Maxima, ECL and SymPy. `SR.var` requires an
+# identifier; `SR.symbol` did not, and `SR._force_pyobject` wraps anything.
+_SYMBOLIC_RING = ("sage.symbolic.ring", "SymbolicRing")
+_SYMBOLIC_RING_READS = frozenset({"symbol", "_force_pyobject"})
+
+
+def _is_symbolic_ring(value: Any) -> bool:
+    cls = value if isinstance(value, type) else type(value)
+    return any((_MODULE_OF(each), _QUALNAME_OF(each)) == _SYMBOLIC_RING for each in _MRO_OF(cls))
+
+
+def _named_symbol(method: Any, unbound: bool) -> Callable[..., Any]:
+    """`SR.symbol` that takes a name only if it is an identifier."""
+
+    def symbol(*args: Any, **kwds: Any) -> Any:
+        given = args[1:] if unbound else args
+        name = given[0] if given else kwds.get("name")
+        if name is not None:
+            check_name("symbol", name)
+        return method(*args, **kwds)
+
+    return symbol
+
+
+def _symbolic_ring_read(value: Any, name: str) -> Any:
+    if name == "_force_pyobject":
+        raise SecurityViolation(
+            "SR._force_pyobject is not offered: it wraps any Python object, whose text "
+            "SageMath would write into the source it sends another interpreter. "
+            "SR(value) converts a number or a Sage object"
+        )
+    return _named_symbol(getattr(value, name), isinstance(value, type))
+
+
 def _read(value: Any, name: str) -> Any:
+    if name in _SYMBOLIC_RING_READS and _is_symbolic_ring(value):
+        return _symbolic_ring_read(value, name)
     verdict = _verdict_of(type(value))
     if verdict is None:
         verdict = _classify(type(value))

@@ -7,6 +7,31 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **Sage evaluated caller strings as Python with the worker's builtins.**
+  Building a multivariate polynomial from a string, `R('a*b')`, runs `eval` in
+  compiled code, and so do string elements of number fields, fraction fields,
+  free algebras, finite fields and more, `timeit`, `CartanType`, `OrderedTree`
+  and `desolve_laplace`. That text met neither the validator nor the boundary,
+  and it ran with builtins that keep `__import__`. The worker now judges every
+  string any library evaluates at runtime, through an audit hook on `exec`:
+  it may hold numbers, names, arithmetic and calls, but no attribute, import,
+  class, dunder or withheld name. What a module evaluates while it is
+  imported, and the worker's own code, run as before; `R('a^2/3 + b')` still
+  parses. Present in every release. `REVIEW_ACTIONS.md` item 126 (critical).
+- **Names and wrapped objects were written into Maxima, GAP and SymPy source.**
+  `function('...')` and `SR.symbol('...')` took any string as a name, and Sage
+  writes names into the Maxima source it runs in the worker, where a `;` ends
+  a statement. A wrapped Python string (`SR._force_pyobject`, or an entry of
+  `hypergeometric([...])`) reached Maxima's source, ECL's reader or SymPy's
+  `sympify`, and SymPy's converter ran whatever SymPy function a formal
+  function was named after (`function('expand')` expanded). Names must now be
+  identifiers, as `var()` already required; a wrapped object must be a number,
+  a Sage element or a constant; a formal function stays a formal function in
+  SymPy; and `SR._force_pyobject` is not offered. Present in every release.
+  `REVIEW_ACTIONS.md` item 125 (critical).
+
 ## [0.15.0] - 2026-12-16
 
 **The process and file-write release.** Ordinary Sage objects let caller code

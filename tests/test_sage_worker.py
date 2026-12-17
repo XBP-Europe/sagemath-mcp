@@ -302,15 +302,17 @@ def test_an_error_that_cannot_be_shown_still_keeps_the_session(monkeypatch):
 
 
 def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_path):
-    """The real hook and chdir would outlive this test process, so both are
-    recorded instead (REVIEW_ACTIONS 121)."""
-    from sagemath_mcp import _sage_worker, spawns
+    """The real hooks and chdir would outlive this test process, so all are
+    recorded instead (REVIEW_ACTIONS 121, 126)."""
+    from sagemath_mcp import _sage_worker, evals, spawns
 
     moves: list[str] = []
     installs: list[list[str]] = []
+    gates: list[str] = []
     guarded: list[list[object]] = []
     monkeypatch.setattr(_sage_worker.os, "chdir", moves.append)
     monkeypatch.setattr(spawns, "install", installs.append)
+    monkeypatch.setattr(evals, "install", lambda: gates.append("evals"))
     monkeypatch.setattr(_sage_worker, "_guard_attribute_copiers", guarded.append)
     monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
@@ -323,6 +325,7 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     workspace = _sage_worker._WORKSPACE
     assert workspace is not None and moves == [workspace.name]
     assert os.path.dirname(workspace.name) == str(tmp_path) and installs == [[workspace.name]]
+    assert gates == ["evals"]
     assert os.path.basename(workspace.name).startswith("sagemath-mcp-worker-")
     assert len(guarded) == 1 and sys.modules["sys"] in guarded[0]
     workspace.cleanup()
@@ -357,7 +360,9 @@ def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch
     failure: BaseException | None = None
 
     def counting_exec(code, namespace):
-        runs.append(code)
+        # Compiled under the name the evaluation gate knows as the worker's
+        # own (item 126), so a reset's run under the gate is not judged.
+        runs.append(code.co_filename)
         if failure is not None:
             raise failure
         exec(code, namespace)  # the test's own startup code
@@ -371,11 +376,11 @@ def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch
     monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
     monkeypatch.setattr(_sage_worker, "_STARTUP_DIRECTORY", "/where/it/started")
     first = _sage_worker._build_namespace()
-    assert runs == ["fresh = []"] and moves == []
+    assert runs == ["<sagemcp-startup>"] and moves == []
 
     monkeypatch.setattr(_sage_worker, "_WORKSPACE", SimpleNamespace(name="/private"))
     again = _sage_worker._build_namespace()
-    assert runs == ["fresh = []"] * 2 and moves == ["/where/it/started", "/private"]
+    assert runs == ["<sagemcp-startup>"] * 2 and moves == ["/where/it/started", "/private"]
     assert again["fresh"] == [] and again["fresh"] is not first["fresh"]
 
     # Refused by the gate, or interrupted or exited (review of #364 before
@@ -383,7 +388,7 @@ def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch
     for case in (PermissionError("refused by the gate"), KeyboardInterrupt(), SystemExit(3)):
         failure = case  # what `counting_exec` raises
         fallback = _sage_worker._build_namespace()
-        assert runs[-1] == "fresh = []" and moves[-2:] == ["/where/it/started", "/private"]
+        assert runs[-1] == "<sagemcp-startup>" and moves[-2:] == ["/where/it/started", "/private"]
         assert fallback["fresh"] is first["fresh"]
         assert fallback["__builtins__"] is not __builtins__  # restricted, as after a run
     assert len(runs) == 5

@@ -1690,6 +1690,116 @@ async def test_the_worker_starts_only_sages_mathematics_programs():
         await session.shutdown()
 
 
+# Item 126: Sage evaluates some strings as Python itself. A multivariate
+# polynomial ring reads a string element with `eval` (or, with a `/`, Sage's own
+# `sage_eval`), in compiled code no patch reaches. Each refused text is inert:
+# a generator's attribute or a bare name, which would do nothing either way.
+_REFUSED_EVALUATIONS = {
+    "R.<a, b> = PolynomialRing(QQ); R('a.degree()')": "reads the attribute `degree`",
+    "R.<a, b> = PolynomialRing(QQ); R('a.degree()/2')": "reads the attribute `degree`",
+    "R.<a, b> = PolynomialRing(QQ); R('open')": "uses `open`",
+}
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_sage_evaluates_only_mathematics_from_a_string():
+    session = SageSession("eval-gate", SageSettings(force_python_worker=False))
+    try:
+        for code, reason in _REFUSED_EVALUATIONS.items():
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert refused.value.error_type == "RefusedEvaluation", (code, refused.value)
+            assert reason in str(refused.value), (code, str(refused.value))
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_strings_sage_reads_as_mathematics_still_work():
+    """The counterweight to item 126: what Sage evaluates from a string for its
+    own mathematics, and the lazy imports a first call makes, still run."""
+    session = SageSession("eval-maths", SageSettings(force_python_worker=False))
+    cases = {
+        "R.<a, b> = PolynomialRing(QQ); R('a^2*b + 3*a - 1')": "a^2*b + 3*a - 1",
+        "R.<a, b> = PolynomialRing(QQ); R('a^2/3 + b')": "1/3*a^2 + b",
+        "R.<a, b> = PolynomialRing(GF(7)); R('3*a*b - 9')": "3*a*b - 2",
+        "QQ['s']('s^3 - 2')": "s^3 - 2",
+        "f = function('f'); desolve_laplace(diff(f(t), t) - f(t), f(t), ics=[0, 1])": "e^t",
+        "integrate(x^2, x, algorithm='sympy')": "1/3*x^3",
+        "k = var('k'); sum(1/k^2, k, 1, oo, algorithm='sympy')": "1/6*pi^2",
+        "N(sqrt(2), digits=5)": "1.4142",
+    }
+    try:
+        for code, expected in cases.items():
+            result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, (code, result.result)
+    finally:
+        await session.shutdown()
+
+
+# Item 125: names and wrapped objects are source text for Maxima, GAP and SymPy.
+# Each refused value is refused before anything is converted; the one converted
+# text checked, `_maxima_init_`, is only text.
+_REFUSED_NAMES = {
+    "function('a;b')": "must be an identifier",
+    "function('f', conversions={'sympy': 'f g'})": "conversion to sympy",
+    "SR.symbol('a b')": "must be an identifier",
+    "SR._force_pyobject(1)": "_force_pyobject is not offered",
+    "hypergeometric(['a'], [], x)._maxima_init_()": "A wrapped str",
+    # Maxima's direct converter, in `maxima_lib`, which is guarded as it is
+    # imported: unguarded, ECL's reader would read the entry as a Lisp symbol.
+    "integrate(hypergeometric(['a'], [], x), x)": "A wrapped str",
+}
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_names_and_wrapped_objects_sage_writes_as_source_are_plain():
+    session = SageSession("names-gate", SageSettings(force_python_worker=False))
+    try:
+        for code, reason in _REFUSED_NAMES.items():
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert reason in str(refused.value), (code, str(refused.value))
+        # A formal function named after a SymPy helper stays a formal function.
+        sympy = await session.evaluate(
+            "function('expand')((x + 1)^2)._sympy_()", want_latex=False, capture_stdout=False
+        )
+        assert sympy.result == "expand((x + 1)**2)"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_formal_functions_symbols_and_numbers_still_convert():
+    """The counterweight to item 125."""
+    session = SageSession("names-maths", SageSettings(force_python_worker=False))
+    cases = {
+        "f = function('f'); diff(f(x)^2, x)": "2*f(x)*diff(f(x), x)",
+        "y = function('y')(x); desolve(diff(y, x) == y, y)": "_C*e^x",
+        "g, h = function('g h'); g(x) + h(x)": "g(x) + h(x)",
+        "u = function('u', conversions={'maxima': 'uu'}); integrate(u(x), x)":
+            "integrate(u(x), x)",
+        "w = SR.symbol('w'); integrate(w * x, x)": "1/2*w*x^2",
+        "SR.symbol().is_symbol()": "True",
+        "integrate(function('f')(x).diff(x), x, algorithm='sympy')": "f(x)",
+        "sin(x)._sympy_()": "sin(x)",
+        "bool(hypergeometric([1, 1], [2], x).simplify_hypergeometric() == -log(1 - x)/x)":
+            "True",
+        "integrate(float(2.5) * x, x)": "1.25*x^2",
+        "integrate(QQbar(2).sqrt() * x, x)": "1/2*sqrt(2)*x^2",
+    }
+    try:
+        for code, expected in cases.items():
+            result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, (code, result.result)
+    finally:
+        await session.shutdown()
+
+
 @requires_sage
 @pytest.mark.asyncio
 async def test_a_default_tikz_keeps_the_session():

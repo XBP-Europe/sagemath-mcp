@@ -1730,6 +1730,9 @@ async def test_strings_sage_reads_as_mathematics_still_work():
         "integrate(x^2, x, algorithm='sympy')": "1/3*x^3",
         "k = var('k'); sum(1/k^2, k, 1, oo, algorithm='sympy')": "1/6*pi^2",
         "N(sqrt(2), digits=5)": "1.4142",
+        # Forks a child per call, which runs the caller's function there.
+        "@parallel(2)\ndef sq(n):\n    return n^2\nsorted(r[1] for r in sq([1, 2, 3]))":
+            "[1, 4, 9]",
     }
     try:
         for code, expected in cases.items():
@@ -1747,10 +1750,18 @@ _REFUSED_NAMES = {
     "function('f', conversions={'sympy': 'f g'})": "conversion to sympy",
     "SR.symbol('a b')": "must be an identifier",
     "SR._force_pyobject(1)": "_force_pyobject is not offered",
-    "hypergeometric(['a'], [], x)._maxima_init_()": "A wrapped str",
+    "hypergeometric(['a'], [], x)._maxima_init_()": "characters no number does",
     # Maxima's direct converter, in `maxima_lib`, which is guarded as it is
     # imported: unguarded, ECL's reader would read the entry as a Lisp symbol.
-    "integrate(hypergeometric(['a'], [], x), x)": "A wrapped str",
+    "integrate(hypergeometric(['a'], [], x), x)": "characters no number does",
+    # The text is judged, not the class: an ElementWrapper prints what it wraps.
+    "hypergeometric([ElementWrapper(QQ, 'a;b')], [], x)._maxima_init_()":
+        "characters no number does",
+    # Sage calls `getattr(arg, name)()` on an argument it cannot convert.
+    "function('__reduce__')": "calls the method of that name",
+    # `timeit` evaluates its statement; a class pattern reads an attribute.
+    "timeit('match 1:\\n    case int(numerator=n): pass', number=1, repeat=1)":
+        "matches a class pattern",
 }
 
 
@@ -1791,6 +1802,12 @@ async def test_formal_functions_symbols_and_numbers_still_convert():
             "True",
         "integrate(float(2.5) * x, x)": "1.25*x^2",
         "integrate(QQbar(2).sqrt() * x, x)": "1/2*sqrt(2)*x^2",
+        "integrate(catalan * x, x)": "1/2*catalan*x^2",
+        "function('sin')(x)._sympy_()": "sin(x)",  # SymPy's own sin, a function class
+        "bool(timeit('2 + 2', number=1, repeat=1, seconds=True) >= 0)": "True",
+        # A transformation of a callable evaluates `lambda u,v: t.subs(...)`.
+        "len(spherical_plot3d(lambda u, v: 1, (0, 2*pi), (0, pi), plot_points=4)"
+        ".bounding_box())": "2",
     }
     try:
         for code, expected in cases.items():

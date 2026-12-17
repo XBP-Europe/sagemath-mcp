@@ -17,11 +17,13 @@ does lazily during a call), and so does the worker's own (`<sagecell>`, the
 guarded `<sage_eval>`, the startup code). Anything else is text some library
 compiled at runtime, and it may hold only mathematics:
 
-- no attribute read or write, and no import or class statement, because
-  those are the doors the boundary otherwise guards;
+- no attribute read or write, no class pattern (which reads attributes too),
+  and no import or class statement, because those are the doors the boundary
+  otherwise guards;
 - no dunder name, and none of the names the worker withholds from caller
-  code: the builtins that open, evaluate or introspect, and the scrub
-  catalogue's Sage helpers and interfaces (`scrub_catalog`).
+  code: the builtins that open, evaluate or introspect, the validator's
+  forbidden calls (`attrgetter` and the rest), and the scrub catalogue's Sage
+  helpers and interfaces (`scrub_catalog`).
 
 Numbers, names (a ring's generators, SymPy's `Symbol`), arithmetic, calls to
 those names, literals and lambdas pass, so a polynomial still parses from a
@@ -29,10 +31,12 @@ string. What a module evaluates while it is imported passes too, however deep
 in its import (a compiled extension initialising, as gmpy2 does; scipy's
 helper that runs `from numpy import *`), unless caller code is nearer on the
 stack (a caller's `__del__` can run mid-import). So does what `namedtuple` and
-`dataclasses` build from identifiers they have checked themselves. A library
+`dataclasses` build from identifiers they have checked themselves (matched by
+the function that evaluates, not only its file). A library
 function whose own template reads an attribute or imports a module
-(`desolve_laplace` calls `.substitute`; SymPy's `parse_expr` runs
-`from sympy import *`) may do that and nothing more (`_TEMPLATES`).
+(`desolve_laplace` calls `.substitute`, `plot3d`'s transformation `.subs`;
+SymPy's `parse_expr` runs `from sympy import *`) may do that and nothing more
+(`_TEMPLATES`).
 
 A refusal raises `RefusedEvaluation`, a `SecurityViolation`. The gate judges
 Python only: what another interpreter is sent is not Python's to announce.
@@ -49,7 +53,7 @@ import types
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from .policy import SecurityViolation
+from .policy import SECURITY_POLICY, SecurityViolation
 from .scrub_catalog import DANGEROUS_BARE_NAMES, DANGEROUS_SAGE_NAME_LIST
 
 # The worker's own compilations: caller cells, the guarded `sage_eval` the
@@ -64,13 +68,24 @@ _DENIED_BUILTINS = frozenset({
     "hasattr", "dir", "type", "object", "super", "classmethod", "staticmethod",
     "property",
 })
-_DENIED_NAMES = _DENIED_BUILTINS | DANGEROUS_SAGE_NAME_LIST | frozenset(DANGEROUS_BARE_NAMES)
+# With the validator's forbidden calls: `attrgetter`, `methodcaller` and the
+# rest read an attribute by a name in a string.
+_DENIED_NAMES = (
+    _DENIED_BUILTINS
+    | DANGEROUS_SAGE_NAME_LIST
+    | frozenset(DANGEROUS_BARE_NAMES)
+    | frozenset(SECURITY_POLICY.forbidden_call_names)
+)
 
 # The standard library's code generators, which compile text from identifiers
-# they validated themselves.
-_GENERATORS = frozenset(
-    os.path.realpath(module.__file__ or "") for module in (collections, dataclasses)
-)
+# they validated themselves: the function that evaluates, in that file, and
+# nothing else there (`Counter` or `ChainMap` can reach Sage's own `eval`
+# through a comparison or a hash).
+_GENERATORS = frozenset({
+    (os.path.realpath(collections.__file__ or ""), "namedtuple"),
+    (os.path.realpath(dataclasses.__file__ or ""), "_create_fn"),  # Python 3.12
+    (os.path.realpath(dataclasses.__file__ or ""), "add_fns_to_class"),  # 3.13 and later
+})
 
 # Library functions whose own template reads an attribute or imports a module,
 # with what it reads or imports, matched by the calling frame: that function,
@@ -82,6 +97,8 @@ _GENERATORS = frozenset(
 # text from another function, which gets no allowance.
 _TEMPLATES: dict[tuple[str, str], tuple[frozenset[str], frozenset[str]]] = {
     ("sage/calculus/desolvers.py", "desolve_laplace"): (frozenset({"substitute"}), frozenset()),
+    # A coordinate transformation of a callable: `lambda u,v: t.subs({...})`.
+    ("sage/plot/plot3d/plot3d.py", "subs_func"): (frozenset({"subs"}), frozenset()),
     ("sympy/parsing/sympy_parser.py", "parse_expr"): (frozenset(), frozenset({"sympy"})),
 }
 _NO_TEMPLATE: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
@@ -127,6 +144,10 @@ def judge(
                 return f"reads the attribute `{instruction.argval}`"
             if name == "LOAD_BUILD_CLASS":
                 return "defines a class"
+            if name == "MATCH_CLASS":
+                # A class pattern reads attributes whose names are constants
+                # (`case C(attr=v)`, or `__match_args__`), past every check here.
+                return "matches a class pattern"
         for used in each.co_names:
             if _is_dunder(used):
                 return f"uses the name `{used}`"
@@ -173,7 +194,7 @@ class _Gate:
 
     @staticmethod
     def _exempt(caller: types.FrameType) -> bool:
-        if os.path.realpath(caller.f_code.co_filename) in _GENERATORS:
+        if (os.path.realpath(caller.f_code.co_filename), caller.f_code.co_name) in _GENERATORS:
             return True
         # What a module evaluates while it is imported, however deep: scipy's
         # array API layer runs `exec("from numpy import *")` from a helper.

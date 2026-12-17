@@ -45,62 +45,49 @@ def _sage_class(module: str, qualname: str) -> type:
     return cls
 
 
-Element = _sage_class("sage.structure.element", "Element")
+# What Sage 10.10 writes into Maxima for the numbers and constants it wraps.
+_SAGES_OWN_VALUES = [
+    "1.5000000000000000", "3.1415926535897931", "2.5", "-1.2499999999999999e-30",
+    "1.6069380442589903e60", "1.0000000000000000 + 2.0000000000000000*%i",
+    "1.000000000000000 + 2.000000000000000*I", "[1.414213562373095 +/- 2.99e-16]",
+    "(2)^(1/2)", "(2)^(1/3)", "0+%i*1", "((((15)^(1/2))*(2))+(8))^(1/2)", "z", "%pi",
+    "(1+sqrt(5))/2", "%gamma", "catalan", "inf", "minf", "7", "3/4", "log(2)",
+    "exp(1)", "matrix([1,2],[3,4])",
+]
 
 
-class _Renamable(Element):  # type: ignore[misc,valid-type]
-    def __init__(self, custom: str | None) -> None:
-        self.custom = custom
-
-    def get_custom_name(self) -> str | None:
-        return self.custom
-
-
-_Renamable.__module__ = "sage.rings.integer"
-
-
-Constant = _sage_class("sage.symbolic.constants", "Constant")
-
-
-class Pi(Constant):  # type: ignore[misc,valid-type]
-    pass
-
-
-Pi.__module__ = "sage.symbolic.constants"
-
-
-def test_numbers_sages_elements_and_constants_may_be_wrapped() -> None:
-    for obj in (3, 2.5, 1j, True, _Renamable(None), Pi()):
-        conversions.refuse_wrapped(obj)
+@pytest.mark.parametrize("text", _SAGES_OWN_VALUES)
+def test_the_text_sage_writes_for_its_numbers_passes(text: str) -> None:
+    conversions.check_written_value(text)
 
 
 @pytest.mark.parametrize(
-    ("obj", "refusal"),
+    ("text", "problem"),
     [
-        ("a;b", "A wrapped str"),
-        (b"a", "A wrapped bytes"),
-        (["a"], "A wrapped list"),
-        (("a",), "A wrapped tuple"),
-        ({"a": 1}, "A wrapped dict"),
-        (frozenset({"a"}), "A wrapped frozenset"),
-        (
-            _sage_class("sage.sets.set", "Set_object_enumerated")(),
-            "A wrapped Set_object_enumerated",
-        ),
-        (_Renamable("a;b"), "A renamed object"),
+        ("'a;b'", "characters no number does"),
+        ("a$b", "characters no number does"),
+        ('"a"', "characters no number does"),
+        ("a:b", "characters no number does"),
+        ("?a", "characters no number does"),
+        ("a\nb", "characters no number does"),
+        ("print(1)", "calls `print`"),
+        ("%th(1)", "calls `%th`"),
+        ("2 *  f (x)", "calls `f`"),
+        ("(f)(x)", "calls the value of an expression"),
+        ("[f][1](x)", "calls the value of an expression"),
+        ("x, numer", "comma outside brackets"),
+        ("(1", "do not balance"),
+        ("1)", "do not balance"),
     ],
 )
-def test_text_the_caller_chose_may_not_be_wrapped(obj: object, refusal: str) -> None:
-    with pytest.raises(SecurityViolation, match=refusal):
-        conversions.refuse_wrapped(obj)
+def test_text_that_does_more_than_a_number_is_refused(text: str, problem: str) -> None:
+    with pytest.raises(SecurityViolation, match=problem):
+        conversions.check_written_value(text.replace("\\n", "\n"))
 
 
-def test_an_instance_of_a_callers_class_may_not_be_wrapped() -> None:
-    callers = type("Mine", (Element,), {"__module__": "__main__"})
-    numeric = type("MyInt", (int,), {"__module__": "__main__"})
-    for obj in (callers(), numeric(3)):
-        with pytest.raises(SecurityViolation, match="a class defined here"):
-            conversions.refuse_wrapped(obj)
+def test_a_value_that_is_not_text_is_refused() -> None:
+    with pytest.raises(SecurityViolation, match="written as 'int'"):
+        conversions.check_written_value(3)
 
 
 def test_the_function_factory_checks_every_name_and_conversion() -> None:
@@ -115,6 +102,11 @@ def test_the_function_factory_checks_every_name_and_conversion() -> None:
     assert guarded("g", 0, None, {"sympy": "g"}) == "function g"
     with pytest.raises(SecurityViolation, match="must be an identifier"):
         guarded("a;b")
+    # Sage calls `getattr(arg, name)()` on an argument it cannot convert, so a
+    # name is held to what caller code may call as a method.
+    for name in ("__reduce__", "save", "eval"):
+        with pytest.raises(SecurityViolation, match="calls the method of that name"):
+            guarded(name)
     with pytest.raises(SecurityViolation, match="conversion to sympy"):
         guarded("f", conversions={"sympy": "f;g"})
     with pytest.raises(SecurityViolation, match="conversion to giac"):
@@ -130,7 +122,7 @@ class _Symbol:
         return self.name
 
 
-def test_a_converter_writes_only_identifier_symbols_and_plain_wrapped_objects() -> None:
+def test_a_converter_writes_only_identifier_symbols_and_plain_values() -> None:
     symbol = conversions.guarded_symbol(lambda self, ex: f"_SAGE_VAR_{ex!r}")
     assert symbol(None, _Symbol("w")) == "_SAGE_VAR_w"
     with pytest.raises(SecurityViolation, match="symbol named 'a;b'"):
@@ -147,23 +139,51 @@ def test_a_converter_writes_only_identifier_symbols_and_plain_wrapped_objects() 
         plain(None, _Symbol("a$b"))
     with pytest.raises(SecurityViolation, match="symbol named None"):
         conversions.guarded_symbol(lambda self, ex: None)(None, _Symbol("w"))
-    pyobject = conversions.guarded_pyobject(lambda self, ex, obj: repr(obj))
-    assert pyobject(None, None, 3) == "3"
-    with pytest.raises(SecurityViolation, match="A wrapped str"):
-        pyobject(None, None, "a;b")
+    # The value's text is judged, whatever class wrote it: an ElementWrapper
+    # prints the value it wraps.
+    written = conversions.guarded_written_value(lambda self, ex, obj: str(obj))
+    assert written(None, None, "2.5") == "2.5"
+    with pytest.raises(SecurityViolation, match="written as \"'a;b'\""):
+        written(None, None, "'a;b'")
+
+
+def test_only_structural_numbers_reach_ecls_reader() -> None:
     to_max = conversions.guarded_to_max(lambda obj: ("ecl", obj))
-    assert to_max(3) == ("ecl", 3)
+    for number in (3, True, 2.5):
+        assert to_max(number) == ("ecl", number)
+    integer = _sage_class("sage.rings.integer", "Integer")()
+    assert to_max(integer) == ("ecl", integer)
     # A TypeError, so `sr_to_max` falls back to the guarded converter's text.
-    with pytest.raises(TypeError, match="A wrapped tuple") as refused:
-        to_max(("a",))
-    assert isinstance(refused.value.__cause__, SecurityViolation)
+    for other in ("a;b", ("a",), 1j, _sage_class("sage.symbolic.constants", "Pi")(),
+                  type("Integer", (int,), {"__module__": "__main__"})(3)):
+        with pytest.raises(TypeError, match="goes to Maxima as text"):
+            to_max(other)
+
+
+Basic = _sage_class("sympy.core.basic", "Basic")
+
+
+class SymPyFloat(Basic):  # type: ignore[misc,valid-type]
+    pass
+
+
+SymPyFloat.__module__ = "sympy.core.numbers"
+
+
+def test_sympy_gets_a_wrapped_value_only_as_a_sympy_object_or_a_number() -> None:
+    value = conversions.guarded_sympy_value(lambda self, ex, obj: obj)
+    for plain in (3, True, 2.5, 1j, SymPyFloat()):
+        assert value(None, None, plain) is plain
+    for text in ("a;b", _sage_class("sage.structure.element_wrapper", "ElementWrapper")()):
+        with pytest.raises(SecurityViolation, match="SymPy would read it as text"):
+            value(None, None, text)
 
 
 class _Formal:
     def __init__(self, name: str) -> None:
         self._name = name
 
-    def name(self) -> str:
+    def _sympy_init_(self) -> str:
         return self._name
 
 
@@ -176,19 +196,48 @@ class _Applied:
         return self._operands
 
 
-def test_a_formal_function_goes_to_sympy_as_an_undefined_function() -> None:
-    def undefined(name: str):  # what sympy.Function(name) stands for
-        return lambda *args, evaluate=True: ("undefined", name, args, evaluate)
+def test_a_formal_function_goes_to_sympy_as_resolve_makes_it() -> None:
+    def resolve(name: str):
+        return lambda operands: ("resolved", name, operands)
 
     composition = conversions.guarded_sympy_composition(
-        lambda self, ex, operator: ("original", operator), _Formal, undefined
+        lambda self, ex, operator: ("original", operator), _Formal, resolve
     )
-    expand = _Formal("expand")  # a sympy attribute: never looked up
-    applied = composition(None, _Applied(expand, 1, 2), expand)
-    assert applied == ("undefined", "expand", (1, 2), False)
+    expand = _Formal("expand")
+    assert composition(None, _Applied(expand, 1, 2), expand) == ("resolved", "expand", (1, 2))
     assert composition(None, _Applied("sin", 1), "sin") == ("original", "sin")
     with pytest.raises(SecurityViolation):
         composition(None, _Applied(_Formal("a;b")), _Formal("a;b"))
+
+
+class _FunctionClass(type):
+    """SymPy's metaclass of function classes."""
+
+
+class _Sin(metaclass=_FunctionClass):
+    def __init__(self, *args: object) -> None:
+        self.args = args
+
+
+def _fake_sympy() -> types.SimpleNamespace:
+    def undefined(name: str):
+        return lambda *args, evaluate=True: ("undefined", name, args, evaluate)
+
+    return types.SimpleNamespace(
+        FunctionClass=_FunctionClass,
+        Function=undefined,
+        sin=_Sin,
+        expand=lambda expr: ("expanded", expr),  # a helper, not a function class
+        sympify=lambda operands, evaluate=True: tuple(f"sympified {o}" for o in operands),
+    )
+
+
+def test_a_sympy_function_class_is_used_and_a_helper_never_is() -> None:
+    resolve = conversions.sympy_resolver(_fake_sympy())
+    applied = resolve("sin")((1,))
+    assert isinstance(applied, _Sin) and applied.args == ("sympified 1",)
+    assert resolve("expand")((1,)) == ("undefined", "expand", (1,), False)
+    assert resolve("absent")((1, 2)) == ("undefined", "absent", (1, 2), False)
 
 
 def _converter() -> type:
@@ -197,7 +246,7 @@ def _converter() -> type:
         (),
         {
             "symbol": lambda self, ex: f"_SAGE_VAR_{ex!r}",
-            "pyobject": lambda self, ex, obj: "pyobject",
+            "pyobject": lambda self, ex, obj: obj,
             "composition": lambda self, ex, op: "composition",
         },
     )
@@ -210,7 +259,10 @@ def _install_stand_ins(monkeypatch: pytest.MonkeyPatch, *loaded: str) -> None:
     modules = {
         "sage.symbolic.function_factory": {"function_factory": lambda name, *a, **k: name},
         "sage.symbolic.function": {"SymbolicFunction": _Formal},
-        "sympy": {"Function": lambda name: (lambda *a, evaluate=True: f"{name}{a}")},
+        "sympy": {
+            "Function": lambda name: (lambda *a, evaluate=True: f"{name}{a}"),
+            "FunctionClass": _FunctionClass,
+        },
         "sage.symbolic.expression_conversions": {"InterfaceInit": _converter()},
         "sage.symbolic.expression_conversion_sympy": {"SympyConverter": _converter()},
         "sage.interfaces.maxima_lib": {"pyobject_to_max": lambda obj: obj},
@@ -248,6 +300,8 @@ def test_install_guards_what_is_loaded_once(monkeypatch: pytest.MonkeyPatch) -> 
     maxima_lib = sys.modules["sage.interfaces.maxima_lib"]
     with pytest.raises(TypeError):
         maxima_lib.pyobject_to_max("a;b")  # type: ignore[attr-defined]
+    with pytest.raises(SecurityViolation):
+        interface().pyobject(None, "a;b")
 
 
 def test_a_module_imported_later_is_guarded_as_it_loads(
@@ -269,7 +323,7 @@ def test_a_module_imported_later_is_guarded_as_it_loads(
     import sagemcp_fake.maxima as fake  # type: ignore[import-not-found]
 
     assert fake.pyobject_to_max(3) == 3
-    with pytest.raises(TypeError, match="A wrapped str"):
+    with pytest.raises(TypeError, match="goes to Maxima as text"):
         fake.pyobject_to_max("a;b")
     assert conversions._FINDER.find_spec("sagemcp_fake.absent", None) is None
     assert conversions._FINDER.find_spec("json", None) is None  # not one to guard
@@ -288,3 +342,14 @@ def test_install_does_nothing_without_sage(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setitem(sys.modules, "sage.symbolic.function_factory", None)
     conversions.install()  # ImportError: nothing to guard
     assert conversions._FINDER not in sys.meta_path
+
+
+def test_a_loader_shared_between_modules_guards_only_its_own() -> None:
+    ran: list[str] = []
+    guarded: list[str] = []
+    exec_module = conversions._then(
+        lambda module: ran.append(module.__name__), "wanted", lambda module: guarded.append("g")
+    )
+    exec_module(types.ModuleType("other"))
+    exec_module(types.ModuleType("wanted"))
+    assert ran == ["other", "wanted"] and guarded == ["g"]

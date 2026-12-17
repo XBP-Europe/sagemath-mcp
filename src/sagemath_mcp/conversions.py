@@ -7,23 +7,32 @@ which splits it on `$` and `;` and reads each piece as a statement. GAP gets
 an expression's repr in double quotes. So a name is source text, and Sage
 checked only some names: `var('...')` must be an identifier, but
 `function('...')` and `SR.symbol('...')` took any string. A Python object
-wrapped in an expression is worse: Maxima gets its repr, ECL's reader gets a
-wrapped string itself, and SymPy hands one to `sympify`, which is `eval`. And
-SymPy's converter calls whatever `sympy` attribute a formal function is
-named after, or whatever its `conversions` entry names.
+wrapped in an expression is worse: Maxima gets whatever text it gives for
+itself, ECL's reader gets a wrapped string itself, and SymPy hands one to
+`sympify`, which is `eval`. SymPy's converter calls whatever `sympy`
+attribute a formal function is named after. And a formal function called on
+an argument Sage cannot convert calls the method of that name on it.
 
 So the worker installs, once and for good, whoever calls:
 
-- a formal function's name must be an identifier, as a symbol's is, and so
-  must every name in its `conversions`;
+- a formal function's name must be an identifier that the validator would
+  let caller code call as a method (no dunder, nothing it refuses), and every
+  name in its `conversions` an identifier;
 - a symbol written into Maxima's or GAP's source must be named by an
   identifier (SymPy's `symbols()` evaluates nothing, and caller code names its
   symbols with identifiers already);
-- a wrapped object Sage writes or reads into another interpreter must be a
-  number or one of Sage's elements: not a string, a container, a set (whose
-  repr shows its members), an instance of a class the caller defined, or an
-  object `rename()` gave a caller's repr;
-- a formal function goes to SymPy as an undefined function of its name.
+- the text Sage writes into Maxima's source for a wrapped value must read as
+  a number or a constant: numerals, identifiers, arithmetic, brackets, and
+  calls only to `sqrt`, `exp`, `log` and `matrix`. It is the text that is
+  judged, not the class, because a class's text can come from state the
+  caller set (`ElementWrapper(P, s)` prints `s`; a constant's conversions are
+  a dict);
+- ECL's reader gets only Python's and Sage's integers and rationals (and
+  Gaussian rationals); anything else falls back to the text, judged as above;
+- SymPy gets a wrapped value only as a SymPy object or a Python number;
+- a formal function goes to SymPy as the SymPy function class of its name if
+  there is one (`sin`), and otherwise as an undefined function: never a SymPy
+  helper (`expand`, `preview`).
 
 The boundary refuses `SR.symbol` a name that is not an identifier and refuses
 `SR._force_pyobject` outright; these hold for any other way in.
@@ -33,36 +42,45 @@ from __future__ import annotations
 
 import importlib
 import importlib.abc
+import re
 import sys
 import types
 from collections.abc import Callable
 from typing import Any
 
 from .policy import SecurityViolation
+from .security import attrcall_attribute_violation
 
 _NAME_ADVICE = (
     "SageMath writes the name into the source it sends Maxima, GAP and SymPy, so "
     "it must be an identifier, as var() requires: function('f'), function('f g'), "
     "SR.symbol('w')"
 )
-_WRAPPED_ADVICE = (
-    "SageMath would write it into the source it sends another interpreter. Use "
-    "numbers, symbols and Sage's own objects in an expression"
+_VALUE_ADVICE = (
+    "SageMath writes a value in an expression into the source it sends Maxima, and "
+    "only numbers and constants are written there. Use numbers, symbols and Sage's "
+    "own numbers in an expression"
 )
-_NUMBERS = (int, float, complex)
-# Sage's elements, and its symbolic constants (`pi` is a wrapped `Pi`), whose
-# text is fixed: `%pi` for Maxima.
-_SAGE_VALUES = frozenset({
-    ("sage.structure.element", "Element"),
-    ("sage.symbolic.constants", "Constant"),
-})
-_CALLERS_MODULE = "__main__"  # the worker's namespace, where caller classes live
 
 
 def check_name(kind: str, name: object) -> None:
     """Refuse a function or symbol name that is not an identifier."""
     if not (isinstance(name, str) and name.isidentifier()):
         raise SecurityViolation(f"A {kind} named {name!r} is not offered: {_NAME_ADVICE}")
+
+
+def check_function_name(name: object) -> None:
+    """A formal function's name: an identifier caller code could call as a
+    method, because Sage calls `getattr(arg, name)()` on an argument it cannot
+    convert (`Function.__call__`)."""
+    check_name("symbolic function", name)
+    violation = attrcall_attribute_violation(name)
+    if violation is not None:
+        raise SecurityViolation(
+            f"A symbolic function named {name!r} is not offered: SageMath calls the "
+            f"method of that name on an argument it cannot convert ({violation}). "
+            "Name it as a variable is named: function('f')"
+        )
 
 
 def check_conversions(conversions: object) -> None:
@@ -77,28 +95,45 @@ def check_conversions(conversions: object) -> None:
         check_name(f"conversion to {system}", name)
 
 
-def refuse_wrapped(obj: object) -> None:
-    """Refuse a wrapped object unless it is a number, one of Sage's elements or
-    a symbolic constant, with Sage's own repr: a string, a container, a set of
-    strings, an instance of a caller's class or a renamed object has text the
-    caller chose."""
-    mro = type(obj).__mro__
-    for cls in mro:
-        if cls.__module__ == _CALLERS_MODULE:
-            raise SecurityViolation(
-                f"An instance of {cls.__qualname__}, a class defined here, in an "
-                f"expression is not offered: {_WRAPPED_ADVICE}"
-            )
-    if isinstance(obj, _NUMBERS):
-        return
-    if not any((cls.__module__, cls.__qualname__) in _SAGE_VALUES for cls in mro):
+# The Maxima text of a number or a constant, as Sage writes it: `1.5000000000000000`,
+# `1.0 - 2.0*%i`, `(2)^(1/2)`, `(1+sqrt(5))/2`, `%pi`, `catalan`, `inf`, a field
+# generator `z`, `[1.41 +/- 2.99e-16]`, `matrix([1,2],[3,4])`.
+_VALUE_CHARACTERS = re.compile(r"[A-Za-z0-9_.+\-*/^()\[\], %]*")
+_WORD_BEFORE = re.compile(r"[A-Za-z0-9_.%]+$")
+_CALLABLE_IN_A_VALUE = frozenset({"sqrt", "exp", "log", "matrix"})
+
+
+def _value_problem(text: object) -> str | None:
+    if not isinstance(text, str) or not _VALUE_CHARACTERS.fullmatch(text):
+        return "it holds characters no number does"
+    depth = 0
+    for index, character in enumerate(text):
+        if character == "(":
+            before = text[:index].rstrip()
+            if before.endswith((")", "]")):
+                return "it calls the value of an expression"
+            word = _WORD_BEFORE.search(before)
+            if word is not None and word.group() not in _CALLABLE_IN_A_VALUE:
+                return f"it calls `{word.group()}`"
+        if character in "([":
+            depth += 1
+        elif character in ")]":
+            depth -= 1
+            if depth < 0:
+                return "its brackets do not balance"
+        elif character == "," and depth == 0:
+            return "it has a comma outside brackets"
+    return "its brackets do not balance" if depth else None
+
+
+def check_written_value(text: object) -> None:
+    """Refuse Maxima text for a wrapped value unless it reads as a number."""
+    problem = _value_problem(text)
+    if problem is not None:
+        shown = text[:60] if isinstance(text, str) else type(text).__name__
         raise SecurityViolation(
-            f"A wrapped {type(obj).__name__} in an expression is not offered: {_WRAPPED_ADVICE}"
-        )
-    custom_name = getattr(obj, "get_custom_name", None)
-    if callable(custom_name) and custom_name() is not None:
-        raise SecurityViolation(
-            f"A renamed object in an expression is not offered: {_WRAPPED_ADVICE}"
+            f"A value in an expression written as {shown!r} is not offered, because "
+            f"{problem}: {_VALUE_ADVICE}"
         )
 
 
@@ -106,7 +141,7 @@ def guarded_function_factory(original: Callable[..., Any]) -> Callable[..., Any]
     """`function_factory`, which `function()` calls for each name it is given."""
 
     def function_factory(name: object, *args: Any, **kwds: Any) -> Any:
-        check_name("symbolic function", name)
+        check_function_name(name)
         # conversions is the fourth parameter: name, nargs, latex_name, conversions.
         check_conversions(kwds["conversions"] if "conversions" in kwds else
                           args[2] if len(args) > 2 else None)
@@ -142,15 +177,29 @@ def guarded_symbol(original: Callable[..., Any]) -> Callable[..., Any]:
     return symbol
 
 
-def guarded_pyobject(original: Callable[..., Any]) -> Callable[..., Any]:
-    """A converter's `pyobject(self, ex, obj)`."""
+def guarded_written_value(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`InterfaceInit.pyobject(self, ex, obj)`: the text it writes must read as a number."""
 
     def pyobject(self: Any, ex: Any, obj: Any) -> Any:
-        refuse_wrapped(obj)
-        return original(self, ex, obj)
+        text = original(self, ex, obj)
+        check_written_value(text)
+        return text
 
     pyobject.sagemcp_guarded = True  # type: ignore[attr-defined]
     return pyobject
+
+
+# What ECL's reader may be handed directly: numbers whose conversion is
+# structural. Exact classes, so neither a caller's subclass nor a wrapped
+# string gets there.
+_ECL_NUMBERS = frozenset({
+    ("builtins", "int"),
+    ("builtins", "bool"),
+    ("builtins", "float"),
+    ("sage.rings.integer", "Integer"),
+    ("sage.rings.rational", "Rational"),
+    ("sage.rings.number_field.number_field_element_quadratic", "NumberFieldElement_gaussian"),
+})
 
 
 def guarded_to_max(original: Callable[..., Any]) -> Callable[..., Any]:
@@ -158,36 +207,71 @@ def guarded_to_max(original: Callable[..., Any]) -> Callable[..., Any]:
 
     Its one caller, `sr_to_max`, falls back to writing Maxima text when it
     raises a `TypeError`, as it does for `pi`; that text goes through the
-    guarded converter. So a refusal here is a `TypeError`, and the fallback
-    refuses in its turn what is not plain.
+    guarded converter. So anything else is a `TypeError`.
     """
 
     def pyobject_to_max(obj: Any) -> Any:
-        try:
-            refuse_wrapped(obj)
-        except SecurityViolation as refused:
-            raise TypeError(str(refused)) from refused
+        if (type(obj).__module__, type(obj).__qualname__) not in _ECL_NUMBERS:
+            raise TypeError(f"{type(obj).__name__} goes to Maxima as text")
         return original(obj)
 
     pyobject_to_max.sagemcp_guarded = True  # type: ignore[attr-defined]
     return pyobject_to_max
 
 
+_SYMPY_BASIC = ("sympy.core.basic", "Basic")
+_PYTHON_NUMBERS = (int, bool, float, complex)
+
+
+def guarded_sympy_value(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`SympyConverter.pyobject(self, ex, obj)`: what it hands SymPy must be a
+    SymPy object or a Python number, never something SymPy reads as text."""
+
+    def pyobject(self: Any, ex: Any, obj: Any) -> Any:
+        value = original(self, ex, obj)
+        if type(value) in _PYTHON_NUMBERS or any(
+            (cls.__module__, cls.__qualname__) == _SYMPY_BASIC for cls in type(value).__mro__
+        ):
+            return value
+        raise SecurityViolation(
+            f"A {type(value).__name__} in an expression is not offered to SymPy: "
+            f"SymPy would read it as text. {_VALUE_ADVICE}"
+        )
+
+    pyobject.sagemcp_guarded = True  # type: ignore[attr-defined]
+    return pyobject
+
+
 def guarded_sympy_composition(
-    original: Callable[..., Any], formal: type[Any], undefined: Callable[[str], Any]
+    original: Callable[..., Any],
+    formal: type[Any],
+    resolve: Callable[[str], Callable[[tuple[Any, ...]], Any]],
 ) -> Callable[..., Any]:
-    """`SympyConverter.composition`: a formal function becomes `undefined(name)`
-    applied to its operands, never the `sympy` attribute it is named after."""
+    """`SympyConverter.composition`: a formal function becomes what *resolve*
+    makes of its SymPy name, applied to its operands."""
 
     def composition(self: Any, ex: Any, operator: Any) -> Any:
         if isinstance(operator, formal):
-            name = operator.name()
+            name = operator._sympy_init_()  # its `conversions['sympy']`, or its name
             check_name("symbolic function", name)
-            return undefined(name)(*ex.operands(), evaluate=False)
+            return resolve(name)(tuple(ex.operands()))
         return original(self, ex, operator)
 
     composition.sagemcp_guarded = True  # type: ignore[attr-defined]
     return composition
+
+
+def sympy_resolver(sympy: Any) -> Callable[[str], Callable[[tuple[Any, ...]], Any]]:
+    """A SymPy function class of that name (`sin`, `besselj`) applied as Sage
+    applies it; anything else (`expand`, `preview`) an undefined function."""
+
+    def resolve(name: str) -> Callable[[tuple[Any, ...]], Any]:
+        found = getattr(sympy, name, None)
+        if isinstance(found, sympy.FunctionClass):
+            return lambda operands: found(*sympy.sympify(operands, evaluate=False))
+        return lambda operands: sympy.Function(name)(*operands, evaluate=False)
+
+    return resolve
 
 
 def _guard(owner: Any, attribute: str, wrap: Callable[[Any], Any]) -> None:
@@ -198,20 +282,20 @@ def _guard(owner: Any, attribute: str, wrap: Callable[[Any], Any]) -> None:
 
 def _guard_interface_init(module: Any) -> None:
     _guard(module.InterfaceInit, "symbol", guarded_symbol)
-    _guard(module.InterfaceInit, "pyobject", guarded_pyobject)
+    _guard(module.InterfaceInit, "pyobject", guarded_written_value)
 
 
 def _guard_sympy_converter(module: Any) -> None:
     formal = importlib.import_module("sage.symbolic.function").SymbolicFunction
 
-    def undefined(name: str) -> Any:
-        return importlib.import_module("sympy").Function(name)
+    def resolve(name: str) -> Callable[[tuple[Any, ...]], Any]:
+        return sympy_resolver(importlib.import_module("sympy"))(name)
 
-    _guard(module.SympyConverter, "pyobject", guarded_pyobject)
+    _guard(module.SympyConverter, "pyobject", guarded_sympy_value)
     _guard(
         module.SympyConverter,
         "composition",
-        lambda original: guarded_sympy_composition(original, formal, undefined),
+        lambda original: guarded_sympy_composition(original, formal, resolve),
     )
 
 
@@ -242,18 +326,19 @@ class _GuardOnImport(importlib.abc.MetaPathFinder):
             spec = finder.find_spec(fullname, path, target)
             if spec is not None and spec.loader is not None:
                 spec.loader.exec_module = _then(  # type: ignore[method-assign,assignment]
-                    spec.loader.exec_module, guard
+                    spec.loader.exec_module, fullname, guard
                 )
                 return spec
         return None
 
 
 def _then(
-    run: Callable[[types.ModuleType], None], guard: Callable[[Any], None]
+    run: Callable[[types.ModuleType], None], name: str, guard: Callable[[Any], None]
 ) -> Callable[[types.ModuleType], None]:
     def exec_module(module: types.ModuleType) -> None:
         run(module)
-        guard(module)
+        if module.__name__ == name:  # a loader shared between modules guards only this one
+            guard(module)
 
     return exec_module
 

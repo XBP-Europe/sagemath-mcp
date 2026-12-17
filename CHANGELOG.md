@@ -16,8 +16,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `desolve_laplace`. That text met neither the validator nor the boundary,
   and it ran with builtins that keep `__import__`. The worker now judges every
   string any library evaluates at runtime, through an audit hook on `exec`:
-  it may hold numbers, names, arithmetic and calls, but no attribute, import,
-  class, dunder or withheld name. What a module evaluates while it is
+  it may hold numbers, names, arithmetic and calls, but no attribute, class
+  pattern, import, class, dunder or withheld name. What a module evaluates while it is
   imported, and the worker's own code, run as before; `R('a^2/3 + b')` still
   parses. Present in every release. `REVIEW_ACTIONS.md` item 126 (critical).
 - **Names and wrapped objects were written into Maxima, GAP and SymPy source.**
@@ -27,9 +27,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `hypergeometric([...])`) reached Maxima's source, ECL's reader or SymPy's
   `sympify`, and SymPy's converter ran whatever SymPy function a formal
   function was named after (`function('expand')` expanded). Names must now be
-  identifiers, as `var()` already required; a wrapped object must be a number,
-  a Sage element or a constant; a formal function stays a formal function in
-  SymPy; and `SR._force_pyobject` is not offered. Present in every release.
+  identifiers, as `var()` already required (and a function's name one caller
+  code could call as a method, since Sage calls it on arguments it cannot
+  convert); the text Sage writes into Maxima for a value must read as a number
+  or a constant; a formal function stays formal in SymPy unless SymPy has a
+  function class of that name; and `SR._force_pyobject` is not offered.
+  Present in every release.
   `REVIEW_ACTIONS.md` item 125 (critical).
 
 ## [0.15.0] - 2026-12-16

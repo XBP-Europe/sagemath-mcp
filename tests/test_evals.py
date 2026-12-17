@@ -10,6 +10,7 @@ it would read a number's attribute or a name, nothing more.
 from __future__ import annotations
 
 import collections
+import dataclasses
 import subprocess
 import sys
 import textwrap
@@ -55,6 +56,10 @@ def test_mathematics_passes(text: str, mode: str) -> None:
         ("open", "eval", "uses `open`, which evaluated code is not offered"),
         ("getattr", "eval", "uses `getattr`, which evaluated code is not offered"),
         ("hasattr", "eval", "uses `hasattr`, which evaluated code is not offered"),
+        ("attrgetter", "eval", "uses `attrgetter`, which evaluated code is not offered"),
+        # A class pattern reads attributes named by constants, not by co_names.
+        ("match v:\n case int(numerator=n): pass", "exec", "matches a class pattern"),
+        ("match v:\n case complex(r, i): pass", "exec", "matches a class pattern"),
     ],
 )
 def test_doors_are_refused(text: str, mode: str, reason: str) -> None:
@@ -115,8 +120,22 @@ def test_imports_and_the_workers_own_code_run_as_they_are(filename: str) -> None
     _gate()("exec", (_code("x.real", filename=filename),))
 
 
-def test_the_standard_librarys_code_generators_pass() -> None:
-    _gate((collections.__file__, "namedtuple"), _CELL)("exec", (_code("x.real"),))
+@pytest.mark.parametrize(
+    ("module", "function"),
+    [
+        (collections, "namedtuple"),
+        (dataclasses, "_create_fn"),  # Python 3.12
+        (dataclasses, "add_fns_to_class"),  # 3.13 and later
+    ],
+)
+def test_the_standard_librarys_code_generators_pass(module: object, function: str) -> None:
+    _gate((module.__file__, function), _CELL)("exec", (_code("x.real"),))  # type: ignore[attr-defined]
+
+
+def test_the_rest_of_a_generators_file_is_judged() -> None:
+    """`Counter` or `ChainMap` can reach a compiled `eval` through a comparison."""
+    with pytest.raises(evals.RefusedEvaluation):
+        _gate((collections.__file__, "__init__"), _CELL)("exec", (_code("x.real"),))
 
 
 @pytest.mark.parametrize(
@@ -158,6 +177,8 @@ def test_a_sage_template_may_read_its_own_attributes_and_no_other() -> None:
     elsewhere = _gate(("/opt/sage/src/sage/calculus/desolvers.py", "desolve"), _CELL)
     with pytest.raises(evals.RefusedEvaluation, match="`substitute`"):
         elsewhere("exec", (_code("soln.substitute(t)"),))
+    transformation = _gate(("/opt/sage/src/sage/plot/plot3d/plot3d.py", "subs_func"), _CELL)
+    transformation("exec", (_code("lambda u,v: t.subs({d: float(func(u, v))})"),))
 
 
 def test_sympys_parser_may_fill_its_namespace_and_import_nothing_else() -> None:

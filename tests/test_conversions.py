@@ -135,6 +135,18 @@ def test_a_converter_writes_only_identifier_symbols_and_plain_wrapped_objects() 
     assert symbol(None, _Symbol("w")) == "_SAGE_VAR_w"
     with pytest.raises(SecurityViolation, match="symbol named 'a;b'"):
         symbol(None, _Symbol("a;b"))
+    # Judged on what Sage writes, which names the symbol by repr(SR(ex)): a
+    # callable expression's own repr is `x |--> y`, its symbol's name `y`.
+    callable_symbol = conversions.guarded_symbol(lambda self, ex: "_SAGE_VAR_y")
+    assert callable_symbol(None, _Symbol("x |--> y")) == "_SAGE_VAR_y"
+    giac = conversions.guarded_symbol(lambda self, ex: f"sageVAR{ex!r}")
+    with pytest.raises(SecurityViolation, match="symbol named 'a b'"):
+        giac(None, _Symbol("a b"))
+    plain = conversions.guarded_symbol(lambda self, ex: repr(ex))
+    with pytest.raises(SecurityViolation, match="symbol named 'a\\$b'"):
+        plain(None, _Symbol("a$b"))
+    with pytest.raises(SecurityViolation, match="symbol named None"):
+        conversions.guarded_symbol(lambda self, ex: None)(None, _Symbol("w"))
     pyobject = conversions.guarded_pyobject(lambda self, ex, obj: repr(obj))
     assert pyobject(None, None, 3) == "3"
     with pytest.raises(SecurityViolation, match="A wrapped str"):
@@ -184,7 +196,7 @@ def _converter() -> type:
         "Converter",
         (),
         {
-            "symbol": lambda self, ex: "symbol",
+            "symbol": lambda self, ex: f"_SAGE_VAR_{ex!r}",
             "pyobject": lambda self, ex, obj: "pyobject",
             "composition": lambda self, ex, op: "composition",
         },

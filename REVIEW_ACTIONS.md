@@ -7913,8 +7913,13 @@ The worker installs guards in Sage's conversions once, whoever converts
 - `function_factory`, which `function()` calls for each name, takes a name
   only if it is an identifier, as `var()` requires of a symbol, and a
   `conversions` mapping only of identifiers;
-- the Maxima/GAP converter (`InterfaceInit`) and SymPy's write a symbol only if
-  its name is an identifier;
+- the Maxima/GAP converter (`InterfaceInit`) writes a symbol only if the text
+  it writes (`_SAGE_VAR_` and the name, for Maxima) is an identifier. It is
+  judged on that text because the converter names a symbol by `repr(SR(ex))`:
+  a callable expression's own repr is `x |--> ...`, and a first version that
+  judged that repr refused `h(x) = sin(x)^2 + cos(x)^2` on passagemath, whose
+  CI lane found it. SymPy's `symbols()` evaluates nothing, and caller code
+  names its symbols with identifiers already;
 - both converters, and `maxima_lib.pyobject_to_max`, take a wrapped object only
   if it is a number, one of Sage's elements or a symbolic constant (`pi` is a
   wrapped `Pi`), and not an instance of a class the caller defined or an object

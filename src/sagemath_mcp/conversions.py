@@ -16,7 +16,9 @@ So the worker installs, once and for good, whoever calls:
 
 - a formal function's name must be an identifier, as a symbol's is, and so
   must every name in its `conversions`;
-- a symbol written for another interpreter must be named by an identifier;
+- a symbol written into Maxima's or GAP's source must be named by an
+  identifier (SymPy's `symbols()` evaluates nothing, and caller code names its
+  symbols with identifiers already);
 - a wrapped object Sage writes or reads into another interpreter must be a
   number or one of Sage's elements: not a string, a container, a set (whose
   repr shows its members), an instance of a class the caller defined, or an
@@ -114,12 +116,27 @@ def guarded_function_factory(original: Callable[..., Any]) -> Callable[..., Any]
     return function_factory
 
 
+# What Sage's Maxima/GAP converter puts before a symbol's name, by interface.
+_SYMBOL_PREFIXES = ("_SAGE_VAR_", "sageVAR")
+
+
 def guarded_symbol(original: Callable[..., Any]) -> Callable[..., Any]:
-    """A converter's `symbol(self, ex)`: the symbol's repr is its name."""
+    """`InterfaceInit.symbol(self, ex)`: the text it writes must be an identifier.
+
+    Judged on that text, `_SAGE_VAR_` or `sageVAR` and the name, because the
+    converter names the symbol by `repr(SR(ex))`: for a callable expression,
+    `h(x) = ...`, `repr(ex)` is `x |--> ...`, not the name.
+    """
 
     def symbol(self: Any, ex: Any) -> Any:
-        check_name("symbol", repr(ex))
-        return original(self, ex)
+        text = original(self, ex)
+        if not (isinstance(text, str) and text.isidentifier()):
+            name = text
+            for prefix in _SYMBOL_PREFIXES:
+                if isinstance(name, str) and name.startswith(prefix):
+                    name = name[len(prefix):]
+            check_name("symbol", name)
+        return text
 
     symbol.sagemcp_guarded = True  # type: ignore[attr-defined]
     return symbol
@@ -190,7 +207,6 @@ def _guard_sympy_converter(module: Any) -> None:
     def undefined(name: str) -> Any:
         return importlib.import_module("sympy").Function(name)
 
-    _guard(module.SympyConverter, "symbol", guarded_symbol)
     _guard(module.SympyConverter, "pyobject", guarded_pyobject)
     _guard(
         module.SympyConverter,

@@ -22,7 +22,16 @@ from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import quote
 
-from sagemath_mcp import boundary, conversions, evals, interpreters, landlock, scrub_catalog, spawns
+from sagemath_mcp import (
+    arguments,
+    boundary,
+    conversions,
+    evals,
+    interpreters,
+    landlock,
+    scrub_catalog,
+    spawns,
+)
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
 from sagemath_mcp.policy import SECURITY_POLICY, SecurityViolation, trusted_policy
@@ -250,7 +259,7 @@ def _unguarded(value: Any) -> Any:
     generator classifies what the name is rather than this package's guard."""
     if value is _guarded_sage_wraps and _SAGE_WRAPS is not None:
         return _SAGE_WRAPS
-    return value
+    return arguments.original_of(value)
 
 
 def _capture_sage_wraps(ns: dict[str, Any]) -> None:
@@ -465,6 +474,7 @@ def _build_namespace() -> dict[str, Any]:
         _secure_sql_databases()
         conversions.install()
         interpreters.install()
+        arguments.install(ns)
     _strip_forbidden_modules(ns)
     _strip_dangerous_sage_names(ns)
     # The scrub removed Sage's `attrcall` with the rest of `sage.misc.call`,
@@ -708,6 +718,10 @@ def _reseal_namespace(ns: dict[str, Any], introduced: frozenset[str] = frozenset
     # denylist), so put them back -- otherwise they work at startup and vanish
     # after the first specialised-tool call, which reseals.
     _install_caller_shims(ns)
+    # and the guards on what pastes its arguments into another interpreter's
+    # source (item 129, review of #372): the prelude's star import put Sage's
+    # own objects back under those names
+    arguments.guard_namespace(ns)
     # A name trusted code introduced is not the caller's, whatever they bound
     # earlier. Without this a caller can reserve the templates' internals in
     # dead code -- `if False: _fig = 1` -- and collect the objects a later tool

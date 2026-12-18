@@ -1788,6 +1788,174 @@ async def test_names_and_wrapped_objects_sage_writes_as_source_are_plain():
         await session.shutdown()
 
 
+_PASTED_ARGUMENTS = {
+    # Maxima: a string initial condition was evaluated as Maxima (`P(ics[2])`),
+    # a variable or a bound formatted into a Maxima command.
+    "y = function('y')(x); desolve(diff(y, x, 2) + y == 0, y, ics=[0, 1, '0;b'])":
+        "An initial condition written as '0;b'",
+    "y = function('y')(x); desolve(diff(y, x) == y, y, ivar='x;b')":
+        "The independent variable written as 'x;b'",
+    "y = function('y')(x); desolve_rk4(diff(y, x) + y - 1, y, ics=[0, 0.5], end_points='1;b')":
+        "A bound or step written as '1;b'",
+    "y = function('y')(x); desolve_laplace(diff(y, x) == y, 'y(x);b')":
+        "The dependent variable written as 'y(x);b'",
+    "(sin(x)^2).reduce_trig('x;b')": "The variable written as 'x;b'",
+    "(x^2 - 1).factor(dontfactor=['x;b'])": "A variable not to factor over",
+    "sin(2*x).expand_trig(full='true;b')": "expand_trig's options are True or False",
+    "sin(x).taylor('x;b', 0, 3)": "An argument written as 'x;b'",
+    # GAP: strings handed to libgap.eval, or `str()` of an argument.
+    "number_of_tuples(['a;b'], 2, algorithm='gap')": "A set given to GAP",
+    "PermutationGroup(gap_group='SymmetricGroup(3);1')": "A GAP group written as",
+    "PermutationGroup_generic(gap_group='Size(1)')": "it names `Size`",
+    "UniversalCyclotomicField()('E(5);1')": "A cyclotomic number written as",
+    "C = CyclicPermutationGroup(3); SymmetricGroup(2).semidirect_product("
+    "C, [['(1,2);b'], [C.hom([C.gen()^2])]], check=False)": "A generator list written as",
+    # PARI, Singular and gp
+    "EllipticCurve('11a').simon_two_descent(lim1='1;b')": "must be a whole number",
+    "R.<a,b> = QQ[]; R.ideal([a]).groebner_basis('singular:std', **{'a;b': True})":
+        "A Singular option written as 'a;b'",
+    # a Dokchitser L-series drives a gp process with the strings it is given
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.init_coeffs('1', pari_precode='1')":
+        "pari_precode is not offered",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.set_coeff_growth('2;b')":
+        "A coefficient growth written as '2;b'",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L('1;b')":
+        "An L-series argument written as '1;b'",
+    # review of #372: Sage's aliases, the functions that call a guarded method,
+    # a vetted star import of one, a tuple init_coeffs unpacks, and the images
+    # an unchecked semidirect product hands GAP
+    "(sin(x)^2).trig_reduce('x;b')": "The variable written as 'x;b'",
+    "sin(2*x).trig_expand(full='true;b')": "expand_trig's options are True or False",
+    "taylor(sin(x), 'x;b', 0, 3)": "An argument written as 'x;b'",
+    "factor(x^2 - 1, dontfactor=['x;b'])": "A variable not to factor over",
+    "from sage.modular.dims import *; factor(x^2 - 1, dontfactor=['x;b'])":
+        "A variable not to factor over",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.init_coeffs(('1', 1, None, '1'))":
+        "pari_precode is not offered",
+    "C = CyclicPermutationGroup(3); SymmetricGroup(2).semidirect_product("
+    "C, [[PermutationGroupElement((1, 2))], [lambda g: '(1,2)']], check=False)":
+        "must be a SageMath permutation",
+    # second review of #372: an L-series' private gp door, its cost argument,
+    # and an object of a class defined here, whose text is its own to choose
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L._gp_eval('1')":
+        "Dokchitser._gp_eval is not offered",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.num_coeffs('1;b')":
+        "An L-series argument written as '1;b'",
+    "class N(float):\n    pass\n"
+    "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, N(1)])":
+        "class defined here",
+}
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_caller_strings_reach_no_interpreter_as_source():
+    """Item 129. Each string is inert, and before the fix each reached the
+    interpreter's source: `;` would end the statement there."""
+    session = SageSession("pasted-arguments", SageSettings(force_python_worker=False))
+    try:
+        for code, reason in _PASTED_ARGUMENTS.items():
+            with pytest.raises(SageEvaluationError) as refused:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert reason in str(refused.value), (code, str(refused.value))
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_a_tools_prelude_does_not_unguard_the_namespace():
+    """Review of #372: every tool's prelude runs `from sage.all import *` in
+    the session, which put Sage's own `desolve` back in place of the guard."""
+    session = SageSession("prelude-guards", SageSettings(force_python_worker=False))
+    try:
+        await session.evaluate(
+            "from sage.all import *\n1", want_latex=False, capture_stdout=False, trusted=True
+        )
+        with pytest.raises(SageEvaluationError, match="An initial condition written as '0;b'"):
+            await session.evaluate(
+                "y = function('y')(x); desolve(diff(y, x, 2) + y == 0, y, ics=[0, 1, '0;b'])",
+                want_latex=False, capture_stdout=False,
+            )
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+def test_every_alias_of_a_guarded_method_is_guarded():
+    """Review of #372: `trig_expand` is `expand_trig`, and a rule looked up by
+    the name read missed it. Every name bound to a guarded method is guarded;
+    and a star import that keeps the namespace's guard (`factor`) binds the
+    same function the guard holds."""
+    import importlib
+
+    from sagemath_mcp import arguments
+    from sagemath_mcp._artifacts import STAR_EXPORTS
+
+    for (module, qualname), rules in arguments._METHOD_RULES.items():
+        cls = getattr(importlib.import_module(module), qualname)
+        for name in rules:
+            method = cls.__dict__[name]
+            aliases = {other for other, value in cls.__dict__.items() if value is method}
+            assert aliases <= set(rules), (qualname, aliases - set(rules))
+    import sage.all
+
+    for module, names in STAR_EXPORTS.items():
+        for name in names & arguments.NAMESPACE_GUARDED:
+            # through the guard an earlier in-process worker namespace put there
+            behind = arguments.original_of(getattr(sage.all, name))
+            assert getattr(importlib.import_module(module), name) is behind
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_arguments_written_as_source_still_work():
+    """The counterweight to item 129, including the strings Sage itself sends:
+    its named groups build `gap_group='PGL(2,7)'`."""
+    session = SageSession("pasted-arguments-maths", SageSettings(force_python_worker=False))
+    cases = {
+        "y = function('y')(x); desolve(diff(y, x, 2) + y == 0, y, ics=[0, 1, 2])":
+            "cos(x) + 2*sin(x)",
+        "y = function('y')(x); "
+        "desolve_rk4(diff(y, x) + y - 1, y, ics=[0, 0.5], end_points=1, step=0.5)[-1][0]": "1.0",
+        "y = function('y')(x); desolve_laplace(diff(y, x) == y, y, ics=[0, 1])": "e^x",
+        # how Sage prints inverse functions (review of #372)
+        "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, arctan(2)])":
+            "arctan(2)*e^x",
+        "(sin(x)^2).trig_reduce(x)": "-1/2*cos(2*x) + 1/2",
+        "taylor(sin(x), x, 0, 3)": "-1/6*x^3 + x",
+        "factor(x^2 - 1)": "(x + 1)*(x - 1)",
+        "from sage.modular.dims import *; factor(12)": "2^2 * 3",
+        # disjoint cycles, as Sage prints them (second review of #372)
+        "N = PermutationGroup(['(1,2)(3,4)']); CyclicPermutationGroup(2).semidirect_product("
+        "N, [[PermutationGroupElement((1, 2))], [N.hom([N.gen()])]], check=False).order()":
+            "4",
+        "ModularForms(1, 12).0.symsquare_lseries().num_coeffs() > 0": "True",
+        "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
+        "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
+        "PGL(2, 7).order()": "336",
+        "MathieuGroup(11).order()": "7920",
+        "UniversalCyclotomicField()('E(5) + E(5)^4')": "E(5) + E(5)^4",
+        "R.<a,b> = QQ[]; R.ideal([a^2 - b, b^2 - a]).groebner_basis('singular:std', redSB=True)":
+            "[a^2 - b, b^2 - a]",
+        "(sin(x)^2).reduce_trig(x)": "-1/2*cos(2*x) + 1/2",
+        "(x^2 - 1).factor()": "(x + 1)*(x - 1)",
+        "sin(2*x).expand_trig(full=True)": "2*cos(x)*sin(x)",
+        "sin(x).taylor(x, 0, 3)": "-1/6*x^3 + x",
+        "round(EllipticCurve('11a').lseries().dokchitser()(1), 6)": "0.253842",
+        "round(ModularForms(1, 12).0.symsquare_lseries()(13), 6)": "0.805875",
+        "EllipticCurve('11a').simon_two_descent(lim1=2)": "(0, 0, [])",
+        "C = CyclicPermutationGroup(3); SymmetricGroup(2).semidirect_product("
+        "C, [[PermutationGroupElement((1, 2))], [C.hom([C.gen()^2])]], check=False).order()": "6",
+    }
+    try:
+        for code, expected in cases.items():
+            result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, (code, result.result)
+    finally:
+        await session.shutdown()
+
+
 @requires_sage
 @pytest.mark.asyncio
 async def test_formal_functions_symbols_and_numbers_still_convert():

@@ -9,6 +9,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Sage pasted caller strings into the source it sends Maxima, GAP, PARI,
+  Singular and gp.** `desolve` evaluated a string initial condition as Maxima;
+  `PermutationGroup(gap_group=...)` and `UniversalCyclotomicField()(...)` gave
+  their string to GAP; `groebner_basis('singular:std', **options)` wrote option
+  names into Singular, and a Dokchitser L-series handed a gp program to gp.
+  Such an argument must now read as what it is for -- a number, a name, an
+  expression, a group constructor -- judged on the text the interpreter would
+  get, so Sage's numbers and symbols pass and `;`, quotes or `system` do not,
+  through the methods, their aliases and the functions that call them, and
+  after a tool call as before it. Present in every release.
+  `REVIEW_ACTIONS.md` item 129 (critical).
 - **The worker, and every process it starts, could read, write and connect
   as the user.** On Linux the worker now confines itself with Landlock once
   Sage has started: it reads what is installed but nothing else in the home

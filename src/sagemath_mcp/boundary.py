@@ -68,6 +68,7 @@ import types
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
+from .arguments import guard_method
 from .conversions import check_name
 from .policy import SecurityViolation
 from .scrub_catalog import DANGEROUS_SAGE_MODULES
@@ -772,7 +773,12 @@ def _read(value: Any, name: str) -> Any:
     result = getattr(value, name)
     if verdict is _MODULE or verdict is _LAZY:
         _refuse_imported(value, verdict, name, result)
-    return result
+        # read through a lazy-import proxy, a method is the target's (review
+        # of #372)
+        return result if verdict is _MODULE else guard_method(_resolved(value), name, result)
+    # Item 129: a method that writes its arguments into another interpreter's
+    # source, read by caller code, checks them first.
+    return guard_method(value, name, result)
 
 
 def read(value: Any, name: str) -> Any:

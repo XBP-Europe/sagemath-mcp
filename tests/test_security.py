@@ -492,6 +492,20 @@ def test_a_vetted_star_import_is_expanded_to_its_screened_names():
                     policy=policy)
 
 
+def test_a_vetted_star_import_keeps_the_namespace_guards():
+    """Item 129, review of #372: `from sage.modular.dims import *` bound
+    `factor` to the module's object, past the namespace's guard on it. The
+    caller keeps the guarded one (it is the same function behind the guard)."""
+    import ast
+
+    policy = _policy_with_star({"my.safe.module": frozenset({"factor", "helper"})})
+    rewritten = rewrite_permitted_imports(
+        ast.parse("from my.safe.module import *"), offered=frozenset(), policy=policy
+    )
+    imports = [n for n in ast.walk(rewritten) if isinstance(n, ast.ImportFrom)]
+    assert [alias.name for alias in imports[0].names] == ["helper"]
+
+
 def test_a_vetted_module_permits_only_its_screened_names_explicitly():
     """A caller may also name the members directly. The screened ones pass; a
     name the screen dropped -- or would drop -- does not, so a dirty member of

@@ -1,0 +1,594 @@
+"""Caller strings that Sage writes into another interpreter's source (REVIEW_ACTIONS 129).
+
+Some Sage functions paste an argument into the text they send Maxima, GAP,
+PARI or Singular, or hand a string argument to that interpreter as it is:
+`desolve` evaluates a string initial condition as Maxima (`P(ics[2])`),
+`desolve_rk4` formats `str()` of its bounds into a Maxima command,
+`PermutationGroup(gap_group=...)` and `UniversalCyclotomicField()(...)` give a
+string to `libgap.eval`, `number_of_tuples(..., algorithm='gap')` evaluates
+`str(S)` in GAP, an L-series object hands its strings to a gp process, and
+`groebner_basis('singular:std', **options)` writes the option names into
+Singular's. The interpreter then runs whatever the string says.
+
+Each such argument must now read as what the parameter is for: a number, a
+name, a mathematical expression, a group constructor, a list. The check is on
+the text the interpreter would get (`str()` of the value), so a Sage number or
+symbol passes and a string with a `;`, a quote or a call to `system` does not.
+Where Sage itself passes such strings (its named groups build
+`gap_group='PGL(2,7)'`; its modular forms give an L-series a gp program), the
+check sits where only caller code arrives: in the namespace, or at the
+boundary (`guard_method`); elsewhere on the method itself, with a grammar that
+admits what Sage sends.
+"""
+
+from __future__ import annotations
+
+import importlib
+import re
+import weakref
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from .policy import SecurityViolation
+
+# Names that open files, start programs or evaluate text in PARI/gp, Singular,
+# Maxima or GAP; text naming one is refused wherever text is judged here.
+DENIED_NAMES = frozenset({
+    "system", "extern", "externstr", "install", "read", "readstr", "readvec", "write",
+    "write1", "writebin", "writetex", "fileopen", "fileextern", "filewrite", "filewrite1",
+    "fileread", "filereadstr", "fileclose", "fileflush", "default", "Str", "Strchr",
+    "Strexpand", "Strprintf", "eval", "quit", "exit", "input", "getenv", "alarm", "execute",
+    "link", "dump", "getdump", "fprintf", "load", "batch", "batchload", "Exec", "Process",
+    "Read", "PrintTo", "AppendTo", "LogTo", "to_lisp", "eval_string", "parse_string",
+    "concat", "sconcat", "EvalString", "ValueGlobal",
+    # Maxima's file functions and string builders, and gp's PostScript writers
+    # (review of #372)
+    "loadfile", "with_stdout", "writefile", "appendfile", "closefile", "save", "stringout",
+    "compile_file", "translate_file", "demo", "describe", "example", "printfile",
+    "file_search", "opena", "openw", "openr", "setup_autoload", "run_testsuite",
+    "simplode", "ascii", "string", "psdraw", "psploth", "psplothraw",
+})
+_IDENTIFIER = re.compile(r"(?<![0-9.])[A-Za-z_][A-Za-z0-9_]*")
+_GAP_STRING = re.compile(r'"[A-Za-z0-9_]*"')
+
+
+@dataclass(frozen=True)
+class Grammar:
+    """What a parameter's text may hold."""
+
+    what: str
+    characters: re.Pattern[str]
+    # identifiers allowed (None: any but DENIED_NAMES), and names that may be
+    # called (None: any allowed identifier)
+    names: frozenset[str] | None = None
+    calls: frozenset[str] | None = None
+    strings: bool = False
+
+    def problem(self, text: str) -> str | None:
+        if self.strings:
+            text = _GAP_STRING.sub("0", text)
+        if not self.characters.fullmatch(text):
+            return "it holds characters this argument never needs"
+        for match in _IDENTIFIER.finditer(text):
+            name = match.group()
+            if name in DENIED_NAMES:
+                return f"it names `{name}`"
+            if self.names is not None and name not in self.names:
+                return f"it names `{name}`"
+            called = text[match.end():].lstrip().startswith("(")
+            if called and self.calls is not None and name not in self.calls:
+                return f"it calls `{name}`"
+        depth = 0
+        for index, character in enumerate(text):
+            # with no names at all nothing can be called, and a permutation
+            # Sage prints as adjacent cycles, `(1,2)(3,4)` (review of #372)
+            if (character == "(" and self.names != frozenset()
+                    and text[:index].rstrip().endswith((")", "]"))):
+                return "it calls the value of an expression"
+            if character in "([":
+                depth += 1
+            elif character in ")]":
+                depth -= 1
+                if depth < 0:
+                    return "its brackets do not balance"
+            elif character == "," and depth == 0:
+                return "it has a comma outside brackets"
+        return "its brackets do not balance" if depth else None
+
+
+_ELEMENTARY = frozenset({
+    "sqrt", "exp", "log", "sin", "cos", "tan", "sec", "csc", "cot", "asin", "acos", "atan",
+    "sinh", "cosh", "tanh", "sech", "csch", "coth", "asinh", "acosh", "atanh", "abs",
+    "floor", "ceil", "gamma", "factorial", "binomial",
+    # how Sage prints the inverse functions (`str(arctan(2))`; review of #372)
+    "arcsin", "arccos", "arctan", "arcsec", "arccsc", "arccot", "arctan2", "arcsinh",
+    "arccosh", "arctanh", "arcsech", "arccsch", "arccoth",
+})
+NUMBER = Grammar("a number", re.compile(r"[A-Za-z0-9_.+\-*/^(), ]*"), calls=_ELEMENTARY)
+EXPRESSION = Grammar("an expression", re.compile(r"[A-Za-z0-9_.+\-*/^()\[\], ]*"))
+_GAP_CONSTRUCTORS = frozenset({
+    "AbelianGroup", "AlternatingGroup", "AtlasGroup", "CyclicGroup", "DihedralGroup",
+    "DirectProduct", "Group", "Image", "IsomorphismPermGroup", "MathieuGroup", "PGL", "PGU",
+    "PSL", "PSp", "PSU", "PrimitiveGroup", "SmallGroup", "SuzukiGroup", "SymmetricGroup",
+    "TransitiveGroup", "WreathProduct",
+})
+GAP_GROUP = Grammar(
+    "a GAP group constructor", re.compile(r"[A-Za-z0-9_(),\[\] ]*"),
+    names=_GAP_CONSTRUCTORS | {"IsPermGroup"}, calls=_GAP_CONSTRUCTORS, strings=True,
+)
+PERMUTATIONS = Grammar("a list of permutations", re.compile(r"[0-9(),\[\] ]*"), names=frozenset())
+_CYCLOTOMIC_NAMES = frozenset({
+    "E", "ER", "EB", "EC", "ED", "EE", "EF", "EG", "EH", "EI", "EJ", "EK", "EL", "EM", "ES",
+    "ET", "EU", "EV", "EW", "EX", "EY", "Sqrt", "ComplexConjugate", "GaloisCyc",
+})
+CYCLOTOMIC = Grammar(
+    "a cyclotomic number", re.compile(r"[A-Za-z0-9_()+\-*/^,\[\] ]*"),
+    names=_CYCLOTOMIC_NAMES, calls=_CYCLOTOMIC_NAMES,
+)
+NUMBER_LIST = Grammar("a list of numbers", re.compile(r"[0-9,\[\] \-/]*"), names=frozenset())
+
+
+def _refuse_caller_objects(where: str, value: object) -> None:
+    """A value of a class caller code defined (or derived) chooses its text
+    each time it is asked: once for the check, again when Sage writes it into
+    the interpreter's source (review of #372). Its text is judged only for
+    the values of Python's and Sage's own classes."""
+    if any(getattr(each, "__module__", "") == "__main__" for each in type(value).__mro__):
+        raise SecurityViolation(
+            f"{where} is not offered as an object of a class defined here: SageMath writes "
+            "its text into the source another interpreter runs. Give a number, a string or "
+            "a SageMath object"
+        )
+
+
+def check_text(where: str, value: object, grammar: Grammar, advice: str = "") -> None:
+    """Refuse *value* unless its text reads as *grammar*'s kind of argument."""
+    _refuse_caller_objects(where, value)
+    text = value if isinstance(value, str) else str(value)
+    problem = grammar.problem(text)
+    if problem is None:
+        return
+    raise SecurityViolation(
+        f"{where} written as {text[:60]!r} is not offered, because {problem}: SageMath "
+        f"writes it into the source another interpreter runs, so it must read as "
+        f"{grammar.what}.{' ' + advice if advice else ''}"
+    )
+
+
+def check_identifier(where: str, value: object) -> None:
+    _refuse_caller_objects(where, value)
+    text = value if isinstance(value, str) else str(value)
+    if not text.isidentifier() or text in DENIED_NAMES:
+        raise SecurityViolation(
+            f"{where} written as {text[:60]!r} is not offered: SageMath writes it into "
+            "the source another interpreter runs, so it must be a variable's name"
+        )
+
+
+_FUNCTION_OF = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\([A-Za-z_][A-Za-z0-9_]*\)")
+
+
+def check_variable_or_function(where: str, value: object) -> None:
+    """A dependent variable: `y`, or a function of the variable, `y(x)`."""
+    _refuse_caller_objects(where, value)
+    text = value if isinstance(value, str) else str(value)
+    if not (text.isidentifier() or _FUNCTION_OF.fullmatch(text)):
+        check_identifier(where, value)
+
+
+def _each(value: object) -> Iterable[object]:
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _each(item)
+    else:
+        yield value
+
+
+def check_numbers(where: str, value: object) -> None:
+    for item in _each(value):
+        check_text(where, item, NUMBER)
+
+
+# ---------------------------------------------------------------------------
+# The namespace: functions caller code calls by name.
+
+
+def _argument(args: tuple[Any, ...], kwds: dict[str, Any], index: int, name: str) -> Any:
+    if name in kwds:
+        return kwds[name]
+    return args[index] if len(args) > index else None
+
+
+def _desolve(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # desolve(de, dvar, ics=None, ivar=None, ...)
+    ics, ivar = _argument(args, kwds, 2, "ics"), _argument(args, kwds, 3, "ivar")
+    if ics is not None:
+        check_numbers("An initial condition", ics)
+    if ivar is not None:
+        check_identifier("The independent variable", ivar)
+
+
+def _desolve_laplace(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # desolve_laplace(de, dvar, ics=None, ivar=None)
+    dvar = _argument(args, kwds, 1, "dvar")
+    for item in _each(dvar):
+        check_variable_or_function("The dependent variable", item)
+    _desolve(args, kwds)
+
+
+def _desolve_rk4(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # desolve_rk4(de, dvar, ics=None, ivar=None, end_points=None, step=0.1, ...)
+    # and desolve_system_rk4(des, vars, ics=None, ivar=None, end_points=None, step=0.1)
+    _desolve(args, kwds)
+    for index, name in ((4, "end_points"), (5, "step")):
+        value = _argument(args, kwds, index, name)
+        if value is not None:
+            check_numbers("A bound or step", value)
+
+
+def _desolve_rk4_single(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    dvar = _argument(args, kwds, 1, "dvar")
+    if dvar is not None:
+        check_variable_or_function("The dependent variable", dvar)
+    _desolve_rk4(args, kwds)
+
+
+def _taylor(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # taylor(f, *args), which calls f.taylor(*args) inside Sage
+    _expression_arguments(args, kwds)
+
+
+def _factor(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # factor(n, ..., **kwds), which passes `dontfactor` on to Expression.factor
+    _expression_dontfactor((), {"dontfactor": kwds.get("dontfactor")})
+
+
+def _tuples(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # number_of_tuples(S, k, algorithm='naive') and its relatives
+    if _argument(args, kwds, 2, "algorithm") == "gap":
+        check_text("A set given to GAP", _argument(args, kwds, 0, "S"), NUMBER_LIST,
+                   "algorithm='naive', the default, counts any set")
+
+
+_NAMESPACE_RULES: dict[str, Callable[[tuple[Any, ...], dict[str, Any]], None]] = {
+    "desolve": _desolve,
+    "desolve_system": _desolve,
+    "desolve_laplace": _desolve_laplace,
+    "desolve_rk4": _desolve_rk4_single,
+    "desolve_system_rk4": _desolve_rk4,
+    "number_of_tuples": _tuples,
+    "unordered_tuples": _tuples,
+    "number_of_unordered_tuples": _tuples,
+    # the functions that call a guarded Expression method inside Sage, where
+    # the boundary does not see it (review of #372)
+    "taylor": _taylor,
+    "factor": _factor,
+}
+# The names guarded in the namespace: a vetted star import (`imports.py`) does
+# not rebind them to the module's unguarded object.
+NAMESPACE_GUARDED = frozenset(_NAMESPACE_RULES)
+
+
+# Each namespace guard and the function it guards, for the allowlist generator
+# (`_sage_worker._unguarded`). Kept here, not on the guard, where caller code
+# could read the original past the guard.
+_ORIGINALS: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+
+
+def original_of(value: Any) -> Any:
+    """The function behind a namespace guard, or *value* itself."""
+    try:
+        return _ORIGINALS.get(value, value)
+    except TypeError:  # not weakly referenceable, so never a guard
+        return value
+
+
+def _guarded(original: Callable[..., Any],
+             rule: Callable[[tuple[Any, ...], dict[str, Any]], None]) -> Callable[..., Any]:
+    def call(*args: Any, **kwds: Any) -> Any:
+        rule(args, kwds)
+        return original(*args, **kwds)
+
+    call.__name__ = getattr(original, "__name__", "call")
+    call.__qualname__ = call.__name__
+    call.__doc__ = getattr(original, "__doc__", None)
+    call.sagemcp_guarded = True  # type: ignore[attr-defined]
+    _ORIGINALS[call] = original
+    return call
+
+
+def guard_namespace(ns: dict[str, Any]) -> None:
+    """Replace the namespace's functions that paste arguments into source.
+    Also run on `sage.all`, whose names every tool's prelude star-imports
+    into the session and `sage_eval` evaluates against, and after every
+    reseal (review of #372)."""
+    for name, rule in _NAMESPACE_RULES.items():
+        original = ns.get(name)
+        if callable(original) and not getattr(original, "sagemcp_guarded", False):
+            ns[name] = _guarded(original, rule)
+
+
+# ---------------------------------------------------------------------------
+# Methods, judged where only caller code reaches them (the boundary).
+
+
+def _bound(args: tuple[Any, ...], unbound: bool) -> tuple[Any, ...]:
+    return args[1:] if unbound else args
+
+
+def _dokchitser_coefficients(
+    args: tuple[Any, ...], kwds: dict[str, Any], unpacked: bool = False
+) -> None:
+    # init_coeffs(v, cutoff=1, w=None, pari_precode='', ...); Sage unpacks a
+    # tuple v with no w into all six, once (review of #372)
+    v = _argument(args, kwds, 0, "v")
+    if isinstance(v, tuple) and _argument(args, kwds, 2, "w") is None and not unpacked:
+        _dokchitser_coefficients(v, {}, unpacked=True)
+        return
+    precode = _argument(args, kwds, 3, "pari_precode")
+    if precode:
+        raise SecurityViolation(
+            "pari_precode is not offered: it is a gp program, run as it is. Give the "
+            "coefficients as a list, init_coeffs([1, -2, ...]), or as an expression in k"
+        )
+    for index, name in ((0, "v"), (2, "w")):
+        value = _argument(args, kwds, index, name)
+        if isinstance(value, str):
+            check_text("An L-series coefficient", value, EXPRESSION)
+
+
+def _dokchitser_growth(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    check_text("A coefficient growth", _argument(args, kwds, 0, "coefgrow"), EXPRESSION)
+
+
+def _dokchitser_cost(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # cost(T=1), num_coeffs(T=1): `cflength(T)` in gp (review of #372)
+    T = _argument(args, kwds, 0, "T")
+    if T is not None:
+        check_text("An L-series argument", T, NUMBER)
+
+
+def _expression_variable(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # reduce_trig(var=None), partial_fraction(var=None), ...decomposition(var=None)
+    var = _argument(args, kwds, 0, "var")
+    if var is not None:
+        check_identifier("The variable", var)
+
+
+def _expression_dontfactor(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    for item in _each(_argument(args, kwds, 0, "dontfactor") or []):
+        check_identifier("A variable not to factor over", item)
+
+
+def _expression_flags(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # expand_trig(full=False, half_angles=False, plus=True, times=True)
+    for value in (*args, *kwds.values()):
+        if value not in (True, False):
+            raise SecurityViolation(
+                f"expand_trig's options are True or False, not {str(value)[:40]!r}: "
+                "SageMath writes them into the Maxima command"
+            )
+
+
+def _expression_arguments(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # taylor(*args), nintegral(x, a, b, ...): a string argument goes to Maxima as
+    # text, and there it is a variable or a number (review of #372)
+    for value in (*args, *kwds.values()):
+        for item in _each(value):
+            if isinstance(item, str):
+                check_text("An argument", item, NUMBER)
+
+
+_Rule = Callable[[tuple[Any, ...], dict[str, Any]], None]
+_METHOD_RULES: dict[tuple[str, str], dict[str, _Rule]] = {
+    ("sage.lfunctions.dokchitser", "Dokchitser"): {
+        "init_coeffs": _dokchitser_coefficients,
+        "set_coeff_growth": _dokchitser_growth,
+        "cost": _dokchitser_cost,
+        "num_coeffs": _dokchitser_cost,
+    },
+    ("sage.symbolic.expression", "Expression"): {
+        "reduce_trig": _expression_variable,
+        "trig_reduce": _expression_variable,  # Sage's alias (review of #372)
+        "partial_fraction": _expression_variable,
+        "partial_fraction_decomposition": _expression_variable,
+        "factor": _expression_dontfactor,
+        "expand_trig": _expression_flags,
+        "trig_expand": _expression_flags,
+        "taylor": _expression_arguments,
+        "nintegral": _expression_arguments,
+        "nintegrate": _expression_arguments,
+    },
+}
+
+
+_GUARDED_METHODS = frozenset(name for rules in _METHOD_RULES.values() for name in rules)
+
+
+# Classes whose private attributes caller code may not read: a Dokchitser
+# L-series' `_gp_eval` runs its argument as a gp program, and its
+# `_gp_call_inst` and `_gp_set_inst` paste theirs into one (review of #372).
+_PRIVATE_WITHHELD = frozenset({("sage.lfunctions.dokchitser", "Dokchitser")})
+
+
+def guard_method(value: Any, name: str, method: Any) -> Any:
+    """*method*, read as `value.name` by caller code, guarded if it writes its
+    arguments into another interpreter's source."""
+    if name.startswith("_"):
+        _refuse_private(value, name)
+        return method
+    if name not in _GUARDED_METHODS:
+        return method
+    cls = value if isinstance(value, type) else type(value)
+    for each in cls.__mro__:
+        key = (getattr(each, "__module__", ""), getattr(each, "__qualname__", ""))
+        rules = _METHOD_RULES.get(key)
+        if rules is not None and name in rules:
+            return _checked(method, rules[name], isinstance(value, type))
+    return method
+
+
+def _refuse_private(value: Any, name: str) -> None:
+    cls = value if isinstance(value, type) else type(value)
+    for each in cls.__mro__:
+        if (getattr(each, "__module__", ""), getattr(each, "__qualname__", "")) in \
+                _PRIVATE_WITHHELD:
+            raise SecurityViolation(
+                f"{each.__qualname__}.{name} is not offered: its private methods send text "
+                "to another interpreter as it is. Its public methods are offered"
+            )
+
+
+def _checked(method: Any, rule: _Rule, unbound: bool) -> Callable[..., Any]:
+    def guarded(*args: Any, **kwds: Any) -> Any:
+        rule(_bound(args, unbound), kwds)
+        return method(*args, **kwds)
+
+    return guarded
+
+
+# ---------------------------------------------------------------------------
+# Sage's own methods, guarded where Sage's own strings pass the grammar.
+
+
+def _patch(owner: Any, attribute: str, wrap: _Wrap) -> None:
+    current = getattr(owner, attribute)
+    if not getattr(current, "sagemcp_guarded", False):
+        guarded = wrap(current)
+        guarded.sagemcp_guarded = True  # type: ignore[attr-defined]
+        setattr(owner, attribute, guarded)
+
+
+def _permutation_group_init(original: Callable[..., Any]) -> Callable[..., Any]:
+    def __init__(self: Any, gens: Any = None, gap_group: Any = None, *args: Any,
+                 **kwds: Any) -> None:
+        if isinstance(gap_group, str):
+            check_text("A GAP group", gap_group, GAP_GROUP,
+                       "Build it in Sage: PermutationGroup(['(1,2,3)', '(1,2)']), "
+                       "SymmetricGroup(4), PSL(2, 7)")
+        original(self, gens, gap_group, *args, **kwds)
+
+    return __init__
+
+
+def _semidirect_product(original: Callable[..., Any]) -> Callable[..., Any]:
+    def semidirect_product(self: Any, N: Any, mapping: Any, check: bool = True) -> Any:
+        if not check:
+            # unchecked, Sage writes the generators into a GAP command and
+            # hands GAP each automorphism's images (review of #372)
+            check_text("A generator list", mapping[0], PERMUTATIONS)
+            for alpha in mapping[1]:
+                for generator in N.gens():
+                    _sage_permutation("An automorphism's image", alpha(generator))
+        return original(self, N, mapping, check)
+
+    return semidirect_product
+
+
+def _sage_permutation(where: str, value: object) -> None:
+    """A permutation of Sage's own, which converts to GAP as one."""
+    if not type(value).__module__.startswith("sage."):
+        raise SecurityViolation(
+            f"{where} must be a SageMath permutation, not {type(value).__name__}: SageMath "
+            "hands it to GAP"
+        )
+    check_text(where, value, PERMUTATIONS)
+
+
+def _cyclotomic(original: Callable[..., Any]) -> Callable[..., Any]:
+    def _element_constructor_(self: Any, elt: Any) -> Any:
+        if isinstance(elt, str):
+            check_text("A cyclotomic number", elt, CYCLOTOMIC,
+                       "Write it in Sage: E(5) + E(7)")
+        return original(self, elt)
+
+    return _element_constructor_
+
+
+def _whole(where: str, value: object) -> None:
+    # by the class itself, not its name: a class caller code calls `Integer`
+    # prints what it likes (review of #372)
+    kind = type(value)
+    if value is not None and not (
+        kind in (int, bool)
+        or (kind.__module__, kind.__qualname__) == ("sage.rings.integer", "Integer")
+    ):
+        raise SecurityViolation(
+            f"{where} must be a whole number, not {str(value)[:40]!r}: SageMath writes "
+            "it into the PARI command it runs"
+        )
+
+
+def _simon(original: Callable[..., Any]) -> Callable[..., Any]:
+    def simon_two_descent(E: Any, verbose: Any = 0, lim1: Any = None, lim3: Any = None,
+                          limtriv: Any = None, maxprob: Any = 20, limbigprime: Any = 30,
+                          known_points: Any = None) -> Any:
+        for name, value in (("verbose", verbose), ("lim1", lim1), ("lim3", lim3),
+                            ("limtriv", limtriv), ("maxprob", maxprob),
+                            ("limbigprime", limbigprime)):
+            _whole(f"simon_two_descent's {name}", value)
+        return original(E, verbose, lim1, lim3, limtriv, maxprob, limbigprime, known_points)
+
+    return simon_two_descent
+
+
+def _singular_options(original: Callable[..., Any]) -> Callable[..., Any]:
+    def _groebner_basis_singular_raw(self: Any, *args: Any, **kwds: Any) -> Any:
+        for name in kwds:
+            check_identifier("A Singular option", name)
+        return original(self, *args, **kwds)
+
+    return _groebner_basis_singular_raw
+
+
+def _dokchitser_number(original: Callable[..., Any]) -> Callable[..., Any]:
+    def method(self: Any, *args: Any, **kwds: Any) -> Any:
+        for value in (*args, *kwds.values()):
+            if isinstance(value, str) and not value.isidentifier():
+                check_text("An L-series argument", value, NUMBER)
+        return original(self, *args, **kwds)
+
+    return method
+
+
+_Wrap = Callable[[Callable[..., Any]], Callable[..., Any]]
+_SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
+    ("sage.groups.perm_gps.permgroup", "PermutationGroup_generic", "__init__",
+     _permutation_group_init),
+    ("sage.groups.perm_gps.permgroup", "PermutationGroup_generic", "semidirect_product",
+     _semidirect_product),
+    ("sage.rings.universal_cyclotomic_field", "UniversalCyclotomicField",
+     "_element_constructor_", _cyclotomic),
+    ("sage.schemes.elliptic_curves.gp_simon", "", "simon_two_descent", _simon),
+    ("sage.rings.polynomial.multi_polynomial_ideal", "MPolynomialIdeal",
+     "_groebner_basis_singular_raw", _singular_options),
+    ("sage.lfunctions.dokchitser", "Dokchitser", "__call__",
+     _dokchitser_number),
+    ("sage.lfunctions.dokchitser", "Dokchitser", "derivative",
+     _dokchitser_number),
+    ("sage.lfunctions.dokchitser", "Dokchitser", "taylor_series",
+     _dokchitser_number),
+    ("sage.lfunctions.dokchitser", "Dokchitser", "check_functional_equation",
+     _dokchitser_number),
+)
+
+
+def install(ns: dict[str, Any]) -> None:
+    """Guard the namespace's functions, `sage.all`'s and Sage's methods.
+    Again, on a reset."""
+    guard_namespace(ns)
+    try:
+        import sage.all
+    except ImportError:
+        pass
+    else:
+        guard_namespace(vars(sage.all))
+    for module_name, class_name, attribute, wrap in _SAGE_PATCHES:
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        owner = getattr(module, class_name, None) if class_name else module
+        if owner is not None and hasattr(owner, attribute):
+            _patch(owner, attribute, wrap)

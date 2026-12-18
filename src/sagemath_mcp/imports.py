@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 
+from .arguments import NAMESPACE_GUARDED
 from .policy import SECURITY_POLICY, SecurityPolicy
 
 
@@ -70,7 +71,9 @@ def rewrite_permitted_imports(
             # what runs is exactly what was reviewed. The validator then permits
             # the explicit import and the names bind as the caller's own.
             if isinstance(node, ast.ImportFrom) and node.module in policy.star_export_modules:
-                screened = sorted(policy.star_export_modules[node.module])
+                # Not the names the namespace guards (item 129): the star would
+                # rebind `factor` to the module's unguarded object.
+                screened = sorted(policy.star_export_modules[node.module] - NAMESPACE_GUARDED)
                 if screened:
                     expanded = ast.ImportFrom(
                         module=node.module,

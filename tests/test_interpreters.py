@@ -25,8 +25,11 @@ def test_the_lists_hold_plain_names_once() -> None:
     packages = interpreters.MAXIMA_PACKAGES
     assert len(set(packages)) == len(packages)
     assert all(re.fullmatch(r"[a-z][a-z0-9_-]*", name) for name in packages)
-    # the packages that touch files, gnuplot or Lisp are not among them
-    assert not {"numericalio", "draw", "visualization", "tocl"} & set(packages)
+    nested = interpreters.MAXIMA_NESTED
+    assert len(set(nested)) == len(nested) and not set(nested) & set(packages)
+    assert all(re.fullmatch(r"[a-z][a-z0-9_-]*", name) for name in nested)
+    # the packages that touch files, gnuplot or Lisp are not among either
+    assert not {"numericalio", "draw", "visualization", "tocl"} & (set(packages) | set(nested))
     gap = interpreters.GAP_REFUSED
     assert len(set(gap)) == len(gap)
     assert all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in gap)
@@ -40,8 +43,12 @@ def test_the_maxima_program_names_every_symbol_in_maximas_package() -> None:
     assert program.count("(") == program.count(")")
     for name in interpreters.MAXIMA_REFUSED + interpreters.MAXIMA_WHILE_LOADING:
         assert f"maxima::{name.upper()} " in program or f"maxima::{name.upper()})" in program
-    for name in interpreters.MAXIMA_PACKAGES:
+    for name in interpreters.MAXIMA_PACKAGES + interpreters.MAXIMA_NESTED:
         assert f'"{name}"' in program
+    # trust follows the file the parser reads, inside Maxima's installation
+    assert "maxima::*parse-stream*" in program and "maxima::*maxima-sharedir*" in program
+    # Maxima declares `name` special: no Lisp variable may be called that
+    assert not re.search(r"\((?:let\*?\s*\(\(|lambda\s*\()name\b", program)
     # the parser's door to Lisp, and the loaders
     for symbol in ("scan-lisp-token", "scan-keyword-token", "$load", "$aload_mac", "aload"):
         assert f"maxima::{symbol}" in program

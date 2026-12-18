@@ -20,14 +20,18 @@ route nobody has found yet -- what it calls is the refusal:
 - Maxima (once `maxima_lib` is imported; Sage imports it lazily): every function
   in `MAXIMA_REFUSED` is replaced, as a Lisp function, as its implementation
   and as a special form, and marked translated so that a later Maxima-language
-  definition does not take precedence. The parser refuses `?name`, Maxima's
-  door to Lisp. `load` takes only the packages Sage uses and Maxima's
-  autoloads (`MAXIMA_PACKAGES`) but `numericalio` (reading and writing data
-  files), `draw` and `visualization` (gnuplot) and `tocl` (Lisp). A vetted
-  package loads as it always did, `?name` and `batchload` included, and the
-  refusals are put back after every load, so a package that defines one keeps
-  none: `stringproc` (which `parse_string` autoloads) loads without `opena`,
-  `openw` and `openr`, and `dynamics` without `plotdf`.
+  definition does not take precedence. The parser reads `?name`, Maxima's
+  door to Lisp, only from a file in Maxima's own installation. `load` (and
+  the autoloader) takes only the packages Sage uses and Maxima's autoloads
+  (`MAXIMA_PACKAGES`), not `numericalio` (data files), `draw` and
+  `visualization` (gnuplot) or `tocl` (Lisp); inside a vetted load, only the
+  files those packages load (`MAXIMA_NESTED`, traced from Maxima 5.49). Either
+  way the file must be the one Maxima finds in its own installation, and the
+  loader is handed that file, so a path, a file in Sage's cache directory or
+  a changed search list cannot stand in for it. The refusals are put back
+  after every load, so a package that defines one keeps none: `stringproc`
+  (which `parse_string` autoloads) loads without `opena`, `openw` and `openr`,
+  and `dynamics` without `plotdf`.
 - GAP: the kernel primitives that start a process, write a file, change the
   directory, load a kernel module or end GAP (`GAP_REFUSED`) are rebound to a
   function that raises. The library functions above them (`Exec`, `PrintTo`,
@@ -69,7 +73,7 @@ MAXIMA_REFUSED: tuple[str, ...] = (
     "$gnuplot_reset", "$gnuplot_replot",
 )
 # What `load` itself calls to read a package: refused unless a vetted load is
-# in progress.
+# in progress, and then held to the same files.
 MAXIMA_WHILE_LOADING: tuple[str, ...] = ("$batchload", "$loadfile")
 # Packages that may load: those Sage loads (`maxima_lib`'s start-up list,
 # `desolve`'s `contrib_ode`, `desolve_rk4`'s `dynamics`, `solve_ineq`'s
@@ -87,6 +91,21 @@ MAXIMA_PACKAGES: tuple[str, ...] = (
     "stringproc", "eval_string", "printf", "base64", "cryptools", "md5", "sha1",
     "unicode-sniffer",
 )
+# What those packages load while they load, traced on Maxima 5.49 (loading each
+# package and calling its functions); allowed only inside a vetted load.
+MAXIMA_NESTED: tuple[str, ...] = (
+    "algutil", "arite", "basic", "chbase", "compatible", "complex_dynamics", "constants",
+    "defsystem", "direct", "ecrivain", "elem", "extrabessel", "functs", "gauss", "gosper",
+    "gospereq", "hypergeometric", "hyperint", "kak", "kovacicode", "kummer", "lazysolver",
+    "lecteur", "load-linearalgebra-lisp-files", "load-sym-lisp-files", "macros",
+    "makegosperform", "multmon", "norm", "numerical", "ode1_abel", "ode1_clairaut",
+    "ode1_factor", "ode1_lagrange", "ode1_lie", "ode1_nonlinear", "ode1_riccati", "odelin",
+    "odeutils", "operations", "opsubst", "partition", "partpol", "permut", "plotdf",
+    "pslq_integer_relation", "pui", "resolcayley", "resolv1", "resolvante", "schur",
+    "shiftquotient", "simplifying", "solve_rec", "spherodialwave", "sqfr", "sym1",
+    "testzeilberger", "to_poly_solve_extra", "treillis", "unwind_protect", "util", "zb_prover",
+    "zeilberger", "zeilberger_algorithm", "zeilberger_linear_algebra", "zeilberger_settings",
+)
 
 # GAP's kernel primitives (and a few library functions that use nothing
 # else) that start a process, write a file, change the directory, load
@@ -102,70 +121,117 @@ GAP_REFUSED: tuple[str, ...] = (
 
 GAP_REFUSAL_PREFIX = "sagemcp_refused_"
 
-# Evaluated once per worker by `ecl_eval`; every part is idempotent, so a
-# reset may run it again.
+# Evaluated once per worker by `ecl_eval`, and again on a reset or after an
+# interrupted first run: each wrapper carries its own marker and is installed
+# once. Every Lisp variable is named `sagemcp-...`, because Maxima declares
+# common names special (`name` is), and a `let` over a special variable binds
+# it dynamically: a closure over it would find it unbound.
 _MAXIMA_PROGRAM = r"""
 (progn
  (defvar maxima::*sagemcp-loading* nil)
  (defparameter maxima::*sagemcp-refused* '(@REFUSED@))
  (defparameter maxima::*sagemcp-while-loading* '(@WHILE_LOADING@))
  (defparameter maxima::*sagemcp-packages* '(@PACKAGES@))
- (defun maxima::sagemcp-refuse (name)
+ (defparameter maxima::*sagemcp-nested* '(@NESTED@))
+ (defparameter maxima::*sagemcp-root*
+   (let ((sagemcp-share
+           (string-right-trim
+            "/" (namestring
+                 (truename (concatenate 'string maxima::*maxima-sharedir* "/"))))))
+     (subseq sagemcp-share 0 (1+ (position #\/ sagemcp-share :from-end t)))))
+ (defun maxima::sagemcp-refuse (sagemcp-symbol)
    (maxima::merror
     (format nil "~a is not offered here: it reaches files, programs or Lisp."
-            (string-downcase (subseq (symbol-name name) 1)))))
- (defun maxima::sagemcp-install (s function &optional (impl-too t))
-   (setf (symbol-function s) function)
-   (let ((impl (get s 'maxima::impl-name)))
-     (when (and impl impl-too) (setf (symbol-function impl) function)))
-   (when (get s 'maxima::mfexpr*)
-     (let ((name s))
-       (setf (get s 'maxima::mfexpr*)
-             (lambda (form) (declare (ignore form)) (maxima::sagemcp-refuse name)))))
-   (setf (get s 'maxima::translated) t)
-   (setf (get s 'maxima::sagemcp-refused) t))
+            (string-downcase (subseq (symbol-name sagemcp-symbol) 1)))))
+ (defun maxima::sagemcp-install (sagemcp-symbol sagemcp-function)
+   (setf (symbol-function sagemcp-symbol) sagemcp-function)
+   (let ((sagemcp-impl (get sagemcp-symbol 'maxima::impl-name)))
+     (when sagemcp-impl (setf (symbol-function sagemcp-impl) sagemcp-function)))
+   (when (get sagemcp-symbol 'maxima::mfexpr*)
+     (setf (get sagemcp-symbol 'maxima::mfexpr*)
+           (lambda (sagemcp-form)
+             (declare (ignore sagemcp-form))
+             (maxima::sagemcp-refuse sagemcp-symbol))))
+   (setf (get sagemcp-symbol 'maxima::translated) t)
+   (setf (get sagemcp-symbol 'maxima::sagemcp-refused) t))
+ (defun maxima::sagemcp-refuser (sagemcp-symbol)
+   (lambda (&rest sagemcp-args)
+     (declare (ignore sagemcp-args))
+     (maxima::sagemcp-refuse sagemcp-symbol)))
  (defun maxima::sagemcp-refuse-all ()
-   (dolist (s maxima::*sagemcp-refused*)
-     (let ((name s))
-       (maxima::sagemcp-install
-        s (lambda (&rest args) (declare (ignore args)) (maxima::sagemcp-refuse name))))))
- (defun maxima::sagemcp-package (file)
-   (let* ((text (string-downcase
-                 (if (symbolp file) (maxima::stripdollar file) (format nil "~a" file))))
-          (base (subseq text (1+ (or (position #\/ text :from-end t) -1))))
-          (dot (position #\. base :from-end t)))
-     (if dot (subseq base 0 dot) base)))
- (defun maxima::sagemcp-vetted (original)
-   (lambda (file &rest more)
-     (if (or maxima::*sagemcp-loading*
-             (member (maxima::sagemcp-package file) maxima::*sagemcp-packages*
-                     :test #'string=))
-         (unwind-protect
-              (let ((maxima::*sagemcp-loading* t)) (apply original file more))
-           (unless maxima::*sagemcp-loading* (maxima::sagemcp-refuse-all)))
-         (maxima::merror
-          (format nil "~a is not offered here: only the packages Sage uses load."
-                  (maxima::sagemcp-package file))))))
- (defun maxima::sagemcp-only-while-loading (s original)
-   (lambda (&rest args)
-     (if maxima::*sagemcp-loading* (apply original args) (maxima::sagemcp-refuse s))))
- (unless (get 'maxima::$load 'maxima::sagemcp-refused)
-   (dolist (s '(maxima::$load maxima::$aload_mac maxima::aload))
-     (when (fboundp s)
-       (setf (symbol-function s) (maxima::sagemcp-vetted (symbol-function s)))
-       (setf (get s 'maxima::sagemcp-refused) t)))
-   (dolist (s maxima::*sagemcp-while-loading*)
-     (when (fboundp s)
-       (maxima::sagemcp-install
-        s (maxima::sagemcp-only-while-loading s (symbol-function s)) nil)))
-   (dolist (s '(maxima::scan-lisp-token maxima::scan-keyword-token))
-     (let ((original (symbol-function s)))
-       (setf (symbol-function s)
+   (dolist (sagemcp-symbol maxima::*sagemcp-refused*)
+     (maxima::sagemcp-install sagemcp-symbol (maxima::sagemcp-refuser sagemcp-symbol))))
+ (defun maxima::sagemcp-text (sagemcp-file)
+   (if (stringp sagemcp-file) sagemcp-file (maxima::$sconcat sagemcp-file)))
+ (defun maxima::sagemcp-package (sagemcp-file)
+   (let* ((sagemcp-text (string-downcase (maxima::sagemcp-text sagemcp-file)))
+          (sagemcp-base (subseq sagemcp-text (1+ (or (position #\/ sagemcp-text :from-end t) -1))))
+          (sagemcp-dot (position #\. sagemcp-base :from-end t)))
+     (if sagemcp-dot (subseq sagemcp-base 0 sagemcp-dot) sagemcp-base)))
+ (defun maxima::sagemcp-installed-p (sagemcp-path)
+   (let ((sagemcp-true (ignore-errors (probe-file sagemcp-path))))
+     (and sagemcp-true (eql 0 (search maxima::*sagemcp-root* (namestring sagemcp-true))))))
+ (defun maxima::sagemcp-resolve (sagemcp-file sagemcp-lists)
+   (let ((sagemcp-text (maxima::sagemcp-text sagemcp-file)))
+     (and (not (search ".." sagemcp-text))
+          (not (find #\\ sagemcp-text))
+          (not (find #\~ sagemcp-text))
+          (member (maxima::sagemcp-package sagemcp-file)
+                  (if maxima::*sagemcp-loading*
+                      (append maxima::*sagemcp-packages* maxima::*sagemcp-nested*)
+                      maxima::*sagemcp-packages*)
+                  :test #'string=)
+          (let ((sagemcp-found
+                  (ignore-errors
+                   (maxima::$file_search1 sagemcp-text (cons '(maxima::mlist) sagemcp-lists)))))
+            (and (stringp sagemcp-found)
+                 (maxima::sagemcp-installed-p sagemcp-found)
+                 sagemcp-found)))))
+ (defun maxima::sagemcp-vetted (sagemcp-original sagemcp-lists)
+   (lambda (sagemcp-file &rest sagemcp-more)
+     (let ((sagemcp-found (maxima::sagemcp-resolve sagemcp-file sagemcp-lists)))
+       (if sagemcp-found
+           (unwind-protect
+                (let ((maxima::*sagemcp-loading* t))
+                  (apply sagemcp-original sagemcp-found sagemcp-more))
+             (unless maxima::*sagemcp-loading* (maxima::sagemcp-refuse-all)))
+           (maxima::merror
+            (format nil "~a is not offered here: only the packages Sage uses load."
+                    (maxima::sagemcp-package sagemcp-file)))))))
+ (defun maxima::sagemcp-only-while-loading (sagemcp-symbol sagemcp-original)
+   (lambda (sagemcp-file &rest sagemcp-more)
+     (let ((sagemcp-found
+             (and maxima::*sagemcp-loading*
+                  (maxima::sagemcp-resolve sagemcp-file '(maxima::$file_search_maxima)))))
+       (if sagemcp-found
+           (apply sagemcp-original sagemcp-found sagemcp-more)
+           (maxima::sagemcp-refuse sagemcp-symbol)))))
+ (defun maxima::sagemcp-trusted-stream-p ()
+   (let ((sagemcp-stream maxima::*parse-stream*))
+     (and (typep sagemcp-stream 'file-stream)
+          (maxima::sagemcp-installed-p (namestring (pathname sagemcp-stream))))))
+ (dolist (sagemcp-entry '((maxima::$load maxima::$file_search_maxima maxima::$file_search_lisp)
+                          (maxima::$aload_mac maxima::$file_search_maxima)
+                          (maxima::aload maxima::$file_search_lisp)))
+   (let ((sagemcp-symbol (car sagemcp-entry)))
+     (when (and (fboundp sagemcp-symbol) (not (get sagemcp-symbol 'maxima::sagemcp-wrapped)))
+       (setf (symbol-function sagemcp-symbol)
+             (maxima::sagemcp-vetted (symbol-function sagemcp-symbol) (cdr sagemcp-entry)))
+       (setf (get sagemcp-symbol 'maxima::sagemcp-wrapped) t))))
+ (dolist (sagemcp-symbol maxima::*sagemcp-while-loading*)
+   (when (and (fboundp sagemcp-symbol) (not (get sagemcp-symbol 'maxima::sagemcp-wrapped)))
+     (setf (symbol-function sagemcp-symbol)
+           (maxima::sagemcp-only-while-loading sagemcp-symbol (symbol-function sagemcp-symbol)))
+     (setf (get sagemcp-symbol 'maxima::sagemcp-wrapped) t)))
+ (dolist (sagemcp-symbol '(maxima::scan-lisp-token maxima::scan-keyword-token))
+   (unless (get sagemcp-symbol 'maxima::sagemcp-wrapped)
+     (setf (symbol-function sagemcp-symbol)
+           (let ((sagemcp-original (symbol-function sagemcp-symbol)))
              (lambda ()
-               (if maxima::*sagemcp-loading*
-                   (funcall original)
-                   (maxima::merror "Lisp symbols (?name) are not offered here."))))
-       (setf (get s 'maxima::sagemcp-refused) t))))
+               (if (maxima::sagemcp-trusted-stream-p)
+                   (funcall sagemcp-original)
+                   (maxima::merror "Lisp symbols (?name) are not offered here.")))))
+     (setf (get sagemcp-symbol 'maxima::sagemcp-wrapped) t)))
  (maxima::sagemcp-refuse-all)
  t)
 """
@@ -204,6 +270,7 @@ def maxima_program() -> str:
         _MAXIMA_PROGRAM.replace("@REFUSED@", _lisp_symbols(MAXIMA_REFUSED))
         .replace("@WHILE_LOADING@", _lisp_symbols(MAXIMA_WHILE_LOADING))
         .replace("@PACKAGES@", " ".join(f'"{name}"' for name in MAXIMA_PACKAGES))
+        .replace("@NESTED@", " ".join(f'"{name}"' for name in MAXIMA_NESTED))
     )
 
 

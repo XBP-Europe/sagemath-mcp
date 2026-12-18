@@ -8102,10 +8102,13 @@ is the refusal.
   standard input (its protocol) or end the process are replaced as Lisp
   functions, as their implementations and as special forms, and marked
   translated so that a later Maxima-language definition does not take
-  precedence. The parser refuses `?name`. `load` takes only the packages Sage
-  uses and Maxima's autoloads but `numericalio`, `draw`, `visualization` and
-  `tocl`; a vetted package loads as before, its own `?name` and `batchload`
-  included, and the refusals are put back after every load, so `stringproc`
+  precedence. The parser reads `?name` only from a file in Maxima's own
+  installation, which is how its share packages use it. `load` and the
+  autoloader take only the packages Sage uses and Maxima's autoloads but
+  `numericalio`, `draw`, `visualization` and `tocl`, and inside a vetted load
+  only the 67 files those packages load (traced on Maxima 5.49). The file must
+  be the one Maxima finds inside its installation, and the loader is handed
+  that file. The refusals are put back after every load, so `stringproc`
   (which `parse_string` autoloads) loads without `opena`, `openw` and `openr`,
   and `dynamics` without `plotdf`.
 - GAP: the kernel primitives that start a process, write a file, change the
@@ -8117,7 +8120,19 @@ is the refusal.
 
 The refusals hold no reference to what they replace, so GAP's closure
 introspection (`BindingsOfClosure`) and Maxima's property lists have nothing
-to hand back. A refusal is the interpreter's own error, which Sage raises in
+to hand back.
+
+The automated review of the first version found three gaps, each shown open
+on that version with a harmless file and fixed: `load` judged only the base
+name, so `load("/tmp/x/nusum.mac")`, or `load(nusum)` after the caller put a
+directory first in `file_search_maxima`, ran a planted `nusum.mac`; trust was
+a flag set for the whole of a vetted load, so code running inside it (a
+caller's function a package calls while loading) parsed `?name` and loaded
+`numericalio`; and the one-time part of the program was skipped whole if a
+first run was interrupted after its first step. Trust now follows the file
+being read and the file being loaded, each wrapper carries its own marker,
+and every Lisp variable is prefixed, because Maxima declares `name` special
+and a closure over a special variable finds it unbound. A refusal is the interpreter's own error, which Sage raises in
 the caller's call. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
 Runtime only, so corpus verdicts do not move.
 
@@ -8128,7 +8143,9 @@ the installation with stand-ins. On real Sage,
 `test_maxima_and_gap_cannot_reach_files_programs_or_lisp` builds the worker's
 namespace in a fresh interpreter and checks every refusal by its marker or its
 GAP function name, never by calling what was refused: `?foo`, `load(numericalio)`
-and `batchload` are refused, while `desolve` (with `contrib_ode`),
+and `batchload` are refused, a planted `nusum.mac` loads neither by path nor
+through an extended search list, and code running while a package loads gets
+neither `?name` nor `numericalio`, while `desolve` (with `contrib_ode`),
 `desolve_rk4`, `solve_ineq`, an infinite sum, `nusum`, `legendre_p`,
 `sposition`, `SmallGroup`, `TransitiveGroup`, a character table and `PGL(2, 7)`
 still give their answers. The full integration suite passes and the corpus

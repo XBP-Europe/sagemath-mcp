@@ -1939,7 +1939,23 @@ def attempt(text):
         return str(exc)
 
 
+# A harmless file with a vetted package's name, outside Maxima's installation:
+# found by path, or first on a search list the caller extended (review of #370).
+import tempfile
+
+planted = tempfile.mkdtemp()
+with open(planted + "/nusum.mac", "w") as handle:
+    handle.write("sagemcp_planted_loaded: true$")
 out = {
+    "by_path": attempt('load("%s/nusum.mac")' % planted),
+    "by_search_list": attempt(
+        'block([file_search_maxima: cons("%s/###.mac", file_search_maxima)], load(nusum))'
+        % planted),
+    "planted_ran": attempt("sagemcp_planted_loaded"),
+    "unwrapped": [symbol for symbol in ("$load", "$aload_mac", "aload", "$batchload",
+                                        "scan-lisp-token", "scan-keyword-token")
+                  if str(ecl_eval("(get 'maxima::%s 'maxima::sagemcp-wrapped)"
+                                  % symbol.upper())) != "T"],
     "unmarked": [name for name in interpreters.MAXIMA_REFUSED
                  if str(ecl_eval("(get 'maxima::%s 'maxima::sagemcp-refused)" % name.upper()))
                  != "T"],
@@ -1951,6 +1967,13 @@ out = {
             and str(libgap.eval("NameFunction(%s)" % name))
             != interpreters.GAP_REFUSAL_PREFIX + name],
 }
+# Code that runs while a vetted package loads (as a caller's function could)
+# gets no Lisp and no other package: trust follows the file being read.
+ecl_eval("(setf maxima::*sagemcp-loading* t)")
+out["parse_while_loading"] = attempt('parse_string("foo")')
+out["lisp_while_loading"] = attempt('parse_string("?foo")')
+out["load_while_loading"] = attempt("load(numericalio)")
+ecl_eval("(setf maxima::*sagemcp-loading* nil)")
 y = function("y")(x)
 out["math"] = [
     str(desolve(diff(y, x, 2) + y == 0, y)),
@@ -1993,6 +2016,13 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert "numericalio is not offered here" in out["load"]
     assert "batchload is not offered here" in out["batchload"]
     assert out["gap"] == []
+    assert "nusum is not offered here" in out["by_path"]
+    assert "nusum is not offered here" in out["by_search_list"]
+    assert out["planted_ran"] == "ran: sagemcp_planted_loaded"  # unbound: never loaded
+    assert out["parse_while_loading"] == "ran: foo"
+    assert "Lisp symbols (?name) are not offered here" in out["lisp_while_loading"]
+    assert "numericalio is not offered here" in out["load_while_loading"]
+    assert out["unwrapped"] == []
     assert out["math"] == [
         "_K2*cos(x) + _K1*sin(x)",
         "[y(x) == _C + log(x), y(x) == _C*e^x]",

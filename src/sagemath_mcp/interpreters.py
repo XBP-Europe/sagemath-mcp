@@ -37,18 +37,27 @@ route nobody has found yet -- what it calls is the refusal:
   function that raises. The library functions above them (`Exec`, `PrintTo`,
   `LogTo`, `OutputTextFile`) call those by name, so printing to a string
   stream still works; refusing `PrintTo` itself would refuse GAP's own
-  printing. Reading files stays: GAP's library reads its data files
-  (`SmallGroup`, `TransitiveGroup`) on first use.
+  printing. The line profiler (which opens its file, or `gzip >` in a shell)
+  and `IS_LOADABLE_DYN` are refused too. Reading stays inside GAP's root
+  paths, where its library reads its data on first use (`SmallGroup`,
+  `TransitiveGroup`), and Sage's own GAP files (`GAP_GUARDED_READS`): not the
+  home directory, and not `*stdin*`, which is the worker's protocol. Those
+  guards keep the primitives they replace in closures, so what reads a
+  closure's variables (`ContentsLVars`, `ENVI_FUNC`, `BindingsOfClosure`) is
+  refused.
 
 A refused call raises the interpreter's own error, which Sage turns into an
 exception in the caller's call. The refusals hold no reference to what they
-replace, so there is nothing for GAP's closure introspection or a Maxima
-property list to hand back.
+replace. In Maxima, `?name`, `?:name` and `?"name"` are all refused outside
+Maxima's own files, and `debugmode` cannot be set by assignment either, since
+the debugger reads the worker's standard input; `describe` and `example`,
+which prompt on it, are refused.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import os
 from typing import Any
 
 from . import conversions
@@ -59,7 +68,7 @@ MAXIMA_REFUSED: tuple[str, ...] = (
     # programs, Lisp, the process
     "$system", "$to_lisp", "$eval_string_lisp", "$quit", "$ed",
     # standard input, which is the worker's protocol
-    "$break", "$read", "$readonly", "$debugmode",
+    "$break", "$read", "$readonly", "$debugmode", "$describe", "$example",
     # writing files
     "$writefile", "$appendfile", "$closefile", "$with_stdout", "$stringout", "$save",
     "$tex", "$texend", "$compfile", "$compile", "$compile_file", "$translate_file",
@@ -117,9 +126,21 @@ GAP_REFUSED: tuple[str, ...] = (
     "WRITE_STRING_FILE_NC", "CreateDir", "RemoveDir", "RemoveFile", "SaveWorkspace",
     "SetAlnuthExternalExecutablePermanently", "RestoreAlnuthExternalExecutablePermanently",
     "GAP_chdir", "LOAD_DYN", "LOAD_STAT", "QUIT_GAP", "FORCE_QUIT_GAP", "GAP_EXIT_CODE",
+    # the line profiler writes its file with fopen, or through `gzip >` in a
+    # shell for a name ending in .gz; IS_LOADABLE_DYN dlopens a path
+    "ACTIVATE_PROFILING", "IS_LOADABLE_DYN",
+    # what reads a closure's variables: the read guards below keep the
+    # primitives they replace in closures
+    "ContentsLVars", "ENVI_FUNC", "BindingsOfClosure",
 )
+# GAP's kernel primitives that read a file or list a directory, given its
+# name: they keep reading inside GAP's root paths (its library, packages and
+# data, which it reads on first use) and Sage's own GAP files, and nothing
+# else -- not the home directory, not `*stdin*`, the worker's protocol.
+GAP_GUARDED_READS: tuple[str, ...] = ("INPUT_TEXT_FILE", "READ", "READ_AS_FUNC", "LIST_DIR")
 
 GAP_REFUSAL_PREFIX = "sagemcp_refused_"
+GAP_GUARD_PREFIX = "sagemcp_guarded_"
 
 # Evaluated once per worker by `ecl_eval`, and again on a reset or after an
 # interrupted first run: each wrapper carries its own marker and is installed
@@ -223,7 +244,8 @@ _MAXIMA_PROGRAM = r"""
      (setf (symbol-function sagemcp-symbol)
            (maxima::sagemcp-only-while-loading sagemcp-symbol (symbol-function sagemcp-symbol)))
      (setf (get sagemcp-symbol 'maxima::sagemcp-wrapped) t)))
- (dolist (sagemcp-symbol '(maxima::scan-lisp-token maxima::scan-keyword-token))
+ (dolist (sagemcp-symbol
+          '(maxima::scan-lisp-token maxima::scan-keyword-token maxima::scan-lisp-string))
    (unless (get sagemcp-symbol 'maxima::sagemcp-wrapped)
      (setf (symbol-function sagemcp-symbol)
            (let ((sagemcp-original (symbol-function sagemcp-symbol)))
@@ -232,15 +254,46 @@ _MAXIMA_PROGRAM = r"""
                    (funcall sagemcp-original)
                    (maxima::merror "Lisp symbols (?name) are not offered here.")))))
      (setf (get sagemcp-symbol 'maxima::sagemcp-wrapped) t)))
+ ;; `debugmode: true` turns on the debugger by assignment, without calling
+ ;; the refused function, and the debugger reads the worker's standard input.
+ (setf (get 'maxima::$debugmode 'maxima::assign)
+       (lambda (sagemcp-variable sagemcp-value)
+         (declare (ignore sagemcp-variable))
+         (when sagemcp-value (maxima::sagemcp-refuse 'maxima::$debugmode))))
  (maxima::sagemcp-refuse-all)
  t)
 """
 
 # Called with the list of names; rebinds each bound, non-constant one to a
 # function that raises, named so a test can see it without calling it.
-_GAP_PROGRAM = r"""function(names)
-  local refused, name;
+_GAP_PROGRAM = r"""function(names, guarded, extra)
+  local refused, name, roots, inside, guard, original;
   refused := [];
+  roots := Concatenation(GAPInfo.RootPaths, extra);
+  inside := function(path)
+    return IsString(path) and PositionSublist(path, "..") = fail
+           and ForAny(roots, root -> StartsWith(path, root));
+  end;
+  guard := function(n, original)
+    local guarded_call;
+    guarded_call := function(arg)
+      if Length(arg) = 0 or not inside(arg[1]) then
+        Error(n, " is not offered here outside GAP's and Sage's own files");
+      fi;
+      return CallFuncList(original, arg);
+    end;
+    SetNameFunction(guarded_call, Concatenation("@GUARD_PREFIX@", n));
+    return guarded_call;
+  end;
+  for name in guarded do
+    if IsBoundGlobal(name) and not IsConstantGlobal(name)
+       and not StartsWith(NameFunction(ValueGlobal(name)), "@GUARD_PREFIX@") then
+      original := ValueGlobal(name);
+      MakeReadWriteGlobal(name);
+      UnbindGlobal(name);
+      BindGlobal(name, guard(name, original));
+    fi;
+  od;
   for name in names do
     if IsBoundGlobal(name) and not IsConstantGlobal(name) then
       MakeReadWriteGlobal(name);
@@ -276,7 +329,9 @@ def maxima_program() -> str:
 
 def gap_program() -> str:
     """The GAP function that rebinds the refused names."""
-    return _GAP_PROGRAM.replace("@PREFIX@", GAP_REFUSAL_PREFIX)
+    return _GAP_PROGRAM.replace("@PREFIX@", GAP_REFUSAL_PREFIX).replace(
+        "@GUARD_PREFIX@", GAP_GUARD_PREFIX
+    )
 
 
 def confine_maxima(module: Any) -> None:
@@ -284,9 +339,22 @@ def confine_maxima(module: Any) -> None:
     module.ecl_eval(maxima_program())
 
 
-def confine_gap(gap: Any) -> list[str]:
-    """Rebind GAP's refused primitives; returns the names it rebound."""
-    return [str(name) for name in gap.eval(gap_program())(list(GAP_REFUSED))]
+def confine_gap(gap: Any, extra_roots: list[str]) -> list[str]:
+    """Guard GAP's reads and rebind its refused primitives; returns the names
+    it refused. *extra_roots* are read like GAP's own (Sage's GAP files)."""
+    program = gap.eval(gap_program())
+    refused = program(list(GAP_REFUSED), list(GAP_GUARDED_READS), extra_roots)
+    return [str(name) for name in refused]
+
+
+def _sage_gap_files() -> list[str]:
+    """Sage's own GAP files, which it reads at runtime (`PSL`'s Hurwitz
+    curve module reads `gap/joyner/*.g`)."""
+    try:
+        from sage.env import SAGE_EXTCODE
+    except ImportError:
+        return []
+    return [os.path.join(SAGE_EXTCODE, "gap", "")] if SAGE_EXTCODE else []
 
 
 def _available(name: str) -> bool:
@@ -304,4 +372,4 @@ def install() -> None:
         from sage.libs.gap.libgap import libgap
     except ImportError:
         return
-    confine_gap(libgap)
+    confine_gap(libgap, _sage_gap_files())

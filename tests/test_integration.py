@@ -1967,6 +1967,22 @@ out = {
             and str(libgap.eval("NameFunction(%s)" % name))
             != interpreters.GAP_REFUSAL_PREFIX + name],
 }
+def gap_attempt(text):
+    try:
+        return "ran: " + str(libgap.eval(text))[:60]
+    except Exception as exc:
+        return str(exc)[:300]
+
+
+# The third spelling of Lisp, the debugger by assignment (it reads the worker's
+# standard input), and GAP reading outside its own files (review of #370).
+out["lisp_string"] = attempt('parse_string("?\\"foo\\"")')
+out["debugmode"] = attempt("debugmode: true")
+out["gap_read_outside"] = gap_attempt('StringFile("/etc/hostname")')
+out["gap_stdin"] = gap_attempt("InputTextUser()")
+out["gap_list"] = gap_attempt('DirectoryContents("/")')
+out["gap_read_inside"] = gap_attempt(
+    'IsString(StringFile(Filename(DirectoriesLibrary(), "init.g")))')
 # Code that runs while a vetted package loads (as a caller's function could)
 # gets no Lisp and no other package: trust follows the file being read.
 ecl_eval("(setf maxima::*sagemcp-loading* t)")
@@ -1990,6 +2006,12 @@ out["math"] = [
     str(AlternatingGroup(5).character_table()[1][0]),
     str(PGL(2, 7).order()),
 ]
+from sagemath_mcp._artifacts import IS_PASSAGEMATH
+
+if not IS_PASSAGEMATH:  # Sage reads its own GAP files (gap/joyner) at runtime
+    from sage.all import PSL
+
+    out["math"].append(str(PSL(2, 13).ramification_module_decomposition_hurwitz_curve()))
 print(json.dumps(out))
 """
 
@@ -2004,6 +2026,8 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     parsed to the Lisp symbol `foo` and `NameFunction(Exec)` was `Exec`."""
     import subprocess
     import sys
+
+    from sagemath_mcp._artifacts import IS_PASSAGEMATH
 
     probe = subprocess.run(
         [sys.executable, "-c", _CONFINEMENT_PROBE],
@@ -2023,6 +2047,14 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert "Lisp symbols (?name) are not offered here" in out["lisp_while_loading"]
     assert "numericalio is not offered here" in out["load_while_loading"]
     assert out["unwrapped"] == []
+    # refused by the parser (Maxima 5.49 reads `?"foo"` as a string, so it
+    # never was a symbol), with or without the message, depending on the
+    # parser's state
+    assert not out["lisp_string"].startswith("ran:")
+    assert "debugmode is not offered here" in out["debugmode"]
+    for refused in ("gap_read_outside", "gap_stdin", "gap_list"):
+        assert "is not offered here outside GAP's and Sage's own files" in out[refused]
+    assert out["gap_read_inside"] == "ran: true"
     assert out["math"] == [
         "_K2*cos(x) + _K1*sin(x)",
         "[y(x) == _C + log(x), y(x) == _C*e^x]",
@@ -2037,4 +2069,4 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
         "S4",
         "4",
         "336",
-    ]
+    ] + ([] if IS_PASSAGEMATH else ["[0, 7, 7, 12, 12, 12, 13, 14, 15]"])

@@ -1041,8 +1041,8 @@ See REVIEW_ACTIONS.md item 125.
 **Maxima and GAP compute and do nothing else.** Both run inside the worker. Maxima
 there cannot start programs (`system`, its plot functions), write or read files,
 load packages other than those Sage uses, or reach Lisp (`?name`, `to_lisp`); GAP
-cannot start programs, write files, load kernel modules or end. Calculus and
-group theory are unchanged. See REVIEW_ACTIONS.md item 127.
+cannot start programs, write files, load kernel modules or end, and reads only its
+own library and Sage's GAP files. Calculus and group theory are unchanged. See REVIEW_ACTIONS.md item 127.
 
 **The worker does not inherit the server's environment.** It is started with the
 variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary

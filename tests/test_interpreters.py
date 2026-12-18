@@ -33,8 +33,13 @@ def test_the_lists_hold_plain_names_once() -> None:
     gap = interpreters.GAP_REFUSED
     assert len(set(gap)) == len(gap)
     assert all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in gap)
-    # library functions that print to string streams are left alone
+    # library functions that print to string streams are left alone; reads
+    # are guarded, not refused
     assert not {"PrintTo", "AppendTo", "LogTo", "OutputTextFile", "Read", "READ"} & set(gap)
+    assert {"ACTIVATE_PROFILING", "IS_LOADABLE_DYN", "ContentsLVars"} <= set(gap)
+    reads = interpreters.GAP_GUARDED_READS
+    assert set(reads) == {"INPUT_TEXT_FILE", "READ", "READ_AS_FUNC", "LIST_DIR"}
+    assert not set(reads) & set(gap)
 
 
 def test_the_maxima_program_names_every_symbol_in_maximas_package() -> None:
@@ -50,7 +55,8 @@ def test_the_maxima_program_names_every_symbol_in_maximas_package() -> None:
     # Maxima declares `name` special: no Lisp variable may be called that
     assert not re.search(r"\((?:let\*?\s*\(\(|lambda\s*\()name\b", program)
     # the parser's door to Lisp, and the loaders
-    for symbol in ("scan-lisp-token", "scan-keyword-token", "$load", "$aload_mac", "aload"):
+    for symbol in ("scan-lisp-token", "scan-keyword-token", "scan-lisp-string", "$load",
+                   "$aload_mac", "aload", "$debugmode 'maxima::assign"):
         assert f"maxima::{symbol}" in program
 
 
@@ -58,7 +64,9 @@ def test_the_gap_program_names_its_refusals() -> None:
     program = interpreters.gap_program()
     assert "@" not in program
     assert f'"{interpreters.GAP_REFUSAL_PREFIX}"' in program
-    assert program.startswith("function(names)") and program.endswith("end")
+    assert f'"{interpreters.GAP_GUARD_PREFIX}"' in program
+    assert "GAPInfo.RootPaths" in program
+    assert program.startswith("function(names, guarded, extra)") and program.endswith("end")
 
 
 def test_confine_maxima_evaluates_the_program_in_ecl() -> None:
@@ -76,8 +84,8 @@ class _Gap:
     def eval(self, program: str) -> Any:
         self.programs.append(program)
 
-        def call(names: list[str]) -> list[str]:
-            self.calls.append(names)
+        def call(names: list[str], guarded: list[str], extra: list[str]) -> list[str]:
+            self.calls.append([names, guarded, extra])
             return names[:2]
 
         return call
@@ -85,9 +93,11 @@ class _Gap:
 
 def test_confine_gap_rebinds_the_refused_names() -> None:
     gap = _Gap()
-    assert interpreters.confine_gap(gap) == list(interpreters.GAP_REFUSED[:2])
+    assert interpreters.confine_gap(gap, ["/sage/gap/"]) == list(interpreters.GAP_REFUSED[:2])
     assert gap.programs == [interpreters.gap_program()]
-    assert gap.calls == [list(interpreters.GAP_REFUSED)]
+    assert gap.calls == [
+        [list(interpreters.GAP_REFUSED), list(interpreters.GAP_GUARDED_READS), ["/sage/gap/"]]
+    ]
 
 
 def test_install_confines_gap_and_registers_maxima(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,9 +110,12 @@ def test_install_confines_gap_and_registers_maxima(monkeypatch: pytest.MonkeyPat
     monkeypatch.setitem(
         sys.modules, "sage.libs.gap.libgap", types.SimpleNamespace(libgap=gap)
     )
+    monkeypatch.setattr(interpreters, "_sage_gap_files", lambda: ["/sage/gap/"])
     interpreters.install()
     assert registered == [("sage.interfaces.maxima_lib", interpreters.confine_maxima)]
-    assert gap.calls == [list(interpreters.GAP_REFUSED)]
+    assert gap.calls == [
+        [list(interpreters.GAP_REFUSED), list(interpreters.GAP_GUARDED_READS), ["/sage/gap/"]]
+    ]
 
 
 def test_install_without_sage_does_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,3 +136,12 @@ def test_available_tolerates_missing_and_stand_in_packages(
     stand_in.__spec__ = None
     monkeypatch.setitem(sys.modules, "sagemcp_stand_in", stand_in)
     assert not interpreters._available("sagemcp_stand_in")  # ValueError: no spec
+
+
+def test_sages_gap_files_are_read_like_gaps_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "sage.env", types.SimpleNamespace(SAGE_EXTCODE="/ext"))
+    assert interpreters._sage_gap_files() == ["/ext/gap/"]
+    monkeypatch.setitem(sys.modules, "sage.env", types.SimpleNamespace(SAGE_EXTCODE=""))
+    assert interpreters._sage_gap_files() == []
+    monkeypatch.setitem(sys.modules, "sage.env", None)  # no Sage
+    assert interpreters._sage_gap_files() == []

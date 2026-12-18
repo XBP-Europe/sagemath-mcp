@@ -8112,11 +8112,17 @@ is the refusal.
   (which `parse_string` autoloads) loads without `opena`, `openw` and `openr`,
   and `dynamics` without `plotdf`.
 - GAP: the kernel primitives that start a process, write a file, change the
-  directory, load compiled code or end GAP are rebound to a function that
-  raises. The library functions above them call them by name, so printing
-  into a string stream still works: refusing `PrintTo` itself crashed GAP,
-  which prints its own errors through it. Reading stays, because GAP's library
-  reads its data files on first use (`SmallGroup`, `TransitiveGroup`).
+  directory, load compiled code (`LOAD_DYN`, `IS_LOADABLE_DYN`), run the line
+  profiler (which opens its file, or `gzip >` in a shell) or end GAP are
+  rebound to a function that raises. The library functions above them call
+  them by name, so printing into a string stream still works: refusing
+  `PrintTo` itself crashed GAP, which prints its own errors through it. The
+  primitives that read a file or list a directory by name keep working inside
+  GAP's root paths, where its library reads its data on first use
+  (`SmallGroup`, `TransitiveGroup`), and in Sage's own GAP files (`PSL`'s
+  Hurwitz-curve module reads them); nowhere else, and not `*stdin*`, the
+  worker's protocol. Those guards keep what they replace in closures, so
+  `ContentsLVars`, `ENVI_FUNC` and `BindingsOfClosure` are refused.
 
 The refusals hold no reference to what they replace, so GAP's closure
 introspection (`BindingsOfClosure`) and Maxima's property lists have nothing
@@ -8132,7 +8138,17 @@ caller's function a package calls while loading) parsed `?name` and loaded
 first run was interrupted after its first step. Trust now follows the file
 being read and the file being loaded, each wrapper carries its own marker,
 and every Lisp variable is prefixed, because Maxima declares `name` special
-and a closure over a special variable finds it unbound. A refusal is the interpreter's own error, which Sage raises in
+and a closure over a special variable finds it unbound.
+
+Its second round found four more, each shown open on the reworked version
+with inert input and closed: `debugmode: true` switched the Maxima debugger on
+by assignment, past the refused function, and the debugger reads the worker's
+standard input (now its assignment refuses any value but `false`, and
+`describe` and `example`, which prompt, are refused); GAP read any file,
+listed any directory and opened `*stdin*` (`StringFile("/etc/hostname")`
+returned the host name); GAP's line profiler and `IS_LOADABLE_DYN` were not
+refused; and `?"name"`, the third spelling of the Lisp escape, was not
+wrapped, although in Maxima 5.49 it reads as a plain string. A refusal is the interpreter's own error, which Sage raises in
 the caller's call. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
 Runtime only, so corpus verdicts do not move.
 
@@ -8144,11 +8160,14 @@ the installation with stand-ins. On real Sage,
 namespace in a fresh interpreter and checks every refusal by its marker or its
 GAP function name, never by calling what was refused: `?foo`, `load(numericalio)`
 and `batchload` are refused, a planted `nusum.mac` loads neither by path nor
-through an extended search list, and code running while a package loads gets
-neither `?name` nor `numericalio`, while `desolve` (with `contrib_ode`),
+through an extended search list, code running while a package loads gets
+neither `?name` nor `numericalio`, `debugmode: true` is refused, and GAP
+refuses to read `/etc/hostname`, list `/` or open `*stdin*` while it reads its
+own library, while `desolve` (with `contrib_ode`),
 `desolve_rk4`, `solve_ineq`, an infinite sum, `nusum`, `legendre_p`,
-`sposition`, `SmallGroup`, `TransitiveGroup`, a character table and `PGL(2, 7)`
-still give their answers. The full integration suite passes and the corpus
+`sposition`, `SmallGroup`, `TransitiveGroup`, a character table, `PGL(2, 7)`
+and `PSL(2, 13)`'s Hurwitz-curve module (which reads Sage's GAP files) still
+give their answers. The full integration suite passes and the corpus
 fingerprint is unchanged.
 
 ### Status

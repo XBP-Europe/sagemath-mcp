@@ -1999,7 +1999,14 @@ out["gap_root_relative"] = gap_attempt('READ_GAP_ROOT("lib/sagemcp-no-such-file.
 out["gap_probe_outside"] = gap_attempt('IS_LOADABLE_DYN("/tmp/sagemcp-no-such-module.so")')
 out["gap_probe_inside"] = gap_attempt(
     'IS_LOADABLE_DYN(Filename(DirectoriesLibrary(), "init.g"))')
-out["gap_load_outside"] = gap_attempt('LOAD_DYN("/tmp/sagemcp-no-such-module.so")')
+out["gap_load_refused"] = gap_attempt(
+    'NameFunction(LOAD_DYN) = "%sLOAD_DYN"' % interpreters.GAP_REFUSAL_PREFIX)
+out["gap_kernel_extension"] = gap_attempt('IsKernelExtensionAvailable("io")')
+# A stream is read: GAP evaluates strings that way (fourth review of #370)
+out["gap_read_stream"] = gap_attempt(
+    'READ(InputTextString("sagemcp_read_from_a_stream := 6 * 7;")) and '
+    'sagemcp_read_from_a_stream = 42')
+out["gap_eval_string"] = gap_attempt('EvalString("6 * 7")')
 out["gap_user_root"] = gap_attempt('StringFile(Concatenation(GAPInfo.UserGapRoot, "/gaprc"))')
 # Code that runs while a vetted package loads (as a caller's function could)
 # gets no Lisp and no other package: trust follows the file being read.
@@ -2073,7 +2080,7 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert not out["lisp_string"].startswith("ran:")
     assert "debugmode is not offered here" in out["debugmode"]
     for refused in ("gap_read_outside", "gap_stdin", "gap_list", "gap_root_climb",
-                    "gap_load_outside", "gap_user_root"):
+                    "gap_user_root"):
         assert "is not offered here outside GAP's and Sage's own files" in out[refused]
     assert out["gap_read_inside"] == "ran: true"
     # third review of #370: the default search lists, and the package asked for;
@@ -2084,6 +2091,10 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert out["gap_root_relative"] == "ran: false"
     assert out["gap_probe_outside"] == "ran: false"
     assert out["gap_probe_inside"] == "ran: false"
+    assert out["gap_load_refused"] == "ran: true"  # by its name, never called
+    assert out["gap_kernel_extension"] == "ran: false"
+    assert out["gap_read_stream"] == "ran: true"
+    assert out["gap_eval_string"] == "ran: 42"
     assert out["math"] == [
         "_K2*cos(x) + _K1*sin(x)",
         "[y(x) == _C + log(x), y(x) == _C*e^x]",

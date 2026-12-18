@@ -38,11 +38,12 @@ route nobody has found yet -- what it calls is the refusal:
   `LogTo`, `OutputTextFile`) call those by name, so printing to a string
   stream still works; refusing `PrintTo` itself would refuse GAP's own
   printing. The line profiler (which opens its file, or `gzip >` in a shell)
-  is refused too. Reading and loading kernel modules stay inside GAP's root
-  paths, where its library reads its data on first use (`SmallGroup`,
-  `TransitiveGroup`) and packages keep their kernel extensions, and Sage's own
-  GAP files (`GAP_GUARDED`): not the home directory, not GAP's user root, and
-  not `*stdin*`, which is the worker's protocol. Those
+  and kernel modules are refused too (`IS_LOADABLE_DYN` answers false, so
+  `LoadPackage` skips a package that needs one). Reading stays inside GAP's
+  root paths, where its library reads its data on first use (`SmallGroup`,
+  `TransitiveGroup`), and Sage's own GAP files (`GAP_GUARDED`), or reads an
+  input stream: not the home directory, not GAP's user root, and not
+  `*stdin*`, which is the worker's protocol. Those
   guards keep the primitives they replace in closures, so what reads a
   closure's variables (`ContentsLVars`, `ENVI_FUNC`, `BindingsOfClosure`) is
   refused.
@@ -130,24 +131,28 @@ GAP_REFUSED: tuple[str, ...] = (
     # the line profiler writes its file with fopen, or through `gzip >` in a
     # shell for a name ending in .gz
     "ACTIVATE_PROFILING",
+    # a kernel extension binds primitives of its own, which no list here can
+    # name ahead (the io package's IO_fork, IO_execv, IO_unlink)
+    "LOAD_DYN",
     # what reads a closure's variables: the read guards below keep the
     # primitives they replace in closures
     "ContentsLVars", "ENVI_FUNC", "BindingsOfClosure",
 )
-# GAP's kernel primitives that read a file, list a directory or load a kernel
-# module, given its name: they keep working inside GAP's root paths (its
-# library, packages and data, which it reads on first use) and Sage's own GAP
-# files, and nothing else -- not the home directory, not `*stdin*`, the
-# worker's protocol. A "path" outside is refused; a "probe" outside answers
-# false, as for a module that is not there, so a package whose kernel
-# extension is missing is skipped as GAP skips it (`IsKernelExtensionAvailable`
-# asks `IS_LOADABLE_DYN`); a "relative" name (`READ_GAP_ROOT`, which joins it
-# to each root path) may not climb out with `..` or start at `/` or `~`. GAP's
+# GAP's kernel primitives that read a file or list a directory, given its
+# name: they keep working inside GAP's root paths (its library, packages and
+# data, which it reads on first use) and Sage's own GAP files, and nothing
+# else -- not the home directory, not `*stdin*`, the worker's protocol. A
+# "path" outside is refused; an input stream is read as before (a file's was
+# opened through `INPUT_TEXT_FILE`, a string's reads nothing). A "relative"
+# name (`READ_GAP_ROOT`, which joins it to each root path) may not climb out
+# with `..` or start at `/` or `~`. "absent" answers false: no kernel module
+# loads (`LOAD_DYN` is refused), so `IsKernelExtensionAvailable` finds none and
+# `LoadPackage` skips a package that needs one, as where it is not built. GAP's
 # user root (`~/.gap`) is not among the roots: Sage names it whether or not it
 # exists, and it may lie where the worker can write.
 GAP_GUARDED: dict[str, str] = {
     "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
-    "LOAD_DYN": "path", "IS_LOADABLE_DYN": "probe", "READ_GAP_ROOT": "relative",
+    "IS_LOADABLE_DYN": "absent", "READ_GAP_ROOT": "relative",
 }
 
 GAP_REFUSAL_PREFIX = "sagemcp_refused_"
@@ -307,15 +312,14 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
     local guarded_call;
     guarded_call := function(arg)
       local allowed;
-      if kind = "relative" then
+      if kind = "absent" then
+        return false;
+      elif kind = "relative" then
         allowed := Length(arg) > 0 and relative(arg[1]);
       else
-        allowed := Length(arg) > 0 and inside(arg[1]);
+        allowed := Length(arg) > 0 and (inside(arg[1]) or IsInputStream(arg[1]));
       fi;
       if not allowed then
-        if kind = "probe" then
-          return false;
-        fi;
         Error(n, " is not offered here outside GAP's and Sage's own files");
       fi;
       return CallFuncList(original, arg);

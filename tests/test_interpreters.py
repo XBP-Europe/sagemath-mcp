@@ -36,13 +36,14 @@ def test_the_lists_hold_plain_names_once() -> None:
     # library functions that print to string streams are left alone; reads
     # are guarded, not refused
     assert not {"PrintTo", "AppendTo", "LogTo", "OutputTextFile", "Read", "READ"} & set(gap)
-    assert {"ACTIVATE_PROFILING", "ContentsLVars"} <= set(gap)
-    # kernel modules load from GAP's roots, as packages keep them (third review
-    # of #370): refusing the probe made LoadPackage fail instead of skipping
+    assert {"ACTIVATE_PROFILING", "ContentsLVars", "LOAD_DYN"} <= set(gap)
+    # no kernel module loads (a package's binds primitives no list can name),
+    # and the probe answers false, so LoadPackage skips rather than fails
+    # (third and fourth reviews of #370)
     guarded = interpreters.GAP_GUARDED
     assert guarded == {
         "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
-        "LOAD_DYN": "path", "IS_LOADABLE_DYN": "probe", "READ_GAP_ROOT": "relative",
+        "IS_LOADABLE_DYN": "absent", "READ_GAP_ROOT": "relative",
     }
     assert not set(guarded) & set(gap)
 
@@ -76,6 +77,7 @@ def test_the_gap_program_names_its_refusals() -> None:
     assert program.startswith("function(names, guarded, extra)") and program.endswith("end")
     for kind in set(interpreters.GAP_GUARDED.values()):
         assert f'"{kind}"' in program or kind == "path"
+    assert "IsInputStream" in program  # a stream is read, not judged as a path
 
 
 def test_confine_maxima_evaluates_the_program_in_ecl() -> None:

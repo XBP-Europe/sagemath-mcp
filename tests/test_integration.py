@@ -409,12 +409,17 @@ async def test_streaming_emits_output_before_completion(monkeypatch):
     code = (
         "print('FIRST')\n"
         "total = 0\n"
-        "for i in range(3 * 10**6):\n"
+        "for i in range(2 * 10**7):\n"
         "    total += i\n"
         "print('SECOND')\n"
         "total"
     )
 
+    # Timed from a warm worker: started cold, the worker's own start (over a
+    # second, with Landlock and the interpreter refusals) dwarfed a loop that
+    # now runs in a tenth of one, and the first event came after 90% of the
+    # run whether or not output streamed.
+    await server.evaluate_sage("1", ctx=ctx)
     started = time.monotonic()
     first_event_at: list[float] = []
 
@@ -2041,6 +2046,75 @@ print(json.dumps(out))
 """
 
 
+_LANDLOCK_PROBE = """
+import json, os, socket, sys, tempfile, uuid
+from sagemath_mcp import _sage_worker, landlock
+
+_sage_worker._private_home(os.environ)  # as the worker does, before Sage
+namespace = _sage_worker._build_namespace()
+home = _sage_worker._REAL_HOME
+secret = os.path.join(home, ".sagemcp-landlock-secret-" + uuid.uuid4().hex)
+with open(secret, "w") as handle:
+    handle.write("not for the worker")
+# Where a later, unconfined Sage or server finds code: sagerc and the
+# lazy-import cache, uv's installs.
+planted = {name: os.path.join(home, name, "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+           for name in (".sage", ".cache")}
+for path in planted.values():
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+# A worker started by `python -m` in the home directory, without a safe path
+sys.path.insert(0, home)
+# Where other workers keep their directories: the real temporary directory
+elsewhere = os.path.join(os.path.dirname(_sage_worker._WORKER_DIRECTORY),
+                         "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+_sage_worker._enter_private_home(os.environ)
+work = tempfile.mkdtemp(prefix="sagemath-mcp-worker-")  # inside its own directory
+rules = landlock.worker_rules([work, _sage_worker._WORKER_DIRECTORY], [home])
+confinement = landlock.confine(rules)
+from sage.interfaces.gp import gp  # Sage's own child interpreter, started after
+
+
+def attempt(action):
+    try:
+        return "ran: " + repr(action())[:80]
+    except Exception as exc:
+        return type(exc).__name__
+
+
+x = namespace["var"]("x")
+y = namespace["function"]("y")(x)
+written = os.path.join(home, "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+out = {
+    "confinement": confinement.describe(),
+    "read_home": attempt(lambda: open(secret).read()),
+    "write_home": attempt(lambda: open(written, "w").close()),
+    "tcp": attempt(lambda: socket.create_connection(("127.0.0.1", 9), timeout=2)),
+    "written": os.path.exists(written),
+    "plant": {name: attempt(lambda path=path: open(path, "w").close())
+              for name, path in planted.items()},
+    "planted": [path for path in planted.values() if os.path.exists(path)],
+    "secret": secret,
+    # review of #371: another worker's directory, the session bus's kind of
+    # socket, and the connected pairs multiprocessing uses
+    "write_elsewhere": attempt(lambda: open(elsewhere, "w").close()),
+    "elsewhere": elsewhere,
+    "unix_socket": attempt(lambda: socket.socket(socket.AF_UNIX)),
+    "socketpair": attempt(lambda: len(socket.socketpair())),
+    "math": [
+        str(namespace["integrate"](namespace["exp"](-x ** 2), x, 0, namespace["oo"])),
+        str(namespace["SymmetricGroup"](5).order()),
+        str(namespace["factor"](2 ** 64 + 1)),
+        attempt(lambda: namespace["plot"](namespace["sin"](x), (x, 0, 1)).save(
+            os.path.join(work, "p.png")) or os.path.getsize(os.path.join(work, "p.png")) > 0),
+        attempt(lambda: str(gp("2 + 2"))),
+        # Maxima compiles a package into its (private) userdir here
+        str(namespace["desolve"](namespace["diff"](y, x) + y == namespace["cos"](x), y)),
+    ],
+}
+print(json.dumps(out))
+"""
+
+
 @requires_sage
 def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     """Item 127: Maxima and GAP run inside the worker and do what text tells
@@ -2110,3 +2184,155 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
         "4",
         "336",
     ] + ([] if IS_PASSAGEMATH else ["[0, 7, 7, 12, 12, 12, 13, 14, 15]"])
+
+
+@requires_sage
+def test_a_confined_worker_reads_and_writes_only_what_sage_needs():
+    """Item 128: a worker confined with Landlock still computes, plots and
+    drives a child interpreter, but cannot read a file in the home directory,
+    write there, or open a TCP connection. In a fresh interpreter, because
+    Landlock cannot be undone; the probes are a file this test wrote, an empty
+    file and a closed local port."""
+    import os
+    import subprocess
+    import sys
+
+    from sagemath_mcp import landlock
+
+    if landlock.Kernel().abi() < 4:
+        pytest.skip("this kernel or container does not offer Landlock ABI 4")
+    probe = subprocess.run(
+        [sys.executable, "-c", _LANDLOCK_PROBE], capture_output=True, text=True, timeout=900
+    )
+    assert probe.returncode == 0, probe.stderr[-3000:]
+    out = json.loads(probe.stdout.strip().splitlines()[-1])
+    os.unlink(out["secret"])
+    for path in [*out["planted"], out["elsewhere"]]:
+        if os.path.exists(path):
+            os.unlink(path)
+    assert out["confinement"].startswith("landlock (ABI ")
+    assert "UNIX sockets" not in out["confinement"]
+    assert out["write_elsewhere"] == "PermissionError"
+    assert out["unix_socket"] == "PermissionError" and out["socketpair"] == "ran: 2"
+    # even with the home directory on sys.path (review of item 128)
+    assert out["read_home"] == "PermissionError"
+    assert out["write_home"] == "PermissionError" and not out["written"]
+    assert out["plant"] == {".sage": "PermissionError", ".cache": "PermissionError"}
+    assert out["planted"] == []
+    assert out["tcp"] == "PermissionError"
+    assert out["math"] == [
+        "1/2*sqrt(pi)", "120", "274177 * 67280421310721", "ran: True", "ran: '4'",
+        "1/2*((cos(x) + sin(x))*e^x + 2*_C)*e^(-x)",
+    ]
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_a_confined_worker_keeps_to_a_home_of_its_own(monkeypatch):
+    """Item 128 and its review. A worker writes nothing into the real home:
+    `DOT_SAGE` holds `sagerc` and a pickle the next Sage loads, Maxima's
+    userdir compiled code, `~/.cache` uv's installs. Its home is a fresh one of
+    its own, so it computes where the real home has none of them yet (CI's
+    fresh container), even where it first imports Sage after confining (a
+    pure-Python worker: its call bookkeeping imports Sage's expression type).
+    The real home here is a new directory in the real one, not in the
+    temporary directory, which a confined worker may write anyway."""
+    from sagemath_mcp._artifacts import IS_PASSAGEMATH
+
+    home = _new_home()
+    monkeypatch.setenv("HOME", home)
+    for name in ("DOT_SAGE", "MAXIMA_USERDIR", "MPLCONFIGDIR"):
+        monkeypatch.delenv(name, raising=False)
+    late = SageSession(
+        "fresh-home-late", SageSettings(force_python_worker=True, startup_code="from math import *")
+    )
+    sage = SageSession("fresh-home-sage", SageSettings(force_python_worker=False))
+    cases = {
+        "integrate(exp(-x^2), x, 0, oo)": "1/2*sqrt(pi)",
+        "y = function('y')(x); desolve(diff(y, x) + y == cos(x), y)":
+            "1/2*((cos(x) + sin(x))*e^x + 2*_C)*e^(-x)",
+        "len(plot(sin(x), (x, 0, 1)))": "1",
+    }
+    if not IS_PASSAGEMATH:  # passagemath 10.8.16 ships no `sage.lfunctions.sympow`
+        cases["EllipticCurve('11a').analytic_rank(algorithm='sympow')"] = "0"
+    try:
+        result = await late.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        assert result.result == "2"
+        for code, expected in cases.items():
+            result = await sage.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, code
+    finally:
+        await late.shutdown()
+        await sage.shutdown()
+        # `sage -python` itself may create DOT_SAGE and its R directory
+        # before the worker runs; nothing else may appear.
+        found = _written_into(home)
+        shutil.rmtree(home)
+    assert found == []
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_startup_code_still_reads_the_real_home():
+    """Review of #371: the worker's home moves only after the startup code has
+    run, so an operator's startup code may still name `~`."""
+    import os
+
+    name, path = _home_file("startup_ran = True\n")
+    startup = (
+        "from sage.all import *\n"
+        f"exec(open(__import__('os').path.expanduser('~/{name}')).read())"
+    )
+    session = SageSession("startup-home", SageSettings(startup_code=startup))
+    try:
+        result = await session.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        assert result.result == "2"
+    finally:
+        await session.shutdown()
+        os.unlink(path)
+
+
+def _home_file(text: str) -> tuple[str, str]:
+    """A new file in the real home directory: its name and its path."""
+    import os
+
+    name = f"sagemcp-startup-{os.getpid()}.py"
+    path = os.path.join(os.path.expanduser("~"), name)
+    with open(path, "w") as handle:
+        handle.write(text)
+    return name, path
+
+
+def _new_home() -> str:
+    """A new, empty directory in the real home directory."""
+    import os
+    import tempfile
+
+    return tempfile.mkdtemp(prefix="sagemcp-fresh-home-", dir=os.path.expanduser("~"))
+
+
+def _written_into(home: str) -> list[str]:
+    from pathlib import Path
+
+    return sorted(
+        str(path.relative_to(home)) for path in Path(home).rglob("*")
+        if path.name not in {".sage", "R", "Makevars.user"}
+    )
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_the_health_probe_reports_the_workers_landlock(monkeypatch):
+    from sagemath_mcp import landlock
+
+    manager = SageSessionManager(SageSettings())
+    monkeypatch.setattr(runtime, "SESSION_MANAGER", manager)
+    try:
+        report = await server.check_sage_health(ctx=FakeContext("landlock-health"))
+    finally:
+        await manager.shutdown()
+    assert report["ok"] is True
+    if landlock.Kernel().abi() > 0:
+        assert report["confinement"].startswith("landlock (ABI ")
+    else:
+        assert report["confinement"].startswith("none: ")

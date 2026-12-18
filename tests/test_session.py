@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -539,6 +540,40 @@ async def test_reset_worker_returns_failure(monkeypatch, python_settings):
 
     with pytest.raises(SageProcessError, match="Failed to reset"):
         await session.reset()
+
+
+@pytest.mark.asyncio
+async def test_confinement_is_asked_of_the_worker(monkeypatch, python_settings):
+    """Item 128: the worker confined itself, so the session asks it."""
+    import json
+
+    session = SageSession("confinement", python_settings)
+    fake_process = _FakeProcess()
+    fake_process.stdout = _FakeReader(
+        json.dumps({"ok": True, "confinement": "landlock (ABI 6)"}).encode() + b"\n",
+        echo_id_from=fake_process.stdin,
+    )
+
+    async def fake_ensure_started():
+        session._process = fake_process
+
+    monkeypatch.setattr(session, "ensure_started", fake_ensure_started)
+    assert await session.confinement() == "landlock (ABI 6)"
+
+
+@pytest.mark.asyncio
+async def test_confinement_of_a_dead_worker_is_an_error(monkeypatch, python_settings):
+    session = SageSession("confinement-dead", python_settings)
+    fake_process = _FakeProcess()
+    fake_process.stdout = _FakeReader()  # b"": the worker died
+    fake_process.returncode = -9
+
+    async def fake_ensure_started():
+        session._process = fake_process
+
+    monkeypatch.setattr(session, "ensure_started", fake_ensure_started)
+    with pytest.raises(SageProcessError, match="terminated during a status request"):
+        await session.confinement()
 
 
 @pytest.mark.asyncio
@@ -1418,6 +1453,17 @@ async def test_the_worker_finds_the_programs_of_its_sages_environment(
     assert env["PATH"] == worker_path.format(env_bin=env_bin)
 
 
+@pytest.mark.asyncio
+async def test_the_worker_does_not_put_its_start_directory_on_sys_path(monkeypatch, tmp_path):
+    """Review of item 128: `python -m` puts the directory it starts in first
+    on `sys.path`, which the worker's Landlock rules open; from the home
+    directory that was all of it."""
+    sage = tmp_path / "sage"
+    sage.write_bytes(_CONDA_FORGE_SAGE)
+    env = await _launch_env(monkeypatch, str(sage))
+    assert env["PYTHONSAFEPATH"] == "1"
+
+
 @pytest.mark.parametrize(
     ("script", "expected"),
     [
@@ -2143,6 +2189,70 @@ async def _crash_a_running_computation(session: SageSession) -> SageProcessError
     with pytest.raises(SageProcessError) as excinfo:
         await asyncio.wait_for(task, timeout=5)
     return excinfo.value
+
+
+def _exists(path: str) -> bool:
+    return os.path.exists(path)
+
+
+def _is_directory(*parts: str) -> bool:
+    return os.path.isdir(os.path.join(*parts))
+
+
+@pytest.mark.asyncio
+async def test_each_worker_has_a_directory_the_server_removes(python_settings):
+    """Review of item 128: a worker's home and temporary files live in a
+    directory the server made for it, removed however the worker went: a
+    SIGKILL after a timeout or a cancel leaves the worker no chance to."""
+    session = SageSession("own-directory", python_settings)
+    try:
+        await session.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        first = session._worker_directory
+        assert first is not None and _is_directory(first, "home")
+        assert _is_directory(first, "tmp")
+        await session.cancel()  # killed and replaced
+        second = session._worker_directory
+        assert not _exists(first) and second is not None and _is_directory(second)
+        await _crash_a_running_computation(session)  # reaped after a crash
+        assert not _exists(second) and session._worker_directory is None
+        await session.evaluate("2 + 2", want_latex=False, capture_stdout=False)
+        third = session._worker_directory
+        assert third is not None and _is_directory(third)
+    finally:
+        await session.shutdown()
+    assert not _exists(third) and session._worker_directory is None
+    await session.shutdown()  # nothing left to remove
+
+
+@pytest.mark.asyncio
+async def test_the_server_removes_its_running_workers_directories_when_it_exits(
+    python_settings,
+):
+    """A session nobody shut down still has a running worker when the server
+    exits; its directory goes with the server (an `atexit` hook)."""
+    from sagemath_mcp import session as session_module
+
+    session = SageSession("left-running", python_settings)
+    try:
+        await session.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        directory = session._worker_directory
+        assert directory in session_module._LIVE_WORKER_DIRECTORIES
+        session_module._remove_live_worker_directories()
+        assert not _exists(directory) and not session_module._LIVE_WORKER_DIRECTORIES
+    finally:
+        await session.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_spawn_leaves_no_directory(monkeypatch, tmp_path):
+    from sagemath_mcp import session as session_module
+
+    monkeypatch.setattr(session_module.tempfile, "tempdir", str(tmp_path))
+    sage = tmp_path / "sage"
+    sage.write_bytes(_CONDA_FORGE_SAGE)
+    env = await _launch_env(monkeypatch, str(sage))
+    assert env["SAGEMATH_MCP_WORKER_DIR"].startswith(str(tmp_path))
+    assert not _exists(env["SAGEMATH_MCP_WORKER_DIR"])
 
 
 @pytest.mark.asyncio

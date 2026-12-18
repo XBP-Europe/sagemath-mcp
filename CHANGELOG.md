@@ -9,6 +9,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **The worker, and every process it starts, could read, write and connect
+  as the user.** On Linux the worker now confines itself with Landlock once
+  Sage has started: it reads what is installed but nothing else in the home
+  directory, writes only a directory of its own, opens no TCP connection and
+  no UNIX socket, and signals no process outside it. The interpreters Sage
+  starts as processes (gp, Singular, Maxima) inherit that from the kernel.
+  Each worker's directory, made and removed by the server, holds its home
+  (`HOME`, `DOT_SAGE` and what `sage-env` derives from it) and its temporary
+  files, because what Sage and Maxima keep there runs in every later Sage;
+  Maxima's compiled packages are copied in (the images build them once).
+  Your GAP packages in `~/.gap` and fonts in your home directory are no
+  longer seen by the worker.
+  Where Landlock is unavailable (macOS, kernels before 5.13) the worker runs
+  as before and says so; `SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1`, set in
+  the published container images, makes that a refusal instead, which the
+  server also logs at startup. `check_sage_health` reports the worker's
+  `confinement`. `REVIEW_ACTIONS.md` item 128 (high).
 - **Maxima and GAP could start programs, write files and reach Lisp.** Both
   run inside the worker and do what the text Sage sends them says, below every
   Python-level gate: Maxima has `system()`, file output, `load` of any file

@@ -1235,6 +1235,7 @@ here.
 | `SAGEMATH_MCP_SHUTDOWN_GRACE` | `2.0` | Seconds a worker is given to exit cleanly before it is killed. |
 | `SAGEMATH_MCP_FORCE_PYTHON_WORKER` | `false` | Use the pure-Python worker instead of Sage. For the test suite; not a deployment setting. |
 | `SAGEMATH_MCP_PURE_PYTHON` | *(unset)* | Set to `1` inside the worker by the setting above; the worker reads it to decide whether Sage is available. Set it yourself only to reproduce the pure-Python suite by hand. |
+| `SAGEMATH_MCP_WORKER_DIR` | *(set by the server)* | Not a setting: the directory the server makes for each worker it starts, holding the worker's home and temporary files (the worker may write nowhere else), and removes when the worker is gone. |
 
 ### Persistence
 
@@ -1281,6 +1282,12 @@ before you decide to turn one off.
 | `SAGEMATH_MCP_SECURITY_MAX_SOURCE` | `131072` | Maximum characters of caller source per evaluation. |
 | `SAGEMATH_MCP_SECURITY_MAX_AST_NODES` | `50000` | Maximum AST nodes per evaluation. |
 | `SAGEMATH_MCP_SECURITY_MAX_AST_DEPTH` | `75` | Maximum AST nesting depth per evaluation. |
+
+**This one strengthens it.**
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK` | `false` (`true` in the published container images) | Refuse every evaluation if the worker cannot confine itself with Landlock (macOS, Linux before 5.13, a container whose seccomp profile blocks it). Without it such a worker runs unconfined and says so in the log and in `check_sage_health`; with it the server also says so when it starts, and `/ready` answers 503. Set it to `0` to run the container image on a host without Landlock. |
 
 ## Troubleshooting Tips
 - **ModuleNotFoundError for `sage`** in the worker: `SAGEMATH_MCP_SAGE_BINARY` (or the `sage` found first) is not the Sage you meant. The worker runs on that Sage's own Python -- `sage -python`, or the interpreter a console-script `sage` names -- so point the variable at the right executable.

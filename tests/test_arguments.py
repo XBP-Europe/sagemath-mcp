@@ -29,6 +29,7 @@ from sagemath_mcp.policy import SecurityViolation
         (arguments.GAP_GROUP, "SuzukiGroup(IsPermGroup,8)"), (arguments.GAP_GROUP, "Group([()])"),
         (arguments.GAP_GROUP, "Image(IsomorphismPermGroup(AbelianGroup([2, 3])))"),
         (arguments.PERMUTATIONS, "[(1,2), (3,4,5)]"),
+        (arguments.PERMUTATIONS, "(1,2)(3,4)"),  # disjoint cycles (review of #372)
         (arguments.CYCLOTOMIC, "E(5) + E(5)^4"), (arguments.NUMBER_LIST, "[1, 2, -3/4]"),
     ],
 )
@@ -64,6 +65,43 @@ def test_text_that_is_not_the_argument_is_refused(
 ) -> None:
     found = grammar.problem(text)
     assert found is not None and problem in found
+
+
+class _Shifting:
+    """A caller's object, whose text changes each time it is asked."""
+
+    calls = 0
+
+    def __str__(self) -> str:
+        type(self).calls += 1
+        return "0" if self.calls == 1 else "0;b"
+
+
+_Shifting.__module__ = "__main__"  # as a class defined in the worker's namespace
+
+
+class _Derived(int):
+    pass
+
+
+_Derived.__module__ = "__main__"
+
+
+def test_objects_of_classes_defined_here_are_refused_before_their_text() -> None:
+    """Review of #372: the check read `str()` once and Sage read it again."""
+    for check in (
+        lambda value: arguments.check_text("An initial condition", value, arguments.NUMBER),
+        lambda value: arguments.check_identifier("The variable", value),
+        lambda value: arguments.check_variable_or_function("The dependent variable", value),
+    ):
+        for value in (_Shifting(), _Derived(3)):
+            with pytest.raises(SecurityViolation, match="class defined here"):
+                check(value)
+    assert _Shifting.calls == 0  # refused before its text was asked for
+    arguments.check_text("A number", 3, arguments.NUMBER)  # Python's and Sage's pass
+    with pytest.raises(SecurityViolation, match="whole number"):
+        arguments._whole("lim1", type("Integer", (), {})())  # a class merely named so
+    arguments._whole("lim1", True)
 
 
 def test_the_checks_name_the_argument_and_the_text() -> None:
@@ -194,6 +232,18 @@ def test_methods_read_by_caller_code_check_their_arguments() -> None:
     assert unbound(L, "2*n") == "ran"
     assert arguments.guard_method(L, "gp", original) is original
     assert arguments.guard_method(object(), "init_coeffs", original) is original
+    # its private methods send text to gp as it is (review of #372)
+    for name in ("_gp_eval", "_gp_call_inst", "_gp_set_inst"):
+        with pytest.raises(SecurityViolation, match=f"Dokchitser.{name} is not offered"):
+            arguments.guard_method(L, name, original)
+        with pytest.raises(SecurityViolation):
+            arguments.guard_method(_Dokchitser, name, original)
+    assert arguments.guard_method(object(), "_private", original) is original
+    for name in ("cost", "num_coeffs"):  # `cflength(T)` in gp
+        assert arguments.guard_method(L, name, original)(2) == "ran"
+        assert arguments.guard_method(L, name, original)() == "ran"
+        with pytest.raises(SecurityViolation, match="An L-series argument"):
+            arguments.guard_method(L, name, original)("1);system(1")
 
     ex = _Expression()
     method = arguments.guard_method

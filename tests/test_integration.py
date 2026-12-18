@@ -1830,6 +1830,15 @@ _PASTED_ARGUMENTS = {
     "C = CyclicPermutationGroup(3); SymmetricGroup(2).semidirect_product("
     "C, [[PermutationGroupElement((1, 2))], [lambda g: '(1,2)']], check=False)":
         "must be a SageMath permutation",
+    # second review of #372: an L-series' private gp door, its cost argument,
+    # and an object of a class defined here, whose text is its own to choose
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L._gp_eval('1')":
+        "Dokchitser._gp_eval is not offered",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.num_coeffs('1;b')":
+        "An L-series argument written as '1;b'",
+    "class N(float):\n    pass\n"
+    "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, N(1)])":
+        "class defined here",
 }
 
 
@@ -1912,6 +1921,11 @@ async def test_arguments_written_as_source_still_work():
         "taylor(sin(x), x, 0, 3)": "-1/6*x^3 + x",
         "factor(x^2 - 1)": "(x + 1)*(x - 1)",
         "from sage.modular.dims import *; factor(12)": "2^2 * 3",
+        # disjoint cycles, as Sage prints them (second review of #372)
+        "N = PermutationGroup(['(1,2)(3,4)']); CyclicPermutationGroup(2).semidirect_product("
+        "N, [[PermutationGroupElement((1, 2))], [N.hom([N.gen()])]], check=False).order()":
+            "4",
+        "ModularForms(1, 12).0.symsquare_lseries().num_coeffs() > 0": "True",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

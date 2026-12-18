@@ -8163,6 +8163,18 @@ against the source and fixed (2026-12-18):
 - **A method read through a lazy-import proxy was not guarded.** The
   boundary now guards it as it guards one read off the class itself.
 
+Its second round found three more, fixed and checked on real Sage
+(2026-12-18): the permutation grammar refused `(1,2)(3,4)`, Sage's own text
+for disjoint cycles (with no names allowed, nothing can be called, so the
+check against calling a value no longer applies there); the checks read an
+object's text once and Sage read it again, so an object of a class caller
+code defined could pass with one text and reach the interpreter with another
+(now its values are refused before their text is read, and
+`simon_two_descent` takes Sage's `Integer` by class, not by name); and a
+Dokchitser L-series' private methods (`_gp_eval`, `_gp_call_inst`,
+`_gp_set_inst`) send text to gp as it is, and `cost`/`num_coeffs` paste their
+argument into gp's (the private ones are withheld, the two guarded).
+
 ### Status
 
-Fixed 2026-12-18; review of #372 fixed 2026-12-18.
+Fixed 2026-12-18; two reviews of #372 fixed 2026-12-18.

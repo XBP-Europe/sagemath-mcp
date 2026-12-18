@@ -81,7 +81,10 @@ class Grammar:
                 return f"it calls `{name}`"
         depth = 0
         for index, character in enumerate(text):
-            if character == "(" and text[:index].rstrip().endswith((")", "]")):
+            # with no names at all nothing can be called, and a permutation
+            # Sage prints as adjacent cycles, `(1,2)(3,4)` (review of #372)
+            if (character == "(" and self.names != frozenset()
+                    and text[:index].rstrip().endswith((")", "]"))):
                 return "it calls the value of an expression"
             if character in "([":
                 depth += 1
@@ -126,8 +129,22 @@ CYCLOTOMIC = Grammar(
 NUMBER_LIST = Grammar("a list of numbers", re.compile(r"[0-9,\[\] \-/]*"), names=frozenset())
 
 
+def _refuse_caller_objects(where: str, value: object) -> None:
+    """A value of a class caller code defined (or derived) chooses its text
+    each time it is asked: once for the check, again when Sage writes it into
+    the interpreter's source (review of #372). Its text is judged only for
+    the values of Python's and Sage's own classes."""
+    if any(getattr(each, "__module__", "") == "__main__" for each in type(value).__mro__):
+        raise SecurityViolation(
+            f"{where} is not offered as an object of a class defined here: SageMath writes "
+            "its text into the source another interpreter runs. Give a number, a string or "
+            "a SageMath object"
+        )
+
+
 def check_text(where: str, value: object, grammar: Grammar, advice: str = "") -> None:
     """Refuse *value* unless its text reads as *grammar*'s kind of argument."""
+    _refuse_caller_objects(where, value)
     text = value if isinstance(value, str) else str(value)
     problem = grammar.problem(text)
     if problem is None:
@@ -140,6 +157,7 @@ def check_text(where: str, value: object, grammar: Grammar, advice: str = "") ->
 
 
 def check_identifier(where: str, value: object) -> None:
+    _refuse_caller_objects(where, value)
     text = value if isinstance(value, str) else str(value)
     if not text.isidentifier() or text in DENIED_NAMES:
         raise SecurityViolation(
@@ -153,6 +171,7 @@ _FUNCTION_OF = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\([A-Za-z_][A-Za-z0-9_]*\)")
 
 def check_variable_or_function(where: str, value: object) -> None:
     """A dependent variable: `y`, or a function of the variable, `y(x)`."""
+    _refuse_caller_objects(where, value)
     text = value if isinstance(value, str) else str(value)
     if not (text.isidentifier() or _FUNCTION_OF.fullmatch(text)):
         check_identifier(where, value)
@@ -323,6 +342,13 @@ def _dokchitser_growth(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
     check_text("A coefficient growth", _argument(args, kwds, 0, "coefgrow"), EXPRESSION)
 
 
+def _dokchitser_cost(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # cost(T=1), num_coeffs(T=1): `cflength(T)` in gp (review of #372)
+    T = _argument(args, kwds, 0, "T")
+    if T is not None:
+        check_text("An L-series argument", T, NUMBER)
+
+
 def _expression_variable(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
     # reduce_trig(var=None), partial_fraction(var=None), ...decomposition(var=None)
     var = _argument(args, kwds, 0, "var")
@@ -359,6 +385,8 @@ _METHOD_RULES: dict[tuple[str, str], dict[str, _Rule]] = {
     ("sage.lfunctions.dokchitser", "Dokchitser"): {
         "init_coeffs": _dokchitser_coefficients,
         "set_coeff_growth": _dokchitser_growth,
+        "cost": _dokchitser_cost,
+        "num_coeffs": _dokchitser_cost,
     },
     ("sage.symbolic.expression", "Expression"): {
         "reduce_trig": _expression_variable,
@@ -378,9 +406,18 @@ _METHOD_RULES: dict[tuple[str, str], dict[str, _Rule]] = {
 _GUARDED_METHODS = frozenset(name for rules in _METHOD_RULES.values() for name in rules)
 
 
+# Classes whose private attributes caller code may not read: a Dokchitser
+# L-series' `_gp_eval` runs its argument as a gp program, and its
+# `_gp_call_inst` and `_gp_set_inst` paste theirs into one (review of #372).
+_PRIVATE_WITHHELD = frozenset({("sage.lfunctions.dokchitser", "Dokchitser")})
+
+
 def guard_method(value: Any, name: str, method: Any) -> Any:
     """*method*, read as `value.name` by caller code, guarded if it writes its
     arguments into another interpreter's source."""
+    if name.startswith("_"):
+        _refuse_private(value, name)
+        return method
     if name not in _GUARDED_METHODS:
         return method
     cls = value if isinstance(value, type) else type(value)
@@ -390,6 +427,17 @@ def guard_method(value: Any, name: str, method: Any) -> Any:
         if rules is not None and name in rules:
             return _checked(method, rules[name], isinstance(value, type))
     return method
+
+
+def _refuse_private(value: Any, name: str) -> None:
+    cls = value if isinstance(value, type) else type(value)
+    for each in cls.__mro__:
+        if (getattr(each, "__module__", ""), getattr(each, "__qualname__", "")) in \
+                _PRIVATE_WITHHELD:
+            raise SecurityViolation(
+                f"{each.__qualname__}.{name} is not offered: its private methods send text "
+                "to another interpreter as it is. Its public methods are offered"
+            )
 
 
 def _checked(method: Any, rule: _Rule, unbound: bool) -> Callable[..., Any]:
@@ -459,7 +507,13 @@ def _cyclotomic(original: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _whole(where: str, value: object) -> None:
-    if value is not None and not (isinstance(value, int) or type(value).__name__ == "Integer"):
+    # by the class itself, not its name: a class caller code calls `Integer`
+    # prints what it likes (review of #372)
+    kind = type(value)
+    if value is not None and not (
+        kind in (int, bool)
+        or (kind.__module__, kind.__qualname__) == ("sage.rings.integer", "Integer")
+    ):
         raise SecurityViolation(
             f"{where} must be a whole number, not {str(value)[:40]!r}: SageMath writes "
             "it into the PARI command it runs"

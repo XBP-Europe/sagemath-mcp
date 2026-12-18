@@ -81,9 +81,15 @@ def test_the_gap_program_names_its_refusals() -> None:
     assert "IsInputStream" in program  # a stream is read, not judged as a path
     # every helper a guard calls is taken when the program runs, before GAP
     # text could rebind it (final review of #370)
-    body = program.split("guard := function", 1)[1]
-    for helper in ("CallFuncList(original", "Error(n", "IsInputStream(", "StartsWith(path"):
-        assert helper not in body.split("for name in RecNames", 1)[0]
+    body = program.split("guard := function", 1)[1].split("for name in RecNames", 1)[0]
+    for helper in ("CallFuncList(", "Error(", "IsInputStream(", "StartsWith(", "Length("):
+        assert helper not in body
+    # and only kernel functions and filters, which no method can redirect
+    # (review of #373)
+    head = program.split("guard := function", 1)[0]
+    for operation in ("PositionSublist(", "ForAny(", "StartsWith(path", "Concatenation(root"):
+        assert operation not in head
+    assert "POSITION_SUBSTRING" in head and "LEN_LIST" in head and "APPEND_LIST_INTR" in head
 
 
 def test_confine_maxima_evaluates_the_program_in_ecl() -> None:

@@ -545,17 +545,28 @@ def _singular_options(original: Callable[..., Any]) -> Callable[..., Any]:
     return _groebner_basis_singular_raw
 
 
-def _dokchitser_number(original: Callable[..., Any]) -> Callable[..., Any]:
-    def method(self: Any, *args: Any, **kwds: Any) -> Any:
-        # every value, not only strings: Sage writes `str()` of a symbolic one
-        # into gp as it is (final review of #372); a name (taylor_series' var)
-        # is gp's own variable
-        for value in _each([*args, *kwds.values()]):
-            if value is not None and not (isinstance(value, str) and value.isidentifier()):
-                check_text("An L-series argument", value, NUMBER)
-        return original(self, *args, **kwds)
+def _dokchitser_number(*raw: tuple[int, str]) -> _Wrap:
+    """A string argument reaches gp as text; so does any value in the *raw*
+    positions, which Sage writes into gp as `str()` of it (final review of
+    #372: `check_functional_equation(function('f')(2))` sent `checkfeq(f(2))`).
+    The point itself (`s`, `a`) is converted to a complex number first, so
+    `L(zeta(3))` and `L(AA(2).sqrt())` stay offered."""
 
-    return method
+    def wrap(original: Callable[..., Any]) -> Callable[..., Any]:
+        def method(self: Any, *args: Any, **kwds: Any) -> Any:
+            for value in (*args, *kwds.values()):
+                if isinstance(value, str) and not value.isidentifier():
+                    check_text("An L-series argument", value, NUMBER)
+            for index, name in raw:
+                value = _argument(args, kwds, index, name)
+                if value is not None and not isinstance(value, str):
+                    for item in _each(value):
+                        check_text("An L-series argument", item, NUMBER)
+            return original(self, *args, **kwds)
+
+        return method
+
+    return wrap
 
 
 def _dokchitser_limits(original: Callable[..., Any]) -> Callable[..., Any]:
@@ -566,10 +577,12 @@ def _dokchitser_limits(original: Callable[..., Any]) -> Callable[..., Any]:
 
     def init_coeffs(self: Any, v: Any, *args: Any, **kwds: Any) -> Any:
         given: tuple[Any, ...] = (v, *args)
+        named = kwds
         if isinstance(v, tuple) and _argument(given, kwds, 2, "w") is None:
-            given = v  # Sage unpacks it into all six
+            # Sage unpacks it into all six, over any keyword given beside it
+            given, named = v, {}
         for index, name in ((4, "max_imaginary_part"), (5, "max_asymp_coeffs")):
-            value = _argument(given, kwds, index, name)
+            value = _argument(given, named, index, name)
             if value is not None:
                 check_text("An L-series limit", value, NUMBER)
         return original(self, v, *args, **kwds)
@@ -609,13 +622,13 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
     ("sage.rings.polynomial.multi_polynomial_ideal", "MPolynomialIdeal",
      "_groebner_basis_singular_raw", _singular_options),
     ("sage.lfunctions.dokchitser", "Dokchitser", "__call__",
-     _dokchitser_number),
+     _dokchitser_number((1, "c"))),
     ("sage.lfunctions.dokchitser", "Dokchitser", "derivative",
-     _dokchitser_number),
+     _dokchitser_number((1, "k"))),
     ("sage.lfunctions.dokchitser", "Dokchitser", "taylor_series",
-     _dokchitser_number),
+     _dokchitser_number((1, "k"))),
     ("sage.lfunctions.dokchitser", "Dokchitser", "check_functional_equation",
-     _dokchitser_number),
+     _dokchitser_number((0, "T"))),
     ("sage.lfunctions.dokchitser", "Dokchitser", "init_coeffs", _dokchitser_limits),
     ("sage.lfunctions.dokchitser", "Dokchitser", "gp", _dokchitser_gp),
 )

@@ -1851,6 +1851,9 @@ _PASTED_ARGUMENTS = {
     "L.init_coeffs([1, 0, 1], max_imaginary_part='0;b')": "An L-series limit written as '0;b'",
     "L = ModularForms(1, 12).0.symsquare_lseries(); "
     "L.init_coeffs(([1, 0, 1], 1, None, '', 0, '40;b'))": "An L-series limit written as '40;b'",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); "
+    "L.init_coeffs(([1, 0, 1], 1, None, '', '0;b', 40), max_imaginary_part=0)":
+        "An L-series limit written as '0;b'",
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.conductor = '1;b'; copy(L)":
         "An L-series parameter written as '1;b'",
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.check_functional_equation(function('f')(2))":
@@ -1944,6 +1947,10 @@ async def test_arguments_written_as_source_still_work():
         "ModularForms(1, 12).0.symsquare_lseries().num_coeffs() > 0": "True",
         "copy(ModularForms(1, 12).0.symsquare_lseries()).conductor": "1",
         "round(ModularForms(1, 12).0.symsquare_lseries()(RealField(53)(13)), 6)": "0.805875",
+        # a symbolic or algebraic point, converted to a complex number before
+        # gp sees it (review of #373)
+        "ModularForms(1, 12).0.symsquare_lseries()(zeta(3)).real().n(20)": "-11.266",
+        "ModularForms(1, 12).0.symsquare_lseries()(AA(2).sqrt()).real().n(20)": "-10.055",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",
@@ -2110,7 +2117,6 @@ from sagemath_mcp._sage_worker import _build_namespace
 # A file in GAP's user root (~/.gap), which Sage names to GAP whether or not
 # it exists; made before GAP starts, removed by the test.
 user_root = os.path.expanduser("~/.gap")
-made_user_root = not os.path.isdir(user_root)
 os.makedirs(user_root, exist_ok=True)
 user_file = "sagemcp-user-root-" + uuid.uuid4().hex + ".g"
 with open(os.path.join(user_root, user_file), "w") as handle:
@@ -2239,7 +2245,6 @@ out["kernel_extension_entry"] = gap_attempt(
     'StartsWith(NameFunction(LoadKernelExtension), "%s")' % interpreters.GAP_GUARD_PREFIX)
 out["user_root_read"] = gap_attempt('READ_GAP_ROOT("%s")' % user_file)
 out["user_root_ran"] = str(libgap.eval('IsBoundGlobal("sagemcp_user_root_read")'))
-out["user_root"] = [user_root, user_file, made_user_root]
 
 
 def rebound(name, replacement, then):
@@ -2259,10 +2264,17 @@ def rebound(name, replacement, then):
 # does nothing
 out["rebound_call"] = rebound(
     "CallFuncList", 'function(f, a) ASS_GVAR("sagemcp_raw", f); return 0; end',
-    "LIST_DIR(GAPInfo.RootPaths[Length(GAPInfo.RootPaths)])")
+    "LIST_DIR(First(Reversed(GAPInfo.RootPaths), IsDirectoryPath))")
 out["raw_kept"] = str(libgap.eval('IsBoundGlobal("sagemcp_raw")'))
 out["rebound_error"] = rebound(
     "Error", "function(arg) end", 'IsString(StringFile("/etc/hostname"))')
+# a method that finds no ".." anywhere, on the operation a guard once called
+# (review of #373); last, because a method cannot be taken back
+libgap.eval('InstallOtherMethod(PositionSublist, [IsString, IsString], SUM_FLAGS, '
+            'function(a, b) return fail; end)')
+out["method_redirect"] = gap_attempt(
+    'IsString(StringFile(Concatenation(First(Reversed(GAPInfo.RootPaths), IsDirectoryPath), '
+    '"../../../../../../../../etc/hostname")))')
 print(json.dumps(out))
 """
 
@@ -2336,6 +2348,19 @@ print(json.dumps(out))
 """
 
 
+def _remove_user_root_probes() -> None:
+    """The files the probe put in GAP's user root, and the directory if that
+    leaves it empty, whether or not the probe finished."""
+    import contextlib
+    import glob
+    import os
+
+    for leftover in glob.glob(os.path.expanduser("~/.gap/sagemcp-user-root-*.g")):
+        os.unlink(leftover)
+    with contextlib.suppress(OSError):  # not there, or not empty: someone's own
+        os.rmdir(os.path.expanduser("~/.gap"))
+
+
 @requires_sage
 def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     """Item 127: Maxima and GAP run inside the worker and do what text tells
@@ -2344,16 +2369,18 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     name, never by calling what was refused; in a fresh interpreter, because
     the confinement cannot be undone. Before the fix `parse_string("?foo")`
     parsed to the Lisp symbol `foo` and `NameFunction(Exec)` was `Exec`."""
-    import os
     import subprocess
     import sys
 
     from sagemath_mcp._artifacts import IS_PASSAGEMATH
 
-    probe = subprocess.run(
-        [sys.executable, "-c", _CONFINEMENT_PROBE],
-        capture_output=True, text=True, timeout=900,
-    )
+    try:
+        probe = subprocess.run(
+            [sys.executable, "-c", _CONFINEMENT_PROBE],
+            capture_output=True, text=True, timeout=900,
+        )
+    finally:
+        _remove_user_root_probes()
     assert probe.returncode == 0, probe.stderr[-3000:]
     out = json.loads(probe.stdout.strip().splitlines()[-1])
     assert out["unmarked"] == []
@@ -2391,16 +2418,15 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert out["gap_kernel_extension"] == "ran: false"
     assert out["gap_read_stream"] == "ran: true"
     assert out["gap_eval_string"] == "ran: 42"
-    user_root, user_file, made_user_root = out["user_root"]
-    os.unlink(os.path.join(user_root, user_file))
-    if made_user_root:
-        os.rmdir(user_root)
     # final review of #370
     assert out["kernel_extension_entry"] == "ran: true"
     assert out["user_root_read"] == "ran: false" and out["user_root_ran"] == "false"
-    assert out["rebound_call"].startswith("ran: [")  # the listing, through the guard's own
+    # the listing (or fail where a root is missing), through the guard's own
+    # call, not the 0 of the rebound CallFuncList
+    assert out["rebound_call"] != "ran: 0" and out["rebound_call"].startswith("ran: ")
     assert out["raw_kept"] == "false"
     assert "is not offered here outside GAP's and Sage's own files" in out["rebound_error"]
+    assert "is not offered here outside GAP's and Sage's own files" in out["method_redirect"]
     assert out["math"] == [
         "_K2*cos(x) + _K1*sin(x)",
         "[y(x) == _C + log(x), y(x) == _C*e^x]",

@@ -8186,7 +8186,12 @@ or turn a refusal into nothing (shown with both: the raw primitive was kept,
 and `StringFile("/etc/hostname")` read the file); and `READ_GAP_ROOT` went to
 the kernel, which searches GAP's user root too (it ran a file planted there).
 The helpers are now taken when the program runs, and a root-relative name is
-read from the first trusted root that has it. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
+read from the first trusted root that has it. The follow-up's own review
+added that a captured operation can still be redirected by a method
+(`InstallOtherMethod(PositionSublist, ...)` that finds no `..` let
+`StringFile` climb out to `/etc/hostname`): the guards now use only kernel
+functions and type filters (`POSITION_SUBSTRING`, `LEN_LIST`,
+`APPEND_LIST_INTR`, `IsString`) and call the primitive directly. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
 Runtime only, so corpus verdicts do not move.
 
 ### How to verify
@@ -8513,7 +8518,11 @@ class on every route; the parameters `gp()` writes into a new gp
 `copy` starts one, now checked where gp is given them; and a symbolic value
 in a numeric argument (`check_functional_equation(function('f')(2))` sent
 `checkfeq(f(2))`), now judged like a string, as is each coefficient of a
-list.
+list. Its own review found that this judged the point too, which Sage turns
+into a complex number before gp sees it, refusing `L(zeta(3))` and
+`L(AA(2).sqrt())`: now only the arguments Sage writes as they are (`c`, `k`,
+`T`) are judged whatever their type; and that a keyword beside the tuple
+`init_coeffs` unpacks hid the tuple's own limit, which Sage writes over it.
 
 ### Status
 

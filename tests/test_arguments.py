@@ -356,13 +356,21 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     assert dok.__call__(L, 2) == "__call__" and dok.taylor_series(L, 0, 3, "z") == "taylor_series"
     with pytest.raises(SecurityViolation, match="An L-series argument"):
         dok.derivative(L, "1;b")
-    # final review of #372: every value of a numeric argument, not only strings
+    # final review of #372: any value Sage writes into gp as its text, not
+    # only strings; the point itself becomes a complex number first, so a
+    # symbolic point (`L(zeta(3))`) stays offered (review of #373)
     symbolic = type("Expression", (), {"__str__": lambda self: "f(2)"})
     symbolic.__module__ = "sage.symbolic.expression"
     with pytest.raises(SecurityViolation, match="An L-series argument written as 'f\\(2\\)'"):
         dok.check_functional_equation(L, symbolic())
     with pytest.raises(SecurityViolation, match="An L-series argument"):
-        dok.__call__(L, [1, symbolic()])
+        dok.check_functional_equation(L, T=[1, symbolic()])
+    for method, args in ((dok.__call__, (1, symbolic())), (dok.derivative, (1, symbolic())),
+                         (dok.taylor_series, (0, symbolic()))):
+        with pytest.raises(SecurityViolation, match="An L-series argument"):
+            method(L, *args)
+    assert dok.__call__(L, symbolic()) == "__call__"  # the point: converted first
+    assert dok.taylor_series(L, symbolic(), 6, "z") == "taylor_series"
     assert dok.__call__(L, 1.5, None) == "__call__"
     # the two limits init_coeffs writes into gp, on every route, inside the
     # tuple it unpacks too
@@ -373,6 +381,9 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
         dok.init_coeffs(L, [1, 2], max_imaginary_part="0;b")
     with pytest.raises(SecurityViolation, match="An L-series limit written as '40;b'"):
         dok.init_coeffs(L, ([1, 2], 1, None, "", 0, "40;b"))
+    # a keyword beside the tuple, which Sage's unpacking overwrites (review of #373)
+    with pytest.raises(SecurityViolation, match="An L-series limit written as '0;b'"):
+        dok.init_coeffs(L, ([1, 2], 1, None, "", "0;b", 40), max_imaginary_part=0)
     # what gp() writes into a new gp: Sage's values pass, a caller's text not
     for name, value in (("prec", 53), ("conductor", 1), ("gammaV", [0, 1, -10]),
                         ("weight", 23), ("eps", 1), ("poles", []),

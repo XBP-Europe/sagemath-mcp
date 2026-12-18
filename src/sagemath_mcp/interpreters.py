@@ -297,15 +297,25 @@ _MAXIMA_PROGRAM = r"""
 # Called with the list of names; rebinds each bound, non-constant one to a
 # function that raises, named so a test can see it without calling it.
 _GAP_PROGRAM = r"""function(names, guarded, extra)
-  local refused, name, roots, user, inside, relative, guard, original, call, error, length,
-        is_string, is_stream, position, for_any, starts, readable, raw_read, joined;
-  # Taken now: GAP text may rebind any global a guard would look up when it
-  # runs (a CallFuncList that kept the primitive it is handed, an Error that
-  # did nothing).
-  call := CallFuncList; error := Error; length := Length; is_string := IsString;
-  is_stream := IsInputStream; position := PositionSublist; for_any := ForAny;
-  starts := StartsWith; readable := IsReadableFile; raw_read := READ;
-  joined := Concatenation;
+  local refused, name, roots, user, inside, relative, starts, joined, guard, original, error,
+        is_string, is_stream, readable, raw_read, position, length, append;
+  # Taken now, and only kernel functions and type filters: GAP text may rebind
+  # a global a guard would look up when it runs, or install a method on an
+  # operation it would call (a CallFuncList that kept the primitive it was
+  # handed, an Error that did nothing, a PositionSublist that found no "..").
+  error := Error; is_string := IsString; is_stream := IsInputStream;
+  readable := IsReadableFile; raw_read := READ; position := POSITION_SUBSTRING;
+  length := LEN_LIST; append := APPEND_LIST_INTR;
+  starts := function(text, prefix)
+    return length(prefix) <= length(text) and text{[1..length(prefix)]} = prefix;
+  end;
+  joined := function(first, second)
+    local text;
+    text := "";
+    append(text, first);
+    append(text, second);
+    return text;
+  end;
   refused := [];
   user := fail;
   if IsBound(GAPInfo.UserGapRoot) then
@@ -313,11 +323,19 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
   fi;
   roots := Filtered(Concatenation(GAPInfo.RootPaths, extra), root -> root <> user);
   inside := function(path)
-    return is_string(path) and position(path, "..") = fail
-           and for_any(roots, root -> starts(path, root));
+    local root;
+    if not is_string(path) or position(path, "..", 0) <> fail then
+      return false;
+    fi;
+    for root in roots do
+      if starts(path, root) then
+        return true;
+      fi;
+    od;
+    return false;
   end;
   relative := function(path)
-    return is_string(path) and position(path, "..") = fail
+    return is_string(path) and position(path, "..", 0) = fail
            and not starts(path, "/") and not starts(path, "~");
   end;
   guard := function(n, original, kind)
@@ -325,22 +343,27 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
     absent := kind = "absent";
     is_relative := kind = "relative";
     guarded_call := function(arg)
-      local root;
+      local root, path, found;
       if absent then
         return false;
-      elif is_relative then
-        if length(arg) > 0 and relative(arg[1]) then
-          # read from the first of GAP's roots that has it, as the kernel
-          # would, but not from the user root
-          for root in roots do
-            if readable(joined(root, arg[1])) then
-              return raw_read(joined(root, arg[1]));
-            fi;
-          od;
-          return false;
+      fi;
+      if length(arg) = 1 then
+        path := arg[1];
+        if is_relative then
+          if relative(path) then
+            # read from the first of GAP's roots that has it, as the kernel
+            # would, but not from the user root
+            for root in roots do
+              found := joined(root, path);
+              if readable(found) and inside(found) then
+                return raw_read(found);
+              fi;
+            od;
+            return false;
+          fi;
+        elif inside(path) or is_stream(path) then
+          return original(path);
         fi;
-      elif length(arg) > 0 and (inside(arg[1]) or is_stream(arg[1])) then
-        return call(original, arg);
       fi;
       return error(n, " is not offered here outside GAP's and Sage's own files");
     end;

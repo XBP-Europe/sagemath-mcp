@@ -36,10 +36,15 @@ def test_the_lists_hold_plain_names_once() -> None:
     # library functions that print to string streams are left alone; reads
     # are guarded, not refused
     assert not {"PrintTo", "AppendTo", "LogTo", "OutputTextFile", "Read", "READ"} & set(gap)
-    assert {"ACTIVATE_PROFILING", "IS_LOADABLE_DYN", "ContentsLVars"} <= set(gap)
-    reads = interpreters.GAP_GUARDED_READS
-    assert set(reads) == {"INPUT_TEXT_FILE", "READ", "READ_AS_FUNC", "LIST_DIR"}
-    assert not set(reads) & set(gap)
+    assert {"ACTIVATE_PROFILING", "ContentsLVars"} <= set(gap)
+    # kernel modules load from GAP's roots, as packages keep them (third review
+    # of #370): refusing the probe made LoadPackage fail instead of skipping
+    guarded = interpreters.GAP_GUARDED
+    assert guarded == {
+        "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
+        "LOAD_DYN": "path", "IS_LOADABLE_DYN": "probe", "READ_GAP_ROOT": "relative",
+    }
+    assert not set(guarded) & set(gap)
 
 
 def test_the_maxima_program_names_every_symbol_in_maximas_package() -> None:
@@ -52,6 +57,8 @@ def test_the_maxima_program_names_every_symbol_in_maximas_package() -> None:
         assert f'"{name}"' in program
     # trust follows the file the parser reads, inside Maxima's installation
     assert "maxima::*parse-stream*" in program and "maxima::*maxima-sharedir*" in program
+    # loads search the lists as they were, not as a caller set them
+    assert "maxima::*sagemcp-search*" in program
     # Maxima declares `name` special: no Lisp variable may be called that
     assert not re.search(r"\((?:let\*?\s*\(\(|lambda\s*\()name\b", program)
     # the parser's door to Lisp, and the loaders
@@ -65,8 +72,10 @@ def test_the_gap_program_names_its_refusals() -> None:
     assert "@" not in program
     assert f'"{interpreters.GAP_REFUSAL_PREFIX}"' in program
     assert f'"{interpreters.GAP_GUARD_PREFIX}"' in program
-    assert "GAPInfo.RootPaths" in program
+    assert "GAPInfo.RootPaths" in program and "GAPInfo.UserGapRoot" in program
     assert program.startswith("function(names, guarded, extra)") and program.endswith("end")
+    for kind in set(interpreters.GAP_GUARDED.values()):
+        assert f'"{kind}"' in program or kind == "path"
 
 
 def test_confine_maxima_evaluates_the_program_in_ecl() -> None:
@@ -79,12 +88,12 @@ def test_confine_maxima_evaluates_the_program_in_ecl() -> None:
 class _Gap:
     def __init__(self) -> None:
         self.programs: list[str] = []
-        self.calls: list[list[str]] = []
+        self.calls: list[list[Any]] = []
 
     def eval(self, program: str) -> Any:
         self.programs.append(program)
 
-        def call(names: list[str], guarded: list[str], extra: list[str]) -> list[str]:
+        def call(names: list[str], guarded: dict[str, str], extra: list[str]) -> list[str]:
             self.calls.append([names, guarded, extra])
             return names[:2]
 
@@ -96,7 +105,7 @@ def test_confine_gap_rebinds_the_refused_names() -> None:
     assert interpreters.confine_gap(gap, ["/sage/gap/"]) == list(interpreters.GAP_REFUSED[:2])
     assert gap.programs == [interpreters.gap_program()]
     assert gap.calls == [
-        [list(interpreters.GAP_REFUSED), list(interpreters.GAP_GUARDED_READS), ["/sage/gap/"]]
+        [list(interpreters.GAP_REFUSED), dict(interpreters.GAP_GUARDED), ["/sage/gap/"]]
     ]
 
 
@@ -114,7 +123,7 @@ def test_install_confines_gap_and_registers_maxima(monkeypatch: pytest.MonkeyPat
     interpreters.install()
     assert registered == [("sage.interfaces.maxima_lib", interpreters.confine_maxima)]
     assert gap.calls == [
-        [list(interpreters.GAP_REFUSED), list(interpreters.GAP_GUARDED_READS), ["/sage/gap/"]]
+        [list(interpreters.GAP_REFUSED), dict(interpreters.GAP_GUARDED), ["/sage/gap/"]]
     ]
 
 

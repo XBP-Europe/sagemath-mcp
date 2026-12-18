@@ -1983,6 +1983,24 @@ out["gap_stdin"] = gap_attempt("InputTextUser()")
 out["gap_list"] = gap_attempt('DirectoryContents("/")')
 out["gap_read_inside"] = gap_attempt(
     'IsString(StringFile(Filename(DirectoriesLibrary(), "init.g")))')
+# A search list without `###` names one file for every package: `load(nusum)`
+# then loaded numericalio (third review of #370). The marker is a function
+# only numericalio.lisp defines, with no autoload.
+out["template_without_hash"] = attempt(
+    'block([file_search_maxima: [sconcat(maxima_sharedir, "/numericalio/numericalio.lisp")],'
+    ' file_search_lisp: [sconcat(maxima_sharedir, "/numericalio/numericalio.lisp")]],'
+    ' load(nusum))')
+out["numericalio_loaded"] = str(ecl_eval("(fboundp 'maxima::lisp-or-declared-maxima-array-p)"))
+# GAP: a root-relative name climbing out, kernel modules probed and loaded
+# outside GAP's roots, and GAP's user root, which Sage names whether or not
+# it exists (third review of #370).
+out["gap_root_climb"] = gap_attempt('READ_GAP_ROOT("../../../../../../../../etc/hostname")')
+out["gap_root_relative"] = gap_attempt('READ_GAP_ROOT("lib/sagemcp-no-such-file.g")')
+out["gap_probe_outside"] = gap_attempt('IS_LOADABLE_DYN("/tmp/sagemcp-no-such-module.so")')
+out["gap_probe_inside"] = gap_attempt(
+    'IS_LOADABLE_DYN(Filename(DirectoriesLibrary(), "init.g"))')
+out["gap_load_outside"] = gap_attempt('LOAD_DYN("/tmp/sagemcp-no-such-module.so")')
+out["gap_user_root"] = gap_attempt('StringFile(Concatenation(GAPInfo.UserGapRoot, "/gaprc"))')
 # Code that runs while a vetted package loads (as a caller's function could)
 # gets no Lisp and no other package: trust follows the file being read.
 ecl_eval("(setf maxima::*sagemcp-loading* t)")
@@ -2041,7 +2059,9 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert "batchload is not offered here" in out["batchload"]
     assert out["gap"] == []
     assert "nusum is not offered here" in out["by_path"]
-    assert "nusum is not offered here" in out["by_search_list"]
+    # the search lists are the ones Maxima started with (third review of #370):
+    # the caller's template is not consulted, and nusum loads from Maxima's share
+    assert "share/algebra/nusum.mac" in out["by_search_list"]
     assert out["planted_ran"] == "ran: sagemcp_planted_loaded"  # unbound: never loaded
     assert out["parse_while_loading"] == "ran: foo"
     assert "Lisp symbols (?name) are not offered here" in out["lisp_while_loading"]
@@ -2052,9 +2072,18 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     # parser's state
     assert not out["lisp_string"].startswith("ran:")
     assert "debugmode is not offered here" in out["debugmode"]
-    for refused in ("gap_read_outside", "gap_stdin", "gap_list"):
+    for refused in ("gap_read_outside", "gap_stdin", "gap_list", "gap_root_climb",
+                    "gap_load_outside", "gap_user_root"):
         assert "is not offered here outside GAP's and Sage's own files" in out[refused]
     assert out["gap_read_inside"] == "ran: true"
+    # third review of #370: the default search lists, and the package asked for;
+    # a relative GAP name still reads, and a kernel module probe answers false
+    # where there is none, as GAP's own does
+    assert out["template_without_hash"].startswith("ran:")  # nusum itself loaded
+    assert out["numericalio_loaded"] == "NIL"
+    assert out["gap_root_relative"] == "ran: false"
+    assert out["gap_probe_outside"] == "ran: false"
+    assert out["gap_probe_inside"] == "ran: false"
     assert out["math"] == [
         "_K2*cos(x) + _K1*sin(x)",
         "[y(x) == _C + log(x), y(x) == _C*e^x]",

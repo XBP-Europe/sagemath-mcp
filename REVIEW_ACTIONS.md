@@ -8112,9 +8112,10 @@ is the refusal.
   (which `parse_string` autoloads) loads without `opena`, `openw` and `openr`,
   and `dynamics` without `plotdf`.
 - GAP: the kernel primitives that start a process, write a file, change the
-  directory, load compiled code (`LOAD_DYN`, `IS_LOADABLE_DYN`), run the line
-  profiler (which opens its file, or `gzip >` in a shell) or end GAP are
-  rebound to a function that raises. The library functions above them call
+  directory, load a static module, run the line profiler (which opens its
+  file, or `gzip >` in a shell) or end GAP are rebound to a function that
+  raises; kernel modules (`LOAD_DYN`, `IS_LOADABLE_DYN`) load only from inside
+  GAP's roots. The library functions above them call
   them by name, so printing into a string stream still works: refusing
   `PrintTo` itself crashed GAP, which prints its own errors through it. The
   primitives that read a file or list a directory by name keep working inside
@@ -8148,8 +8149,23 @@ standard input (now its assignment refuses any value but `false`, and
 listed any directory and opened `*stdin*` (`StringFile("/etc/hostname")`
 returned the host name); GAP's line profiler and `IS_LOADABLE_DYN` were not
 refused; and `?"name"`, the third spelling of the Lisp escape, was not
-wrapped, although in Maxima 5.49 it reads as a plain string. A refusal is the interpreter's own error, which Sage raises in
-the caller's call. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
+wrapped, although in Maxima 5.49 it reads as a plain string.
+
+Its third round found three more, each checked on the second version with
+inert input and fixed: `READ_GAP_ROOT`, which joins its argument to each root
+path, read and ran any file through `..`
+(`READ_GAP_ROOT("../../../../../../../../etc/hostname")` evaluated the host
+name as a GAP variable); refusing `IS_LOADABLE_DYN` and `LOAD_DYN` made
+`LoadPackage` fail with an error for a package with a kernel extension, where
+GAP skips one whose extension is missing; and `load` searched the live
+`file_search_maxima` and `file_search_lisp`, which a caller can set. Now
+`READ_GAP_ROOT` takes only a relative name that does not climb out, kernel
+modules load from inside GAP's roots (outside them `IS_LOADABLE_DYN` answers
+false, as for a module that is not there), GAP's user root (`~/.gap`, which
+Sage names whether or not it exists, and which may lie where the worker can
+write) is not among the trusted roots, and `load` searches the lists Maxima
+started with and accepts only the file of the package asked for. A refusal is
+the interpreter's own error, which Sage raises in the caller's call. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
 Runtime only, so corpus verdicts do not move.
 
 ### How to verify
@@ -8161,9 +8177,11 @@ namespace in a fresh interpreter and checks every refusal by its marker or its
 GAP function name, never by calling what was refused: `?foo`, `load(numericalio)`
 and `batchload` are refused, a planted `nusum.mac` loads neither by path nor
 through an extended search list, code running while a package loads gets
-neither `?name` nor `numericalio`, `debugmode: true` is refused, and GAP
-refuses to read `/etc/hostname`, list `/` or open `*stdin*` while it reads its
-own library, while `desolve` (with `contrib_ode`),
+neither `?name` nor `numericalio`, a search list without `###` loads nusum
+itself and not numericalio, `debugmode: true` is refused, GAP refuses to read
+`/etc/hostname` (directly or through `READ_GAP_ROOT` and `..`), list `/`, open
+`*stdin*`, read its user root or load a module outside its roots, while it
+reads its own library and probes a module inside them, and `desolve` (with `contrib_ode`),
 `desolve_rk4`, `solve_ineq`, an infinite sum, `nusum`, `legendre_p`,
 `sposition`, `SmallGroup`, `TransitiveGroup`, a character table, `PGL(2, 7)`
 and `PSL(2, 13)`'s Hurwitz-curve module (which reads Sage's GAP files) still
@@ -8172,4 +8190,4 @@ fingerprint is unchanged.
 
 ### Status
 
-Fixed 2026-12-18.
+Fixed 2026-12-18; third review of #370 fixed 2026-12-18.

@@ -38,10 +38,11 @@ route nobody has found yet -- what it calls is the refusal:
   `LogTo`, `OutputTextFile`) call those by name, so printing to a string
   stream still works; refusing `PrintTo` itself would refuse GAP's own
   printing. The line profiler (which opens its file, or `gzip >` in a shell)
-  and `IS_LOADABLE_DYN` are refused too. Reading stays inside GAP's root
+  is refused too. Reading and loading kernel modules stay inside GAP's root
   paths, where its library reads its data on first use (`SmallGroup`,
-  `TransitiveGroup`), and Sage's own GAP files (`GAP_GUARDED_READS`): not the
-  home directory, and not `*stdin*`, which is the worker's protocol. Those
+  `TransitiveGroup`) and packages keep their kernel extensions, and Sage's own
+  GAP files (`GAP_GUARDED`): not the home directory, not GAP's user root, and
+  not `*stdin*`, which is the worker's protocol. Those
   guards keep the primitives they replace in closures, so what reads a
   closure's variables (`ContentsLVars`, `ENVI_FUNC`, `BindingsOfClosure`) is
   refused.
@@ -125,19 +126,29 @@ GAP_REFUSED: tuple[str, ...] = (
     "PRINT_TO", "APPEND_TO", "LOG_TO", "INPUT_LOG_TO", "OUTPUT_LOG_TO", "OUTPUT_TEXT_FILE",
     "WRITE_STRING_FILE_NC", "CreateDir", "RemoveDir", "RemoveFile", "SaveWorkspace",
     "SetAlnuthExternalExecutablePermanently", "RestoreAlnuthExternalExecutablePermanently",
-    "GAP_chdir", "LOAD_DYN", "LOAD_STAT", "QUIT_GAP", "FORCE_QUIT_GAP", "GAP_EXIT_CODE",
+    "GAP_chdir", "LOAD_STAT", "QUIT_GAP", "FORCE_QUIT_GAP", "GAP_EXIT_CODE",
     # the line profiler writes its file with fopen, or through `gzip >` in a
-    # shell for a name ending in .gz; IS_LOADABLE_DYN dlopens a path
-    "ACTIVATE_PROFILING", "IS_LOADABLE_DYN",
+    # shell for a name ending in .gz
+    "ACTIVATE_PROFILING",
     # what reads a closure's variables: the read guards below keep the
     # primitives they replace in closures
     "ContentsLVars", "ENVI_FUNC", "BindingsOfClosure",
 )
-# GAP's kernel primitives that read a file or list a directory, given its
-# name: they keep reading inside GAP's root paths (its library, packages and
-# data, which it reads on first use) and Sage's own GAP files, and nothing
-# else -- not the home directory, not `*stdin*`, the worker's protocol.
-GAP_GUARDED_READS: tuple[str, ...] = ("INPUT_TEXT_FILE", "READ", "READ_AS_FUNC", "LIST_DIR")
+# GAP's kernel primitives that read a file, list a directory or load a kernel
+# module, given its name: they keep working inside GAP's root paths (its
+# library, packages and data, which it reads on first use) and Sage's own GAP
+# files, and nothing else -- not the home directory, not `*stdin*`, the
+# worker's protocol. A "path" outside is refused; a "probe" outside answers
+# false, as for a module that is not there, so a package whose kernel
+# extension is missing is skipped as GAP skips it (`IsKernelExtensionAvailable`
+# asks `IS_LOADABLE_DYN`); a "relative" name (`READ_GAP_ROOT`, which joins it
+# to each root path) may not climb out with `..` or start at `/` or `~`. GAP's
+# user root (`~/.gap`) is not among the roots: Sage names it whether or not it
+# exists, and it may lie where the worker can write.
+GAP_GUARDED: dict[str, str] = {
+    "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
+    "LOAD_DYN": "path", "IS_LOADABLE_DYN": "probe", "READ_GAP_ROOT": "relative",
+}
 
 GAP_REFUSAL_PREFIX = "sagemcp_refused_"
 GAP_GUARD_PREFIX = "sagemcp_guarded_"
@@ -192,6 +203,9 @@ _MAXIMA_PROGRAM = r"""
  (defun maxima::sagemcp-installed-p (sagemcp-path)
    (let ((sagemcp-true (ignore-errors (probe-file sagemcp-path))))
      (and sagemcp-true (eql 0 (search maxima::*sagemcp-root* (namestring sagemcp-true))))))
+ (defparameter maxima::*sagemcp-search*
+   (mapcar (lambda (sagemcp-list) (cons sagemcp-list (symbol-value sagemcp-list)))
+           '(maxima::$file_search_maxima maxima::$file_search_lisp)))
  (defun maxima::sagemcp-resolve (sagemcp-file sagemcp-lists)
    (let ((sagemcp-text (maxima::sagemcp-text sagemcp-file)))
      (and (not (search ".." sagemcp-text))
@@ -204,8 +218,15 @@ _MAXIMA_PROGRAM = r"""
                   :test #'string=)
           (let ((sagemcp-found
                   (ignore-errors
-                   (maxima::$file_search1 sagemcp-text (cons '(maxima::mlist) sagemcp-lists)))))
+                   (maxima::$file_search
+                    sagemcp-text
+                    (apply #'maxima::$append
+                           (mapcar (lambda (sagemcp-list)
+                                     (cdr (assoc sagemcp-list maxima::*sagemcp-search*)))
+                                   sagemcp-lists))))))
             (and (stringp sagemcp-found)
+                 (string= (maxima::sagemcp-package sagemcp-found)
+                          (maxima::sagemcp-package sagemcp-file))
                  (maxima::sagemcp-installed-p sagemcp-found)
                  sagemcp-found)))))
  (defun maxima::sagemcp-vetted (sagemcp-original sagemcp-lists)
@@ -267,17 +288,34 @@ _MAXIMA_PROGRAM = r"""
 # Called with the list of names; rebinds each bound, non-constant one to a
 # function that raises, named so a test can see it without calling it.
 _GAP_PROGRAM = r"""function(names, guarded, extra)
-  local refused, name, roots, inside, guard, original;
+  local refused, name, roots, user, inside, relative, guard, original;
   refused := [];
-  roots := Concatenation(GAPInfo.RootPaths, extra);
+  user := fail;
+  if IsBound(GAPInfo.UserGapRoot) then
+    user := Concatenation(GAPInfo.UserGapRoot, "/");
+  fi;
+  roots := Filtered(Concatenation(GAPInfo.RootPaths, extra), root -> root <> user);
   inside := function(path)
     return IsString(path) and PositionSublist(path, "..") = fail
            and ForAny(roots, root -> StartsWith(path, root));
   end;
-  guard := function(n, original)
+  relative := function(path)
+    return IsString(path) and PositionSublist(path, "..") = fail
+           and not StartsWith(path, "/") and not StartsWith(path, "~");
+  end;
+  guard := function(n, original, kind)
     local guarded_call;
     guarded_call := function(arg)
-      if Length(arg) = 0 or not inside(arg[1]) then
+      local allowed;
+      if kind = "relative" then
+        allowed := Length(arg) > 0 and relative(arg[1]);
+      else
+        allowed := Length(arg) > 0 and inside(arg[1]);
+      fi;
+      if not allowed then
+        if kind = "probe" then
+          return false;
+        fi;
         Error(n, " is not offered here outside GAP's and Sage's own files");
       fi;
       return CallFuncList(original, arg);
@@ -285,13 +323,13 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
     SetNameFunction(guarded_call, Concatenation("@GUARD_PREFIX@", n));
     return guarded_call;
   end;
-  for name in guarded do
+  for name in RecNames(guarded) do
     if IsBoundGlobal(name) and not IsConstantGlobal(name)
        and not StartsWith(NameFunction(ValueGlobal(name)), "@GUARD_PREFIX@") then
       original := ValueGlobal(name);
       MakeReadWriteGlobal(name);
       UnbindGlobal(name);
-      BindGlobal(name, guard(name, original));
+      BindGlobal(name, guard(name, original, guarded.(name)));
     fi;
   od;
   for name in names do
@@ -343,7 +381,7 @@ def confine_gap(gap: Any, extra_roots: list[str]) -> list[str]:
     """Guard GAP's reads and rebind its refused primitives; returns the names
     it refused. *extra_roots* are read like GAP's own (Sage's GAP files)."""
     program = gap.eval(gap_program())
-    refused = program(list(GAP_REFUSED), list(GAP_GUARDED_READS), extra_roots)
+    refused = program(list(GAP_REFUSED), dict(GAP_GUARDED), extra_roots)
     return [str(name) for name in refused]
 
 

@@ -17,8 +17,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so text reaching them by any route cannot use them: Maxima's file, program,
   plot and Lisp functions refuse, `?name` does not parse, and only the
   packages Sage uses load; GAP's kernel primitives for processes, file output,
-  kernel modules, profiling and exit refuse, and GAP reads only its own and
-  Sage's GAP files. The mathematics is unchanged. Present in
+  profiling and exit refuse, and GAP reads files and loads kernel modules only
+  from its own and Sage's GAP files. The mathematics is unchanged. Present in
   every release. `REVIEW_ACTIONS.md` item 127 (critical).
 - **Sage evaluated caller strings as Python with the worker's builtins.**
   Building a multivariate polynomial from a string, `R('a*b')`, runs `eval` in

@@ -220,10 +220,11 @@ def _write_claude_plugin(new_version: str) -> None:
 def _write_doc_pins(new_version: str) -> None:
     """Move the release pinned in the docs' install examples.
 
-    The conda floor (`sagemath-mcp>=0.14.0`) is deliberately not a pin: it names
-    the first release with the fixes for REVIEW_ACTIONS items 112 and 113 (and
-    0.10.1 was the first to run on conda-forge's `sage` without its environment
-    activated), so it moves only when a release must be ruled out.
+    The conda floor (`sagemath-mcp>=0.15.0`) is deliberately not a pin: it names
+    the first release with the fixes for REVIEW_ACTIONS items 114, 116-121, 123
+    and 124 (0.14.0 was the first with items 112 and 113, and 0.10.1 the first to
+    run on conda-forge's `sage` without its environment activated), so it moves
+    only when a release must be ruled out.
     """
     for path in DOC_PIN_PATHS:
         if not path.exists():

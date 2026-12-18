@@ -43,7 +43,8 @@ def test_the_lists_hold_plain_names_once() -> None:
     guarded = interpreters.GAP_GUARDED
     assert guarded == {
         "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
-        "IS_LOADABLE_DYN": "absent", "READ_GAP_ROOT": "relative",
+        "IS_LOADABLE_DYN": "absent", "LoadKernelExtension": "absent",
+        "READ_GAP_ROOT": "relative",
     }
     assert not set(guarded) & set(gap)
 
@@ -78,6 +79,17 @@ def test_the_gap_program_names_its_refusals() -> None:
     for kind in set(interpreters.GAP_GUARDED.values()):
         assert f'"{kind}"' in program or kind == "path"
     assert "IsInputStream" in program  # a stream is read, not judged as a path
+    # every helper a guard calls is taken when the program runs, before GAP
+    # text could rebind it (final review of #370)
+    body = program.split("guard := function", 1)[1].split("for name in RecNames", 1)[0]
+    for helper in ("CallFuncList(", "Error(", "IsInputStream(", "StartsWith(", "Length("):
+        assert helper not in body
+    # and only kernel functions and filters, which no method can redirect
+    # (review of #373)
+    head = program.split("guard := function", 1)[0]
+    for operation in ("PositionSublist(", "ForAny(", "StartsWith(path", "Concatenation(root"):
+        assert operation not in head
+    assert "POSITION_SUBSTRING" in head and "LEN_LIST" in head and "APPEND_LIST_INTR" in head
 
 
 def test_confine_maxima_evaluates_the_program_in_ecl() -> None:

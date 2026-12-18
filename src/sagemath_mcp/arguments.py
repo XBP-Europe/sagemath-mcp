@@ -336,6 +336,9 @@ def _dokchitser_coefficients(
         value = _argument(args, kwds, index, name)
         if isinstance(value, str):
             check_text("An L-series coefficient", value, EXPRESSION)
+        elif isinstance(value, (list, tuple)):  # each written into gp (final review of #372)
+            for item in _each(value):
+                check_text("An L-series coefficient", item, NUMBER)
 
 
 def _dokchitser_growth(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
@@ -542,14 +545,69 @@ def _singular_options(original: Callable[..., Any]) -> Callable[..., Any]:
     return _groebner_basis_singular_raw
 
 
-def _dokchitser_number(original: Callable[..., Any]) -> Callable[..., Any]:
-    def method(self: Any, *args: Any, **kwds: Any) -> Any:
-        for value in (*args, *kwds.values()):
-            if isinstance(value, str) and not value.isidentifier():
-                check_text("An L-series argument", value, NUMBER)
-        return original(self, *args, **kwds)
+def _dokchitser_number(*raw: tuple[int, str]) -> _Wrap:
+    """A string argument reaches gp as text; so does any value in the *raw*
+    positions, which Sage writes into gp as `str()` of it (final review of
+    #372: `check_functional_equation(function('f')(2))` sent `checkfeq(f(2))`).
+    The point itself (`s`, `a`) is converted to a complex number first, so
+    `L(zeta(3))` and `L(AA(2).sqrt())` stay offered."""
 
-    return method
+    def wrap(original: Callable[..., Any]) -> Callable[..., Any]:
+        def method(self: Any, *args: Any, **kwds: Any) -> Any:
+            for value in (*args, *kwds.values()):
+                if isinstance(value, str) and not value.isidentifier():
+                    check_text("An L-series argument", value, NUMBER)
+            for index, name in raw:
+                value = _argument(args, kwds, index, name)
+                if value is not None and not isinstance(value, str):
+                    for item in _each(value):
+                        check_text("An L-series argument", item, NUMBER)
+            return original(self, *args, **kwds)
+
+        return method
+
+    return wrap
+
+
+def _dokchitser_limits(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`init_coeffs` writes its last two arguments into gp as
+    `MaxImaginaryPart = %s` and `MaxAsympCoeffs = %s`; Sage forwards a
+    caller's from `lseries(...)`, past the boundary, so they are checked here,
+    on every route (final review of #372). Sage itself passes numbers."""
+
+    def init_coeffs(self: Any, v: Any, *args: Any, **kwds: Any) -> Any:
+        given: tuple[Any, ...] = (v, *args)
+        named = kwds
+        if isinstance(v, tuple) and _argument(given, kwds, 2, "w") is None:
+            # Sage unpacks it into all six, over any keyword given beside it
+            given, named = v, {}
+        for index, name in ((4, "max_imaginary_part"), (5, "max_asymp_coeffs")):
+            value = _argument(given, named, index, name)
+            if value is not None:
+                check_text("An L-series limit", value, NUMBER)
+        return original(self, v, *args, **kwds)
+
+    return init_coeffs
+
+
+# What `gp()` writes into a new gp process as `conductor = %s` and the like.
+_DOKCHITSER_PARAMETERS = ("prec", "conductor", "gammaV", "weight", "eps", "poles", "residues")
+
+
+def _dokchitser_gp(original: Callable[..., Any]) -> Callable[..., Any]:
+    """Caller code may assign an L-series' public attributes, and a copy
+    starts a gp of its own from them (final review of #372): they are checked
+    where gp is given them. Sage's own are numbers, lists of numbers and
+    `'automatic'`."""
+
+    def gp(self: Any) -> Any:
+        for name in _DOKCHITSER_PARAMETERS:
+            for item in _each(getattr(self, name, None)):
+                if item is not None:
+                    check_text("An L-series parameter", item, NUMBER)
+        return original(self)
+
+    return gp
 
 
 _Wrap = Callable[[Callable[..., Any]], Callable[..., Any]]
@@ -564,13 +622,15 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
     ("sage.rings.polynomial.multi_polynomial_ideal", "MPolynomialIdeal",
      "_groebner_basis_singular_raw", _singular_options),
     ("sage.lfunctions.dokchitser", "Dokchitser", "__call__",
-     _dokchitser_number),
+     _dokchitser_number((1, "c"))),
     ("sage.lfunctions.dokchitser", "Dokchitser", "derivative",
-     _dokchitser_number),
+     _dokchitser_number((1, "k"))),
     ("sage.lfunctions.dokchitser", "Dokchitser", "taylor_series",
-     _dokchitser_number),
+     _dokchitser_number((1, "k"))),
     ("sage.lfunctions.dokchitser", "Dokchitser", "check_functional_equation",
-     _dokchitser_number),
+     _dokchitser_number((0, "T"))),
+    ("sage.lfunctions.dokchitser", "Dokchitser", "init_coeffs", _dokchitser_limits),
+    ("sage.lfunctions.dokchitser", "Dokchitser", "gp", _dokchitser_gp),
 )
 
 

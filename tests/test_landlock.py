@@ -210,6 +210,16 @@ def test_confine_reports_what_it_left_outside(monkeypatch) -> None:
     assert every.restricted == "every thread"
     older = landlock.confine(landlock.Rules(), _Kernel(6))  # type: ignore[arg-type]
     assert older.describe() == "landlock (ABI 6; 3 earlier threads unconfined)"
+    # what an older kernel cannot confine is said too (final review of #371)
+    monkeypatch.setattr(landlock, "_threads", lambda: 1)
+    oldest = landlock.confine(landlock.Rules(), _Kernel(3))  # type: ignore[arg-type]
+    assert oldest.gaps == (
+        "TCP not confined (ABI below 4)",
+        "signals and abstract sockets not scoped (ABI below 6)",
+    )
+    five = landlock.confine(landlock.Rules(), _Kernel(5))  # type: ignore[arg-type]
+    assert five.gaps == ("signals and abstract sockets not scoped (ABI below 6)",)
+    monkeypatch.setattr(landlock, "_threads", lambda: 4)
     refusing = landlock.confine(landlock.Rules(), _Kernel(8, tsync=False))  # type: ignore[arg-type]
     assert refusing.gaps == ("3 earlier threads unconfined",)
     unfiltered = landlock.confine(  # type: ignore[arg-type]

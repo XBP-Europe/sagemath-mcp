@@ -224,6 +224,11 @@ def test_methods_read_by_caller_code_check_their_arguments() -> None:
         init(("tau(k);b", 1))
     assert init(((1, 2), 1)) == "ran"  # a tuple of coefficients inside: not unpacked again
     assert init((1, 2), 1, [3, 4]) == "ran"  # with w: coefficients, as Sage reads them
+    # each coefficient of a list is written into gp (final review of #372)
+    with pytest.raises(SecurityViolation, match="An L-series coefficient"):
+        init([1, "2;b"])
+    with pytest.raises(SecurityViolation, match="An L-series coefficient"):
+        init([1, 2], 1, [3, "system(1)"])
     growth = arguments.guard_method(L, "set_coeff_growth", original)
     with pytest.raises(SecurityViolation):
         growth("2;b")
@@ -296,7 +301,7 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     ideal = type("MPolynomialIdeal", (), {"_groebner_basis_singular_raw": recording("gb")})
     dok = type("Dokchitser", (), {name: recording(name) for name in
                                   ("__call__", "derivative", "taylor_series",
-                                   "check_functional_equation")})
+                                   "check_functional_equation", "init_coeffs", "gp")})
     modules = {
         "sage.groups.perm_gps.permgroup": _fake_module("p", PermutationGroup_generic=group),
         "sage.rings.universal_cyclotomic_field": _fake_module("u", UniversalCyclotomicField=ucf),
@@ -351,6 +356,45 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     assert dok.__call__(L, 2) == "__call__" and dok.taylor_series(L, 0, 3, "z") == "taylor_series"
     with pytest.raises(SecurityViolation, match="An L-series argument"):
         dok.derivative(L, "1;b")
+    # final review of #372: any value Sage writes into gp as its text, not
+    # only strings; the point itself becomes a complex number first, so a
+    # symbolic point (`L(zeta(3))`) stays offered (review of #373)
+    symbolic = type("Expression", (), {"__str__": lambda self: "f(2)"})
+    symbolic.__module__ = "sage.symbolic.expression"
+    with pytest.raises(SecurityViolation, match="An L-series argument written as 'f\\(2\\)'"):
+        dok.check_functional_equation(L, symbolic())
+    with pytest.raises(SecurityViolation, match="An L-series argument"):
+        dok.check_functional_equation(L, T=[1, symbolic()])
+    for method, args in ((dok.__call__, (1, symbolic())), (dok.derivative, (1, symbolic())),
+                         (dok.taylor_series, (0, symbolic()))):
+        with pytest.raises(SecurityViolation, match="An L-series argument"):
+            method(L, *args)
+    assert dok.__call__(L, symbolic()) == "__call__"  # the point: converted first
+    assert dok.taylor_series(L, symbolic(), 6, "z") == "taylor_series"
+    assert dok.__call__(L, 1.5, None) == "__call__"
+    # the two limits init_coeffs writes into gp, on every route, inside the
+    # tuple it unpacks too
+    assert dok.init_coeffs(L, [1, 2], 1, None, "", 0, 40) == "init_coeffs"
+    assert dok.init_coeffs(L, ([1, 2], 1, None, "", 0, 40)) == "init_coeffs"
+    assert dok.init_coeffs(L, [1, 2], max_imaginary_part=None) == "init_coeffs"
+    with pytest.raises(SecurityViolation, match="An L-series limit written as '0;b'"):
+        dok.init_coeffs(L, [1, 2], max_imaginary_part="0;b")
+    with pytest.raises(SecurityViolation, match="An L-series limit written as '40;b'"):
+        dok.init_coeffs(L, ([1, 2], 1, None, "", 0, "40;b"))
+    # a keyword beside the tuple, which Sage's unpacking overwrites (review of #373)
+    with pytest.raises(SecurityViolation, match="An L-series limit written as '0;b'"):
+        dok.init_coeffs(L, ([1, 2], 1, None, "", "0;b", 40), max_imaginary_part=0)
+    # what gp() writes into a new gp: Sage's values pass, a caller's text not
+    for name, value in (("prec", 53), ("conductor", 1), ("gammaV", [0, 1, -10]),
+                        ("weight", 23), ("eps", 1), ("poles", []),
+                        ("residues", "automatic")):
+        setattr(L, name, value)
+    assert dok.gp(L) == "gp"
+    L.conductor = "1;b"
+    with pytest.raises(SecurityViolation, match="An L-series parameter written as '1;b'"):
+        dok.gp(L)
+    L.conductor, L.poles = 1, [None]
+    assert dok.gp(L) == "gp"  # nothing given is nothing written
 
 
 def test_install_skips_what_this_runtime_lacks(monkeypatch) -> None:

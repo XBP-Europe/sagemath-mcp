@@ -1914,3 +1914,95 @@ def test_the_worker_switches_pari_to_secure_mode_on_real_sage():
     # "about to modify the secure flag" confirmation.
     _build_namespace()
     assert int(pari.default("secure")) == 1
+
+
+_LANDLOCK_PROBE = """
+import json, os, socket, sys, tempfile, uuid
+from sagemath_mcp import landlock
+from sagemath_mcp._sage_worker import _build_namespace
+
+namespace = _build_namespace()
+home = os.path.expanduser("~")
+secret = os.path.join(home, ".sagemcp-landlock-secret-" + uuid.uuid4().hex)
+with open(secret, "w") as handle:
+    handle.write("not for the worker")
+work = tempfile.mkdtemp(prefix="sagemath-mcp-worker-")
+confinement = landlock.confine(landlock.worker_rules([work]))
+from sage.interfaces.gp import gp  # Sage's own child interpreter, started after
+
+
+def attempt(action):
+    try:
+        return "ran: " + repr(action())[:80]
+    except Exception as exc:
+        return type(exc).__name__
+
+
+x = namespace["var"]("x")
+written = os.path.join(home, "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+out = {
+    "confinement": confinement.describe(),
+    "read_home": attempt(lambda: open(secret).read()),
+    "write_home": attempt(lambda: open(written, "w").close()),
+    "tcp": attempt(lambda: socket.create_connection(("127.0.0.1", 9), timeout=2)),
+    "written": os.path.exists(written),
+    "secret": secret,
+    "math": [
+        str(namespace["integrate"](namespace["exp"](-x ** 2), x, 0, namespace["oo"])),
+        str(namespace["SymmetricGroup"](5).order()),
+        str(namespace["factor"](2 ** 64 + 1)),
+        attempt(lambda: namespace["plot"](namespace["sin"](x), (x, 0, 1)).save(
+            os.path.join(work, "p.png")) or os.path.getsize(os.path.join(work, "p.png")) > 0),
+        attempt(lambda: str(gp("2 + 2"))),
+    ],
+}
+print(json.dumps(out))
+"""
+
+
+@requires_sage
+def test_a_confined_worker_reads_and_writes_only_what_sage_needs():
+    """Item 128: a worker confined with Landlock still computes, plots and
+    drives a child interpreter, but cannot read a file in the home directory,
+    write there, or open a TCP connection. In a fresh interpreter, because
+    Landlock cannot be undone; the probes are a file this test wrote, an empty
+    file and a closed local port."""
+    import os
+    import subprocess
+    import sys
+
+    from sagemath_mcp import landlock
+
+    if landlock.Kernel().abi() < 4:
+        pytest.skip("this kernel or container does not offer Landlock ABI 4")
+    probe = subprocess.run(
+        [sys.executable, "-c", _LANDLOCK_PROBE], capture_output=True, text=True, timeout=900
+    )
+    assert probe.returncode == 0, probe.stderr[-3000:]
+    out = json.loads(probe.stdout.strip().splitlines()[-1])
+    os.unlink(out["secret"])
+    assert out["confinement"].startswith("landlock (ABI ")
+    assert out["read_home"] == "PermissionError"
+    assert out["write_home"] == "PermissionError" and not out["written"]
+    assert out["tcp"] == "PermissionError"
+    assert out["math"] == [
+        "1/2*sqrt(pi)", "120", "274177 * 67280421310721", "ran: True", "ran: '4'",
+    ]
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_the_health_probe_reports_the_workers_landlock(monkeypatch):
+    from sagemath_mcp import landlock
+
+    manager = SageSessionManager(SageSettings())
+    monkeypatch.setattr(runtime, "SESSION_MANAGER", manager)
+    try:
+        report = await server.check_sage_health(ctx=FakeContext("landlock-health"))
+    finally:
+        await manager.shutdown()
+    assert report["ok"] is True
+    if landlock.Kernel().abi() > 0:
+        assert report["confinement"].startswith("landlock (ABI ")
+    else:
+        assert report["confinement"].startswith("none: ")

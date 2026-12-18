@@ -55,7 +55,9 @@ async def check_sage_health(
     The HTTP ``/ready`` route answers the same question for Kubernetes, but a
     stdio client cannot reach it. This is the MCP-level equivalent, and it
     exercises the real path -- worker spawn, protocol round trip, evaluation --
-    not just process liveness.
+    not just process liveness. It also says what the worker is confined to
+    (item 128): ``landlock (ABI n)``, or ``none: <why>`` where Landlock is
+    unavailable.
     """
     runtime.require_context(ctx, "to check health")
     backend = "pure-python" if runtime.SETTINGS.force_python_worker else "sagemath"
@@ -68,6 +70,7 @@ async def check_sage_health(
             capture_stdout=False,
             timeout_seconds=min(_PROBE_TIMEOUT_SECONDS, runtime.SETTINGS.eval_timeout),
         )
+        confinement = await sage.confinement()
     except (SageProcessError, SageEvaluationError, TimeoutError) as exc:
         # Unhealthy is this tool's answer, not its failure mode.
         return {
@@ -80,6 +83,7 @@ async def check_sage_health(
     return {
         "ok": result.result == "2",
         "backend": backend,
+        "confinement": confinement,
         "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
         "session": session,
     }

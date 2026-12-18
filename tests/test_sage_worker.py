@@ -302,9 +302,9 @@ def test_an_error_that_cannot_be_shown_still_keeps_the_session(monkeypatch):
 
 
 def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_path):
-    """The real hooks and chdir would outlive this test process, so all are
-    recorded instead (REVIEW_ACTIONS 121, 126)."""
-    from sagemath_mcp import _sage_worker, evals, spawns
+    """The real hooks, chdir and Landlock would outlive this test process, so
+    all are recorded instead (REVIEW_ACTIONS 121, 126, 128)."""
+    from sagemath_mcp import _sage_worker, evals, landlock, spawns
 
     moves: list[str] = []
     installs: list[list[str]] = []
@@ -314,6 +314,10 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     monkeypatch.setattr(spawns, "install", installs.append)
     monkeypatch.setattr(evals, "install", lambda: gates.append("evals"))
     monkeypatch.setattr(_sage_worker, "_guard_attribute_copiers", guarded.append)
+    confined: list[landlock.Rules] = []
+    monkeypatch.setattr(
+        landlock, "confine", lambda rules: confined.append(rules) or landlock.Confinement(6)
+    )
     monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
     monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
@@ -328,6 +332,9 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     assert gates == ["evals"]
     assert os.path.basename(workspace.name).startswith("sagemath-mcp-worker-")
     assert len(guarded) == 1 and sys.modules["sys"] in guarded[0]
+    # Landlock last, with the private directory writable
+    assert len(confined) == 1 and (workspace.name, landlock.WRITE) in confined[0].entries
+    assert _sage_worker._CONFINEMENT == landlock.Confinement(6)
     workspace.cleanup()
 
     # With Sage, its own temporary directory too: PALP's files are there.
@@ -2479,3 +2486,44 @@ def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> No
     worker._install_guarded_sage_eval()
     worker._refuse_external_sat_solvers()
     worker._secure_sql_databases()
+
+
+def test_a_worker_without_landlock_says_so_and_can_be_made_to_refuse(monkeypatch, capsys):
+    """Item 128: best effort by default; SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1
+    turns a missing Landlock into a refusal of every call. Landlock itself is
+    never applied in this process."""
+    from sagemath_mcp import _sage_worker, landlock
+
+    workspace = SimpleNamespace(name="/tmp/sagemath-mcp-worker-x")
+    monkeypatch.setattr(_sage_worker, "_WORKSPACE", workspace)
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    monkeypatch.setattr(_sage_worker, "_CONFINEMENT_ERROR", None)
+    monkeypatch.setattr(landlock, "confine", lambda rules: landlock.Confinement(0, "no Landlock"))
+    monkeypatch.delenv(landlock.REQUIRE_VARIABLE, raising=False)
+    _sage_worker._confine_worker()
+    assert "worker runs without Landlock: no Landlock" in capsys.readouterr().err
+    assert _sage_worker._CONFINEMENT_ERROR is None
+    assert _sage_worker._execute("1 + 1", False, False, {})["ok"]
+
+    monkeypatch.setenv(landlock.REQUIRE_VARIABLE, "1")
+    _sage_worker._confine_worker()
+    refused = _sage_worker._execute("1 + 1", False, False, {})
+    assert refused["error"]["type"] == "StartupError"
+    assert "requires Landlock" in refused["error"]["message"]
+    assert "no Landlock" in refused["error"]["message"]
+
+
+def test_the_worker_reports_its_confinement(monkeypatch):
+    from sagemath_mcp import _sage_worker, landlock
+
+    monkeypatch.setattr(_sage_worker, "_build_namespace", dict)
+    monkeypatch.setattr(_sage_worker, "_CONFINEMENT", landlock.Confinement(4))
+    monkeypatch.setattr(
+        _sage_worker.sys, "stdin", io.StringIO('{"type": "status", "id": "s1"}\n')
+    )
+    out = io.StringIO()
+    monkeypatch.setattr(_sage_worker, "_protocol_stream", lambda: out)
+    assert _sage_worker._main() == 0
+    assert json.loads(out.getvalue()) == {
+        "ok": True, "id": "s1", "confinement": "landlock (ABI 4)"
+    }

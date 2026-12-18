@@ -460,6 +460,22 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         self._discard_namespace(None)
         self.last_used_at = time.time()
 
+    async def confinement(self) -> str:
+        """What the worker is confined to (item 128): `landlock (ABI n)`, or
+        `none: <why>`. Asked of the worker, which confined itself."""
+        await self.ensure_started()
+        assert self._process and self._process.stdin and self._process.stdout  # noqa: S101
+        payload = {"id": str(uuid.uuid4()), "type": "status"}
+        data = json.dumps(payload).encode("utf-8") + b"\n"
+        async with self._lock:
+            self._process.stdin.write(data)
+            await self._process.stdin.drain()
+            raw, response = await self._read_matching_response(payload["id"], None)
+        if not raw:
+            await self._reap_dead_worker()
+            raise SageProcessError("Sage worker terminated during a status request.")
+        return str(response.get("confinement", "unknown"))
+
     def _discard_namespace(self, reason: str | None) -> None:
         """The worker's namespace is gone: forget its journal, remember its names.
 

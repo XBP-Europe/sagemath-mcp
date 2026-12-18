@@ -34,6 +34,11 @@ USER sage
 # reading this label; it must equal `name` in server.json.
 LABEL io.modelcontextprotocol.server.name="io.github.XBP-Europe/sagemath-mcp"
 
+# The worker confines itself with Landlock (REVIEW_ACTIONS 128); in this image a
+# worker that cannot is refused rather than run unconfined. Set it to 0 to run
+# on a host without Landlock (Linux before 5.13).
+ENV SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1
+
 EXPOSE 8314
 
 ENTRYPOINT ["sage", "-python", "-m", "sagemath_mcp.server"]

@@ -27,6 +27,8 @@ async def test_health_probe_reports_a_working_worker(monkeypatch):
         await manager.shutdown()
     assert report["ok"] is True
     assert report["backend"] == "pure-python"
+    # a real worker process, which confined itself if this kernel offers Landlock
+    assert report["confinement"].startswith(("landlock (ABI ", "none: "))
     assert report["session"] == "default"
     assert report["elapsed_ms"] >= 0
 

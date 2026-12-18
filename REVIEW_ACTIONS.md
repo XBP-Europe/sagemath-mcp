@@ -8057,3 +8057,71 @@ fingerprint; so do `timeit` and a `spherical_plot3d` of a callable.
 ### Status
 
 Fixed 2026-12-17.
+
+## 128. The worker and the processes it starts could read, write and connect as the user — high — DONE
+
+### What was wrong
+
+Every layer before this one works inside Python or inside an interpreter: the
+validator, the boundary, the process gate (item 121), the evaluation gate
+(item 126) and the Maxima and GAP refusals (item 127). Sage also starts
+interpreters as separate processes it drives with text (gp, Singular and
+Maxima through pexpect, which the process gate admits because Sage's own
+methods use them), and C code below Python opens files and starts programs
+without an audit hook seeing it. Whatever reached one of those ran with
+everything the user's account can do: read `~/.ssh` and cloud credentials,
+write anywhere the user can, open network connections. Outside the container
+nothing else stood in the way.
+
+Found 2026-12-17 while reading the routes for items 125 to 127: pexpect
+interpreters are separate processes no in-process refusal reaches, and gp's
+`secure` flag can be switched back off by a following line of input.
+
+### Why high
+
+It is the last layer rather than a route: it decides what any remaining or
+future route can reach. Without the container, a local install had none.
+
+### The fix
+
+Once the worker has started Sage, it confines itself with Linux's Landlock
+(`src/sagemath_mcp/landlock.py`, applied last in `_harden_process`), and
+every process it starts inherits the confinement from the kernel:
+
+- it may read and run what is installed (the system directories, Python's and
+  Sage's prefixes, `sys.path`);
+- it may read the system's configuration, `/proc` and `/sys` (Landlock also
+  keeps it from reading another process's `/proc` entries, such as the
+  server's environment), `~/.gap` and the font and matplotlib configuration,
+  and nothing else in the home directory;
+- it may write only in its private working directory, the temporary
+  directory, `DOT_SAGE` and `~/.cache`, and run nothing it wrote;
+- it may open no TCP connection and bind no TCP port (Landlock ABI 4), and
+  send no signal to and reach no abstract socket of a process outside it
+  (ABI 6).
+
+Landlock needs Linux 5.13 or later, and a container that lets its system
+calls through (Docker's and containerd's default seccomp profiles do).
+Where it is unavailable the worker runs as before and says so once on
+standard error, which the server logs, and `check_sage_health` reports
+`confinement` as `none: <why>` rather than `landlock (ABI n)`.
+`SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1` makes a missing Landlock refuse
+every call instead; the published container images set it. Confining takes
+2 ms.
+
+### How to verify
+
+`tests/test_landlock.py` checks the system calls against a stand-in libc
+(the packed structures, the rights per ABI) and the rules against a stand-in
+kernel, without ever confining the test process. On real Sage,
+`test_a_confined_worker_reads_and_writes_only_what_sage_needs` confines a
+fresh interpreter after building the worker's namespace: it still
+integrates, builds a group, factors, plots and drives gp, and it cannot read a
+file in the home directory, write there or open a TCP connection; and
+`test_the_health_probe_reports_the_workers_landlock` reads the confinement
+back through `check_sage_health`. The whole integration suite runs with every
+worker confined.
+
+### Status
+
+Fixed 2026-12-18.

@@ -542,6 +542,40 @@ async def test_reset_worker_returns_failure(monkeypatch, python_settings):
 
 
 @pytest.mark.asyncio
+async def test_confinement_is_asked_of_the_worker(monkeypatch, python_settings):
+    """Item 128: the worker confined itself, so the session asks it."""
+    import json
+
+    session = SageSession("confinement", python_settings)
+    fake_process = _FakeProcess()
+    fake_process.stdout = _FakeReader(
+        json.dumps({"ok": True, "confinement": "landlock (ABI 6)"}).encode() + b"\n",
+        echo_id_from=fake_process.stdin,
+    )
+
+    async def fake_ensure_started():
+        session._process = fake_process
+
+    monkeypatch.setattr(session, "ensure_started", fake_ensure_started)
+    assert await session.confinement() == "landlock (ABI 6)"
+
+
+@pytest.mark.asyncio
+async def test_confinement_of_a_dead_worker_is_an_error(monkeypatch, python_settings):
+    session = SageSession("confinement-dead", python_settings)
+    fake_process = _FakeProcess()
+    fake_process.stdout = _FakeReader()  # b"": the worker died
+    fake_process.returncode = -9
+
+    async def fake_ensure_started():
+        session._process = fake_process
+
+    monkeypatch.setattr(session, "ensure_started", fake_ensure_started)
+    with pytest.raises(SageProcessError, match="terminated during a status request"):
+        await session.confinement()
+
+
+@pytest.mark.asyncio
 async def test_terminate_worker_process_still_running(python_settings):
     """Cover lines 225-227: process.returncode is None (still running) during terminate."""
     session = SageSession("terminate-running", python_settings)

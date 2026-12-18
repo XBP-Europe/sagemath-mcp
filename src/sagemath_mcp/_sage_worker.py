@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import quote
 
-from sagemath_mcp import boundary, conversions, evals, scrub_catalog, spawns
+from sagemath_mcp import boundary, conversions, evals, landlock, scrub_catalog, spawns
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
 from sagemath_mcp.policy import SECURITY_POLICY, SecurityViolation, trusted_policy
@@ -46,6 +46,10 @@ _STARTUP_ERROR: str | None = None
 _STARTUP_NAMESPACE: dict[str, Any] | None = None
 # The private working directory `_harden_process` moves into; None until then.
 _WORKSPACE: tempfile.TemporaryDirectory[str] | None = None
+# What Landlock confines this worker to (item 128), and the refusal every call
+# gets if it is required but unavailable.
+_CONFINEMENT = landlock.Confinement(0, "the worker has not confined itself")
+_CONFINEMENT_ERROR: str | None = None
 # Where the worker started, and so where its startup code first ran.
 _STARTUP_DIRECTORY = os.getcwd()
 
@@ -1408,13 +1412,14 @@ def _execute(
     stream_id: str | None = None,
     lost: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    if _STARTUP_ERROR:
+    startup_error = _STARTUP_ERROR or _CONFINEMENT_ERROR
+    if startup_error:
         return {
             "ok": False,
             "stdout": "",
             "error": {
                 "type": "StartupError",
-                "message": _STARTUP_ERROR,
+                "message": startup_error,
                 "traceback": "",
             },
         }
@@ -1608,8 +1613,9 @@ def _read_frame(line: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None
 
 
 def _harden_process() -> None:
-    """Run in a private directory, and judge every process start (item 121)
-    and every string Sage evaluates as Python (item 126).
+    """Run in a private directory, judge every process start (item 121) and
+    every string Sage evaluates as Python (item 126), and confine the process
+    and its children with Landlock (item 128).
 
     `spawns` admits only Sage's mathematics programs, with plain options and
     paths inside the temporary directory; a file name with no `/` lands in the
@@ -1625,6 +1631,28 @@ def _harden_process() -> None:
     spawns.install([_WORKSPACE.name, *_sage_temporary_directory()])
     evals.install()
     _guard_attribute_copiers(list(sys.modules.values()))
+    _confine_worker()
+
+
+def _confine_worker() -> None:
+    """Landlock: read what is installed, write only the worker's directories,
+    no TCP (item 128). Last, because importing Sage reads and writes more.
+    Where Landlock is unavailable the worker says so once on stderr, which the
+    server logs; with `SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1` every call is
+    refused instead."""
+    global _CONFINEMENT, _CONFINEMENT_ERROR
+    assert _WORKSPACE is not None  # noqa: S101 - set by _harden_process first
+    writable = [_WORKSPACE.name, *_sage_temporary_directory()]
+    _CONFINEMENT = landlock.confine(landlock.worker_rules(writable))
+    if _CONFINEMENT.confined:
+        return
+    print(f"worker runs without Landlock: {_CONFINEMENT.reason}", file=sys.stderr, flush=True)
+    if landlock.required():
+        _CONFINEMENT_ERROR = (
+            f"This server requires Landlock ({landlock.REQUIRE_VARIABLE}=1), and the worker "
+            f"cannot confine itself: {_CONFINEMENT.reason}. Set {landlock.REQUIRE_VARIABLE}=0 "
+            "to run without it."
+        )
 
 
 def _startup_code(preload: str) -> types.CodeType:
@@ -1708,6 +1736,9 @@ def _main(*, harden: bool = False) -> int:
         elif msg_type == "reset":
             namespace = _build_namespace()
             print(json.dumps({"ok": True, "id": msg_id}), file=_protocol_stream(), flush=True)
+        elif msg_type == "status":
+            status = {"ok": True, "id": msg_id, "confinement": _CONFINEMENT.describe()}
+            print(json.dumps(status), file=_protocol_stream(), flush=True)
         elif msg_type == "shutdown":
             print(json.dumps({"ok": True, "id": msg_id}), file=_protocol_stream(), flush=True)
             return 0

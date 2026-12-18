@@ -82,6 +82,10 @@ ENV HOME=/home/sage
 # The hardened run has a read-only root filesystem with tmpfs only at /tmp and
 # /home/sage/.sage; matplotlib's default config dir under ~/.config is neither.
 ENV MPLCONFIGDIR=/tmp/matplotlib
+# The worker confines itself with Landlock (REVIEW_ACTIONS 128); in this image a
+# worker that cannot is refused rather than run unconfined. Set it to 0 to run
+# on a host without Landlock (Linux before 5.13).
+ENV SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1
 
 # The official MCP registry proves this image belongs to the server it lists by
 # reading this label; it must equal `name` in server.json.

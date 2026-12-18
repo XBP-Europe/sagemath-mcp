@@ -358,7 +358,13 @@ def confine(rules: Rules, kernel: Kernel | None = None) -> Confinement:
     fs = handled_fs(abi)
     net = NET_BIND_TCP | NET_CONNECT_TCP if abi >= 4 else 0
     scoped = SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL if abi >= 6 else 0
+    # what this kernel cannot confine, said rather than reported as whole
+    # (final review of #371)
     gaps: list[str] = []
+    if not net:
+        gaps.append("TCP not confined (ABI below 4)")
+    if not scoped:
+        gaps.append("signals and abstract sockets not scoped (ABI below 6)")
     try:
         ruleset = kernel.create_ruleset(fs, net, scoped)
         try:

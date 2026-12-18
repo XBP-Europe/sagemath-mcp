@@ -144,15 +144,19 @@ GAP_REFUSED: tuple[str, ...] = (
 # else -- not the home directory, not `*stdin*`, the worker's protocol. A
 # "path" outside is refused; an input stream is read as before (a file's was
 # opened through `INPUT_TEXT_FILE`, a string's reads nothing). A "relative"
-# name (`READ_GAP_ROOT`, which joins it to each root path) may not climb out
-# with `..` or start at `/` or `~`. "absent" answers false: no kernel module
-# loads (`LOAD_DYN` is refused), so `IsKernelExtensionAvailable` finds none and
-# `LoadPackage` skips a package that needs one, as where it is not built. GAP's
-# user root (`~/.gap`) is not among the roots: Sage names it whether or not it
-# exists, and it may lie where the worker can write.
+# name (`READ_GAP_ROOT`) may not climb out with `..` or start at `/` or `~`,
+# and is read from the first of the roots that has it, as the kernel would.
+# "absent" answers false: no kernel module loads (`LOAD_DYN` is refused), so
+# `IsKernelExtensionAvailable` finds none, `LoadKernelExtension` loads none,
+# and `LoadPackage` skips a package that needs one, as where it is not built.
+# GAP's user root (`~/.gap`) is not among the roots, for any kind: Sage names
+# it whether or not it exists, and it may lie where the worker can write.
 GAP_GUARDED: dict[str, str] = {
     "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
-    "IS_LOADABLE_DYN": "absent", "READ_GAP_ROOT": "relative",
+    # the library's entry, which loads a package's module without asking the
+    # probe (final review of #370)
+    "IS_LOADABLE_DYN": "absent", "LoadKernelExtension": "absent",
+    "READ_GAP_ROOT": "relative",
 }
 
 GAP_REFUSAL_PREFIX = "sagemcp_refused_"
@@ -293,7 +297,15 @@ _MAXIMA_PROGRAM = r"""
 # Called with the list of names; rebinds each bound, non-constant one to a
 # function that raises, named so a test can see it without calling it.
 _GAP_PROGRAM = r"""function(names, guarded, extra)
-  local refused, name, roots, user, inside, relative, guard, original;
+  local refused, name, roots, user, inside, relative, guard, original, call, error, length,
+        is_string, is_stream, position, for_any, starts, readable, raw_read, joined;
+  # Taken now: GAP text may rebind any global a guard would look up when it
+  # runs (a CallFuncList that kept the primitive it is handed, an Error that
+  # did nothing).
+  call := CallFuncList; error := Error; length := Length; is_string := IsString;
+  is_stream := IsInputStream; position := PositionSublist; for_any := ForAny;
+  starts := StartsWith; readable := IsReadableFile; raw_read := READ;
+  joined := Concatenation;
   refused := [];
   user := fail;
   if IsBound(GAPInfo.UserGapRoot) then
@@ -301,28 +313,36 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
   fi;
   roots := Filtered(Concatenation(GAPInfo.RootPaths, extra), root -> root <> user);
   inside := function(path)
-    return IsString(path) and PositionSublist(path, "..") = fail
-           and ForAny(roots, root -> StartsWith(path, root));
+    return is_string(path) and position(path, "..") = fail
+           and for_any(roots, root -> starts(path, root));
   end;
   relative := function(path)
-    return IsString(path) and PositionSublist(path, "..") = fail
-           and not StartsWith(path, "/") and not StartsWith(path, "~");
+    return is_string(path) and position(path, "..") = fail
+           and not starts(path, "/") and not starts(path, "~");
   end;
   guard := function(n, original, kind)
-    local guarded_call;
+    local guarded_call, absent, is_relative;
+    absent := kind = "absent";
+    is_relative := kind = "relative";
     guarded_call := function(arg)
-      local allowed;
-      if kind = "absent" then
+      local root;
+      if absent then
         return false;
-      elif kind = "relative" then
-        allowed := Length(arg) > 0 and relative(arg[1]);
-      else
-        allowed := Length(arg) > 0 and (inside(arg[1]) or IsInputStream(arg[1]));
+      elif is_relative then
+        if length(arg) > 0 and relative(arg[1]) then
+          # read from the first of GAP's roots that has it, as the kernel
+          # would, but not from the user root
+          for root in roots do
+            if readable(joined(root, arg[1])) then
+              return raw_read(joined(root, arg[1]));
+            fi;
+          od;
+          return false;
+        fi;
+      elif length(arg) > 0 and (inside(arg[1]) or is_stream(arg[1])) then
+        return call(original, arg);
       fi;
-      if not allowed then
-        Error(n, " is not offered here outside GAP's and Sage's own files");
-      fi;
-      return CallFuncList(original, arg);
+      return error(n, " is not offered here outside GAP's and Sage's own files");
     end;
     SetNameFunction(guarded_call, Concatenation("@GUARD_PREFIX@", n));
     return guarded_call;
@@ -343,7 +363,7 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
       BindGlobal(name, CallFuncList(function(n)
         local refusal;
         refusal := function(arg)
-          Error(n, " is not offered here: it starts programs, writes files or ends GAP");
+          error(n, " is not offered here: it starts programs, writes files or ends GAP");
         end;
         SetNameFunction(refusal, Concatenation("@PREFIX@", n));
         return refusal;

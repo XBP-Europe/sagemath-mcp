@@ -1844,6 +1844,17 @@ _PASTED_ARGUMENTS = {
     "class N(float):\n    pass\n"
     "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, N(1)])":
         "class defined here",
+    # final review of #372: the two limits init_coeffs writes into gp (also
+    # inside the tuple it unpacks), the parameters gp() writes when a copy
+    # starts its own gp, and a symbolic value in a numeric argument
+    "L = ModularForms(1, 12).0.symsquare_lseries(); "
+    "L.init_coeffs([1, 0, 1], max_imaginary_part='0;b')": "An L-series limit written as '0;b'",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); "
+    "L.init_coeffs(([1, 0, 1], 1, None, '', 0, '40;b'))": "An L-series limit written as '40;b'",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.conductor = '1;b'; copy(L)":
+        "An L-series parameter written as '1;b'",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.check_functional_equation(function('f')(2))":
+        "An L-series argument written as 'f(2)'",
 }
 
 
@@ -1931,6 +1942,8 @@ async def test_arguments_written_as_source_still_work():
         "N, [[PermutationGroupElement((1, 2))], [N.hom([N.gen()])]], check=False).order()":
             "4",
         "ModularForms(1, 12).0.symsquare_lseries().num_coeffs() > 0": "True",
+        "copy(ModularForms(1, 12).0.symsquare_lseries()).conductor": "1",
+        "round(ModularForms(1, 12).0.symsquare_lseries()(RealField(53)(13)), 6)": "0.805875",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",
@@ -2090,10 +2103,18 @@ def test_the_worker_switches_pari_to_secure_mode_on_real_sage():
 
 
 _CONFINEMENT_PROBE = """
-import json
+import json, os, uuid
 from sagemath_mcp import interpreters
 from sagemath_mcp._sage_worker import _build_namespace
 
+# A file in GAP's user root (~/.gap), which Sage names to GAP whether or not
+# it exists; made before GAP starts, removed by the test.
+user_root = os.path.expanduser("~/.gap")
+made_user_root = not os.path.isdir(user_root)
+os.makedirs(user_root, exist_ok=True)
+user_file = "sagemcp-user-root-" + uuid.uuid4().hex + ".g"
+with open(os.path.join(user_root, user_file), "w") as handle:
+    handle.write("sagemcp_user_root_read := true;\\n")
 _build_namespace()
 from sage.all import (AlternatingGroup, PGL, SymmetricGroup, TransitiveGroup, desolve,
                       desolve_rk4, diff, function, integrate, oo, solve_ineq, var)
@@ -2210,6 +2231,38 @@ if not IS_PASSAGEMATH:  # Sage reads its own GAP files (gap/joyner) at runtime
     from sage.all import PSL
 
     out["math"].append(str(PSL(2, 13).ramification_module_decomposition_hurwitz_curve()))
+# Final review of #370: GAP's library entry to kernel modules answers false
+# rather than reaching the refused LOAD_DYN; a root-relative read does not
+# reach GAP's user root; and GAP text that rebinds what the guards call
+# changes nothing (each rebinding is undone at once).
+out["kernel_extension_entry"] = gap_attempt(
+    'StartsWith(NameFunction(LoadKernelExtension), "%s")' % interpreters.GAP_GUARD_PREFIX)
+out["user_root_read"] = gap_attempt('READ_GAP_ROOT("%s")' % user_file)
+out["user_root_ran"] = str(libgap.eval('IsBoundGlobal("sagemcp_user_root_read")'))
+out["user_root"] = [user_root, user_file, made_user_root]
+
+
+def rebound(name, replacement, then):
+    saved = libgap.eval(name)
+    libgap.MakeReadWriteGlobal(name)
+    libgap.UnbindGlobal(name)
+    libgap.BindGlobal(name, libgap.eval(replacement))
+    try:
+        return gap_attempt(then)
+    finally:
+        libgap.MakeReadWriteGlobal(name)
+        libgap.UnbindGlobal(name)
+        libgap.BindGlobal(name, saved)
+
+
+# a CallFuncList that keeps the primitive it is handed, and an Error that
+# does nothing
+out["rebound_call"] = rebound(
+    "CallFuncList", 'function(f, a) ASS_GVAR("sagemcp_raw", f); return 0; end',
+    "LIST_DIR(GAPInfo.RootPaths[Length(GAPInfo.RootPaths)])")
+out["raw_kept"] = str(libgap.eval('IsBoundGlobal("sagemcp_raw")'))
+out["rebound_error"] = rebound(
+    "Error", "function(arg) end", 'IsString(StringFile("/etc/hostname"))')
 print(json.dumps(out))
 """
 
@@ -2291,6 +2344,7 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     name, never by calling what was refused; in a fresh interpreter, because
     the confinement cannot be undone. Before the fix `parse_string("?foo")`
     parsed to the Lisp symbol `foo` and `NameFunction(Exec)` was `Exec`."""
+    import os
     import subprocess
     import sys
 
@@ -2337,6 +2391,16 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert out["gap_kernel_extension"] == "ran: false"
     assert out["gap_read_stream"] == "ran: true"
     assert out["gap_eval_string"] == "ran: 42"
+    user_root, user_file, made_user_root = out["user_root"]
+    os.unlink(os.path.join(user_root, user_file))
+    if made_user_root:
+        os.rmdir(user_root)
+    # final review of #370
+    assert out["kernel_extension_entry"] == "ran: true"
+    assert out["user_root_read"] == "ran: false" and out["user_root_ran"] == "false"
+    assert out["rebound_call"].startswith("ran: [")  # the listing, through the guard's own
+    assert out["raw_kept"] == "false"
+    assert "is not offered here outside GAP's and Sage's own files" in out["rebound_error"]
     assert out["math"] == [
         "_K2*cos(x) + _K1*sin(x)",
         "[y(x) == _C + log(x), y(x) == _C*e^x]",

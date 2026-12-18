@@ -8173,7 +8173,20 @@ kernel modules from GAP's roots let a package's own primitives in (the `io`
 package binds `IO_fork`, `IO_execv` and `IO_unlink`), which no list made in
 advance can name. A stream is now read as before (a file's was opened through
 the guarded `INPUT_TEXT_FILE`, a string's reads nothing), and no kernel module
-loads at all: `LOAD_DYN` is refused and `IS_LOADABLE_DYN` answers false. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
+loads at all: `LOAD_DYN` is refused and `IS_LOADABLE_DYN` answers false.
+
+Its last review before the merge found three more, fixed after it in a
+follow-up and checked on real Sage: GAP's library entry
+`LoadKernelExtension` loads a package's module without asking
+`IS_LOADABLE_DYN`, so a package whose extension is optional failed to load
+instead of loading without it (it now answers false too); the guards looked
+up `CallFuncList`, `Error` and their other helpers by global name when they
+ran, so GAP text that rebound them could keep the primitive a guard handed on
+or turn a refusal into nothing (shown with both: the raw primitive was kept,
+and `StringFile("/etc/hostname")` read the file); and `READ_GAP_ROOT` went to
+the kernel, which searches GAP's user root too (it ran a file planted there).
+The helpers are now taken when the program runs, and a root-relative name is
+read from the first trusted root that has it. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
 Runtime only, so corpus verdicts do not move.
 
 ### How to verify
@@ -8199,7 +8212,7 @@ fingerprint is unchanged.
 
 ### Status
 
-Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18.
+Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18.
 
 ## 128. The worker and the processes it starts could read, write and connect as the user — high — DONE
 
@@ -8362,12 +8375,16 @@ and a connected pair (offered); `test_startup_code_still_reads_the_real_home`
 reads a file in the home directory from the startup code, and
 `test_each_worker_has_a_directory_the_server_removes` follows a worker's
 directory through a cancel, a crash and a shutdown.
+
+Its last review before the merge noted that on kernels below ABI 4 (TCP)
+and ABI 6 (signals and abstract sockets) `check_sage_health` reported the
+confinement as whole; it now names what the kernel could not confine.
 Unit tests cover the private home, the filters, the store and `sage.env`
 locations, `PYTHONSAFEPATH` and the startup message.
 
 ### Status
 
-Fixed 2026-12-18; review of #371 fixed 2026-12-18.
+Fixed 2026-12-18; two reviews of #371 fixed 2026-12-18; its last review's note followed up 2026-12-18.
 
 ## 129. Sage pasted caller strings into the source it sends Maxima, GAP, PARI, Singular and gp — critical — DONE
 
@@ -8486,6 +8503,18 @@ Dokchitser L-series' private methods (`_gp_eval`, `_gp_call_inst`,
 `_gp_set_inst`) send text to gp as it is, and `cost`/`num_coeffs` paste their
 argument into gp's (the private ones are withheld, the two guarded).
 
+Its last review before the merge found three more routes into a Dokchitser
+L-series' gp, each shown reaching gp on the merged version and refused after
+the follow-up: `init_coeffs`' last two arguments (`MaxImaginaryPart = %s`,
+`MaxAsympCoeffs = %s`), also inside the tuple it unpacks and when Sage
+forwards them from a Hecke triangle form's `lseries`, now checked on the
+class on every route; the parameters `gp()` writes into a new gp
+(`conductor = %s` and five more), which caller code can assign before a
+`copy` starts one, now checked where gp is given them; and a symbolic value
+in a numeric argument (`check_functional_equation(function('f')(2))` sent
+`checkfeq(f(2))`), now judged like a string, as is each coefficient of a
+list.
+
 ### Status
 
-Fixed 2026-12-18; two reviews of #372 fixed 2026-12-18.
+Fixed 2026-12-18; two reviews of #372 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18.

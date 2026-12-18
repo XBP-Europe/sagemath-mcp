@@ -8058,6 +8058,317 @@ fingerprint; so do `timeit` and a `spherical_plot3d` of a callable.
 
 Fixed 2026-12-17.
 
+## 127. Maxima and GAP inside the worker could start programs, write files and reach Lisp — critical — DONE
+
+### What was wrong
+
+Sage runs two other interpreters inside the worker process: Maxima, on ECL
+(Common Lisp), for calculus, and GAP, through libgap, for groups. Each runs
+text. Sage writes most of that text from structured objects, but some of it
+carries strings the caller chose (item 125 closed the routes through names and
+wrapped values), and an interpreter that reads text does whatever its
+language allows. Maxima has `system()`; writes files with `writefile`,
+`save`, `stringout`, `with_stdout`, `tex` and the `stringproc` and
+`numericalio` packages; loads and runs any file with `load`, `batch` and
+`batchload`; starts gnuplot from its plot functions; and reaches raw Lisp
+through `?name`, `to_lisp()` and `eval_string_lisp`. GAP has `Exec` and
+`Process`, writes files through `PrintTo` and `OutputTextFile` given a file
+name, loads kernel modules and can end the process. Nothing of that meets the
+validator, the boundary or the process gate (item 121): ECL and GAP start
+programs with `fork`/`exec` from C, below Python's audit hooks, and Lisp is
+everything.
+
+Found 2026-12-17 while reading the routes for item 125. Verified on real
+Sage with inert text: before the fix `parse_string("?foo")` parsed to the Lisp
+symbol `foo`, `load(stringproc)` loaded a package that opens files, and
+`NameFunction(Exec)` was `Exec`.
+
+### Why critical
+
+Any route that carries caller text into either interpreter, now or found
+later, ended in a shell or in Lisp.
+
+### The fix
+
+The worker takes those capabilities out of the interpreters themselves, by
+definition rather than by reading text (`src/sagemath_mcp/interpreters.py`).
+However the text was written -- built from symbols with `concat`, read with
+`parse_string`, or arriving through a route nobody has found -- what it calls
+is the refusal.
+
+- Maxima, once Sage imports `maxima_lib` (lazily, through the import hook item
+  125 added, so a worker still starts without Maxima): about forty functions
+  that start programs, write or read files, reach Lisp, read the worker's
+  standard input (its protocol) or end the process are replaced as Lisp
+  functions, as their implementations and as special forms, and marked
+  translated so that a later Maxima-language definition does not take
+  precedence. The parser reads `?name` only from a file in Maxima's own
+  installation, which is how its share packages use it. `load` and the
+  autoloader take only the packages Sage uses and Maxima's autoloads but
+  `numericalio`, `draw`, `visualization` and `tocl`, and inside a vetted load
+  only the 67 files those packages load (traced on Maxima 5.49). The file must
+  be the one Maxima finds inside its installation, and the loader is handed
+  that file. The refusals are put back after every load, so `stringproc`
+  (which `parse_string` autoloads) loads without `opena`, `openw` and `openr`,
+  and `dynamics` without `plotdf`.
+- GAP: the kernel primitives that start a process, write a file, change the
+  directory, load a kernel or static module, run the line profiler (which
+  opens its file, or `gzip >` in a shell) or end GAP are rebound to a function
+  that raises; `IS_LOADABLE_DYN` answers false, so `LoadPackage` skips a
+  package that needs a kernel module, as where it is not built. The library functions above them call
+  them by name, so printing into a string stream still works: refusing
+  `PrintTo` itself crashed GAP, which prints its own errors through it. The
+  primitives that read a file or list a directory by name keep working inside
+  GAP's root paths, where its library reads its data on first use
+  (`SmallGroup`, `TransitiveGroup`), and in Sage's own GAP files (`PSL`'s
+  Hurwitz-curve module reads them); nowhere else, and not `*stdin*`, the
+  worker's protocol. Those guards keep what they replace in closures, so
+  `ContentsLVars`, `ENVI_FUNC` and `BindingsOfClosure` are refused.
+
+The refusals hold no reference to what they replace, so GAP's closure
+introspection (`BindingsOfClosure`) and Maxima's property lists have nothing
+to hand back.
+
+The automated review of the first version found three gaps, each shown open
+on that version with a harmless file and fixed: `load` judged only the base
+name, so `load("/tmp/x/nusum.mac")`, or `load(nusum)` after the caller put a
+directory first in `file_search_maxima`, ran a planted `nusum.mac`; trust was
+a flag set for the whole of a vetted load, so code running inside it (a
+caller's function a package calls while loading) parsed `?name` and loaded
+`numericalio`; and the one-time part of the program was skipped whole if a
+first run was interrupted after its first step. Trust now follows the file
+being read and the file being loaded, each wrapper carries its own marker,
+and every Lisp variable is prefixed, because Maxima declares `name` special
+and a closure over a special variable finds it unbound.
+
+Its second round found four more, each shown open on the reworked version
+with inert input and closed: `debugmode: true` switched the Maxima debugger on
+by assignment, past the refused function, and the debugger reads the worker's
+standard input (now its assignment refuses any value but `false`, and
+`describe` and `example`, which prompt, are refused); GAP read any file,
+listed any directory and opened `*stdin*` (`StringFile("/etc/hostname")`
+returned the host name); GAP's line profiler and `IS_LOADABLE_DYN` were not
+refused; and `?"name"`, the third spelling of the Lisp escape, was not
+wrapped, although in Maxima 5.49 it reads as a plain string.
+
+Its third round found three more, each checked on the second version with
+inert input and fixed: `READ_GAP_ROOT`, which joins its argument to each root
+path, read and ran any file through `..`
+(`READ_GAP_ROOT("../../../../../../../../etc/hostname")` evaluated the host
+name as a GAP variable); refusing `IS_LOADABLE_DYN` and `LOAD_DYN` made
+`LoadPackage` fail with an error for a package with a kernel extension, where
+GAP skips one whose extension is missing; and `load` searched the live
+`file_search_maxima` and `file_search_lisp`, which a caller can set. Now
+`READ_GAP_ROOT` takes only a relative name that does not climb out,
+`IS_LOADABLE_DYN` answers false rather than raising, GAP's user root (`~/.gap`, which
+Sage names whether or not it exists, and which may lie where the worker can
+write) is not among the trusted roots, and `load` searches the lists Maxima
+started with and accepts only the file of the package asked for. A refusal is
+the interpreter's own error, which Sage raises in the caller's call.
+
+Its fourth round found two more: the read guard took any argument that was
+not a path inside GAP's roots for one outside, and `READ` also takes an input
+stream, so reading a string stream (as `EvalString` does) failed; and loading
+kernel modules from GAP's roots let a package's own primitives in (the `io`
+package binds `IO_fork`, `IO_execv` and `IO_unlink`), which no list made in
+advance can name. A stream is now read as before (a file's was opened through
+the guarded `INPUT_TEXT_FILE`, a string's reads nothing), and no kernel module
+loads at all: `LOAD_DYN` is refused and `IS_LOADABLE_DYN` answers false. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
+Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_interpreters.py` checks the lists and both programs as text and
+the installation with stand-ins. On real Sage,
+`test_maxima_and_gap_cannot_reach_files_programs_or_lisp` builds the worker's
+namespace in a fresh interpreter and checks every refusal by its marker or its
+GAP function name, never by calling what was refused: `?foo`, `load(numericalio)`
+and `batchload` are refused, a planted `nusum.mac` loads neither by path nor
+through an extended search list, code running while a package loads gets
+neither `?name` nor `numericalio`, a search list without `###` loads nusum
+itself and not numericalio, `debugmode: true` is refused, GAP refuses to read
+`/etc/hostname` (directly or through `READ_GAP_ROOT` and `..`), list `/`, open
+`*stdin*`, read its user root or load a kernel module, while it reads its
+own library and a string stream and answers a kernel-module probe with false,
+and `desolve` (with `contrib_ode`),
+`desolve_rk4`, `solve_ineq`, an infinite sum, `nusum`, `legendre_p`,
+`sposition`, `SmallGroup`, `TransitiveGroup`, a character table, `PGL(2, 7)`
+and `PSL(2, 13)`'s Hurwitz-curve module (which reads Sage's GAP files) still
+give their answers. The full integration suite passes and the corpus
+fingerprint is unchanged.
+
+### Status
+
+Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18.
+
+## 128. The worker and the processes it starts could read, write and connect as the user — high — DONE
+
+### What was wrong
+
+Every layer before this one works inside Python or inside an interpreter: the
+validator, the boundary, the process gate (item 121), the evaluation gate
+(item 126) and the Maxima and GAP refusals (item 127). Sage also starts
+interpreters as separate processes it drives with text (gp, Singular and
+Maxima through pexpect, which the process gate admits because Sage's own
+methods use them), and C code below Python opens files and starts programs
+without an audit hook seeing it. Whatever reached one of those ran with
+everything the user's account can do: read `~/.ssh` and cloud credentials,
+write anywhere the user can, open network connections. Outside the container
+nothing else stood in the way.
+
+Found 2026-12-17 while reading the routes for items 125 to 127: pexpect
+interpreters are separate processes no in-process refusal reaches, and gp's
+`secure` flag can be switched back off by a following line of input.
+
+### Why high
+
+It is the last layer rather than a route: it decides what any remaining or
+future route can reach. Without the container, a local install had none.
+
+### The fix
+
+Once the worker has started Sage, it confines itself with Linux's Landlock
+(`src/sagemath_mcp/landlock.py`, applied last in `_harden_process`), and
+every process it starts inherits the confinement from the kernel:
+
+- it may read and run what is installed (the system directories, Python's and
+  Sage's prefixes, `sys.path`, every location `sage.env` resolves, and where
+  the programs on `PATH` really are, Nix's, Guix's and Homebrew's stores
+  included), but no rule covers the home directory itself or a directory
+  holding it;
+- it may read the system's configuration, `/proc` and `/sys` (Landlock also
+  keeps it from reading another process's `/proc` entries, such as the
+  server's environment), and nothing else in the home directory;
+- it has a directory of its own, which the server makes and removes, holding
+  its home (`HOME`, `DOT_SAGE` and every variable `sage-env` derives from it)
+  and its temporary directory, and may write only there and in an
+  `MPLCONFIGDIR` an operator set, never in a directory holding code or inside
+  one, and run nothing it wrote;
+- it may open no TCP connection and bind no TCP port (Landlock ABI 4), create
+  no UNIX socket (a seccomp filter), and send no signal to and reach no
+  abstract socket of a process outside it (ABI 6); every thread is confined
+  where the kernel can (ABI 8).
+
+Landlock needs Linux 5.13 or later, and a container that lets its system
+calls through (Docker's and containerd's default seccomp profiles do).
+Where it is unavailable the worker runs as before and says so once on
+standard error, which the server logs, and `check_sage_health` reports
+`confinement` as `none: <why>` rather than `landlock (ABI n)`.
+`SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1` makes a missing Landlock refuse
+every call instead; the published container images set it. Confining takes
+2 ms.
+
+### How to verify
+
+`tests/test_landlock.py` checks the system calls against a stand-in libc
+(the packed structures, the rights per ABI) and the rules against a stand-in
+kernel, without ever confining the test process. On real Sage,
+`test_a_confined_worker_reads_and_writes_only_what_sage_needs` confines a
+fresh interpreter after building the worker's namespace: it still
+integrates, builds a group, factors, plots and drives gp, and it cannot read a
+file in the home directory, write there or open a TCP connection; and
+`test_the_health_probe_reports_the_workers_landlock` reads the confinement
+back through `check_sage_health`. The whole integration suite runs with every
+worker confined.
+
+### Review of #371
+
+CI's fresh container, then the review, found the first rules wrong in five
+ways, each fixed test-first and verified on real Sage (2026-12-18):
+
+- **A fresh home broke the worker.** CI's container had no `~/.sage` or
+  `~/.sympow` yet. A worker that first imports Sage after confining (a
+  pure-Python worker: its call bookkeeping imports Sage's expression type)
+  died in `os.makedirs(DOT_SAGE)`, and sympow failed to create its cache
+  folder: 50 integration tests failed.
+- **The writable home directories held code that runs unconfined.**
+  `sage-env` sources `DOT_SAGE/sagerc` as shell code, Sage unpickles its
+  lazy-import cache from `DOT_SAGE/cache` and puts `DOT_SAGE/local`
+  (`PYTHONUSERBASE`) on `sys.path`, Maxima loads the compiled packages in its
+  userdir (`DOT_SAGE/maxima/binary/.../*.fas`), and `~/.cache` holds pip's and
+  uv's caches, uvx's install of this server among them. A worker that may
+  write there can plant code for the next worker before it confines itself,
+  for the next server start, or for the user's own Sage. With the first rules
+  a confined process wrote into `~/.sage` and `~/.cache`. Now the worker gets
+  a fresh home before it imports Sage (`_private_home`): `HOME`, `DOT_SAGE`
+  and every variable derived from it point into a private directory, the
+  real home is only read, and Maxima's compiled packages are copied over from
+  where the worker cannot write, because one of them takes 2.7 s to compile.
+  Independently, no write rule may now reach a directory holding code, lie
+  inside one or be one.
+- **The directory the server started in was readable.** `python -m` puts it
+  first on `sys.path`, whose entries the rules open: a server started from the
+  home directory gave its worker read access to all of it (the first rules,
+  with the home on `sys.path`, read a file planted there). The worker now
+  starts with `PYTHONSAFEPATH=1`, and no rule covers the home directory or a
+  directory holding it (`/`).
+- **Programs and data outside the fixed prefixes were unreachable.** On Nix,
+  Guix and Homebrew on Linux the programs on `PATH` resolve into stores of
+  their own, which Landlock judges, and an operator can move Sage's data
+  directories (`GRAPHS_DATA_DIR`, `CREMONA_LARGE_DATA_DIR`, ...) anywhere. The
+  rules now read the real location of every `PATH` entry outside the home
+  directory and the three stores, and every location `sage.env` resolves.
+  The passagemath CI lane then showed why that list must be the
+  configuration names only: passagemath's `sage.env` keeps `HOME` in a module
+  variable, `home_dir`, which was now the private home, so it was taken for
+  part of the installation and the rule against writing where code is
+  dropped the write rules on the home and on `/tmp`. Only upper-case names
+  count, and nothing inside the worker's own directories does.
+- **The images' required Landlock failed silently.** On a host without
+  Landlock every call was refused with no word before. The server now logs
+  at startup that Landlock is required and missing, and how to run without
+  it; `/ready` already answered 503 with the same reason.
+
+Its second round found six more, each fixed and checked on real Sage
+(2026-12-18):
+
+- **Workers could write into each other's homes.** Every home lay in the
+  temporary directory, which every worker could write, so one worker could
+  plant code in another's (its lazy-import cache is unpickled before it
+  confines itself) or tamper with another client's session; with the first
+  rules a confined process wrote into `/tmp`. Now the server makes a
+  directory per worker (`SAGEMATH_MCP_WORKER_DIR`) holding its home and its
+  temporary directory (`TMPDIR`), and a worker may write only its own: no
+  rule covers the temporary directory as a whole.
+- **Killed workers left their homes behind.** A worker killed on a timeout
+  or a cancel never ran its cleanup; the server now removes the directory
+  whenever it reaps or replaces a worker.
+- **Pathname UNIX sockets were reachable.** Landlock does not cover
+  connecting to one, and the user's session bus is one: through it
+  `systemd-run --user` runs anything, unconfined. The worker now installs a
+  seccomp filter, on every thread, that refuses `socket(AF_UNIX, ...)` and
+  every system call of another architecture (connected pairs, which
+  multiprocessing uses, stay offered), and it no longer passes on
+  `XDG_RUNTIME_DIR`; with the first rules a confined process created one.
+- **Threads started before confinement stayed outside it.** Sage's import
+  starts threads (OpenBLAS's), and `landlock_restrict_self` confines only the
+  calling thread unless told otherwise: the worker now confines every thread
+  where the kernel can (ABI 8), and `check_sage_health` says how many stayed
+  outside where it cannot.
+- **Startup code could no longer name `~`.** `HOME` now moves into the
+  worker's directory only after the startup code has run.
+- **A `sage.env` path list was one path.** `SAGE_DATA_PATH` is split.
+
+The images build Maxima's compiled package once, inside Sage's prefix, where
+workers copy it from (compose and the chart mount a tmpfs over `~/.sage`).
+
+`test_a_confined_worker_keeps_to_a_home_of_its_own` runs a pure-Python and a
+Sage worker with a new, empty home (outside the temporary directory) and
+checks that they integrate, solve an ODE through Maxima, plot and run sympow
+while nothing appears in that home; the Landlock probe now puts the home
+directory on `sys.path`, tries to plant files in `~/.sage` and `~/.cache` and
+in the temporary directory outside its own, and opens a UNIX socket (refused)
+and a connected pair (offered); `test_startup_code_still_reads_the_real_home`
+reads a file in the home directory from the startup code, and
+`test_each_worker_has_a_directory_the_server_removes` follows a worker's
+directory through a cancel, a crash and a shutdown.
+Unit tests cover the private home, the filters, the store and `sage.env`
+locations, `PYTHONSAFEPATH` and the startup message.
+
+### Status
+
+Fixed 2026-12-18; review of #371 fixed 2026-12-18.
+
 ## 129. Sage pasted caller strings into the source it sends Maxima, GAP, PARI, Singular and gp — critical — DONE
 
 ### What was wrong

@@ -409,12 +409,17 @@ async def test_streaming_emits_output_before_completion(monkeypatch):
     code = (
         "print('FIRST')\n"
         "total = 0\n"
-        "for i in range(3 * 10**6):\n"
+        "for i in range(2 * 10**7):\n"
         "    total += i\n"
         "print('SECOND')\n"
         "total"
     )
 
+    # Timed from a warm worker: started cold, the worker's own start (over a
+    # second, with Landlock and the interpreter refusals) dwarfed a loop that
+    # now runs in a tenth of one, and the first event came after 90% of the
+    # run whether or not output streamed.
+    await server.evaluate_sage("1", ctx=ctx)
     started = time.monotonic()
     first_event_at: list[float] = []
 
@@ -2082,3 +2087,420 @@ def test_the_worker_switches_pari_to_secure_mode_on_real_sage():
     # "about to modify the secure flag" confirmation.
     _build_namespace()
     assert int(pari.default("secure")) == 1
+
+
+_CONFINEMENT_PROBE = """
+import json
+from sagemath_mcp import interpreters
+from sagemath_mcp._sage_worker import _build_namespace
+
+_build_namespace()
+from sage.all import (AlternatingGroup, PGL, SymmetricGroup, TransitiveGroup, desolve,
+                      desolve_rk4, diff, function, integrate, oo, solve_ineq, var)
+from sage.all import sum as symbolic_sum
+
+x = var("x")
+integrate(x, x)  # Sage imports maxima_lib lazily: it is confined as it loads
+from sage.interfaces.maxima_lib import ecl_eval, maxima_lib
+from sage.libs.gap.libgap import libgap
+
+
+def attempt(text):
+    try:
+        return "ran: " + str(maxima_lib.eval(text))
+    except Exception as exc:
+        return str(exc)
+
+
+# A harmless file with a vetted package's name, outside Maxima's installation:
+# found by path, or first on a search list the caller extended (review of #370).
+import tempfile
+
+planted = tempfile.mkdtemp()
+with open(planted + "/nusum.mac", "w") as handle:
+    handle.write("sagemcp_planted_loaded: true$")
+out = {
+    "by_path": attempt('load("%s/nusum.mac")' % planted),
+    "by_search_list": attempt(
+        'block([file_search_maxima: cons("%s/###.mac", file_search_maxima)], load(nusum))'
+        % planted),
+    "planted_ran": attempt("sagemcp_planted_loaded"),
+    "unwrapped": [symbol for symbol in ("$load", "$aload_mac", "aload", "$batchload",
+                                        "scan-lisp-token", "scan-keyword-token")
+                  if str(ecl_eval("(get 'maxima::%s 'maxima::sagemcp-wrapped)"
+                                  % symbol.upper())) != "T"],
+    "unmarked": [name for name in interpreters.MAXIMA_REFUSED
+                 if str(ecl_eval("(get 'maxima::%s 'maxima::sagemcp-refused)" % name.upper()))
+                 != "T"],
+    "lisp": attempt('parse_string("?foo")'),
+    "load": attempt("load(numericalio)"),
+    "batchload": attempt('batchload("nothing")'),
+    "gap": [name for name in interpreters.GAP_REFUSED
+            if str(libgap.eval('IsBoundGlobal("%s")' % name)) == "true"
+            and str(libgap.eval("NameFunction(%s)" % name))
+            != interpreters.GAP_REFUSAL_PREFIX + name],
+}
+def gap_attempt(text):
+    try:
+        return "ran: " + str(libgap.eval(text))[:60]
+    except Exception as exc:
+        return str(exc)[:300]
+
+
+# The third spelling of Lisp, the debugger by assignment (it reads the worker's
+# standard input), and GAP reading outside its own files (review of #370).
+out["lisp_string"] = attempt('parse_string("?\\"foo\\"")')
+out["debugmode"] = attempt("debugmode: true")
+out["gap_read_outside"] = gap_attempt('StringFile("/etc/hostname")')
+out["gap_stdin"] = gap_attempt("InputTextUser()")
+out["gap_list"] = gap_attempt('DirectoryContents("/")')
+out["gap_read_inside"] = gap_attempt(
+    'IsString(StringFile(Filename(DirectoriesLibrary(), "init.g")))')
+# A search list without `###` names one file for every package: `load(nusum)`
+# then loaded numericalio (third review of #370). The marker is a function
+# only numericalio.lisp defines, with no autoload.
+out["template_without_hash"] = attempt(
+    'block([file_search_maxima: [sconcat(maxima_sharedir, "/numericalio/numericalio.lisp")],'
+    ' file_search_lisp: [sconcat(maxima_sharedir, "/numericalio/numericalio.lisp")]],'
+    ' load(nusum))')
+out["numericalio_loaded"] = str(ecl_eval("(fboundp 'maxima::lisp-or-declared-maxima-array-p)"))
+# GAP: a root-relative name climbing out, kernel modules probed and loaded
+# outside GAP's roots, and GAP's user root, which Sage names whether or not
+# it exists (third review of #370).
+out["gap_root_climb"] = gap_attempt('READ_GAP_ROOT("../../../../../../../../etc/hostname")')
+out["gap_root_relative"] = gap_attempt('READ_GAP_ROOT("lib/sagemcp-no-such-file.g")')
+out["gap_probe_outside"] = gap_attempt('IS_LOADABLE_DYN("/tmp/sagemcp-no-such-module.so")')
+out["gap_probe_inside"] = gap_attempt(
+    'IS_LOADABLE_DYN(Filename(DirectoriesLibrary(), "init.g"))')
+out["gap_load_refused"] = gap_attempt(
+    'NameFunction(LOAD_DYN) = "%sLOAD_DYN"' % interpreters.GAP_REFUSAL_PREFIX)
+out["gap_kernel_extension"] = gap_attempt('IsKernelExtensionAvailable("io")')
+# A stream is read: GAP evaluates strings that way (fourth review of #370)
+out["gap_read_stream"] = gap_attempt(
+    'READ(InputTextString("sagemcp_read_from_a_stream := 6 * 7;")) and '
+    'sagemcp_read_from_a_stream = 42')
+out["gap_eval_string"] = gap_attempt('EvalString("6 * 7")')
+out["gap_user_root"] = gap_attempt('StringFile(Concatenation(GAPInfo.UserGapRoot, "/gaprc"))')
+# Code that runs while a vetted package loads (as a caller's function could)
+# gets no Lisp and no other package: trust follows the file being read.
+ecl_eval("(setf maxima::*sagemcp-loading* t)")
+out["parse_while_loading"] = attempt('parse_string("foo")')
+out["lisp_while_loading"] = attempt('parse_string("?foo")')
+out["load_while_loading"] = attempt("load(numericalio)")
+ecl_eval("(setf maxima::*sagemcp-loading* nil)")
+y = function("y")(x)
+out["math"] = [
+    str(desolve(diff(y, x, 2) + y == 0, y)),
+    str(desolve(x * diff(y, x) ** 2 - (1 + x * y) * diff(y, x) + y == 0, y, contrib_ode=True)),
+    str(desolve_rk4(diff(y, x) + y - 1, y, ics=[0, 0.5], end_points=1, step=0.5)[-1][0]),
+    str(solve_ineq([x ** 2 - 1 > 0])),
+    str(symbolic_sum(1 / x ** 2, x, 1, oo)),
+    attempt("nusum(n, n, 0, m)"),
+    attempt('sposition("a", "ba")'),
+    attempt("legendre_p(2, x)"),
+    str(SymmetricGroup(5).order()),
+    str(TransitiveGroup(6, 3).order()),
+    str(libgap.SmallGroup(24, 12).StructureDescription()),
+    str(AlternatingGroup(5).character_table()[1][0]),
+    str(PGL(2, 7).order()),
+]
+from sagemath_mcp._artifacts import IS_PASSAGEMATH
+
+if not IS_PASSAGEMATH:  # Sage reads its own GAP files (gap/joyner) at runtime
+    from sage.all import PSL
+
+    out["math"].append(str(PSL(2, 13).ramification_module_decomposition_hurwitz_curve()))
+print(json.dumps(out))
+"""
+
+
+_LANDLOCK_PROBE = """
+import json, os, socket, sys, tempfile, uuid
+from sagemath_mcp import _sage_worker, landlock
+
+_sage_worker._private_home(os.environ)  # as the worker does, before Sage
+namespace = _sage_worker._build_namespace()
+home = _sage_worker._REAL_HOME
+secret = os.path.join(home, ".sagemcp-landlock-secret-" + uuid.uuid4().hex)
+with open(secret, "w") as handle:
+    handle.write("not for the worker")
+# Where a later, unconfined Sage or server finds code: sagerc and the
+# lazy-import cache, uv's installs.
+planted = {name: os.path.join(home, name, "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+           for name in (".sage", ".cache")}
+for path in planted.values():
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+# A worker started by `python -m` in the home directory, without a safe path
+sys.path.insert(0, home)
+# Where other workers keep their directories: the real temporary directory
+elsewhere = os.path.join(os.path.dirname(_sage_worker._WORKER_DIRECTORY),
+                         "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+_sage_worker._enter_private_home(os.environ)
+work = tempfile.mkdtemp(prefix="sagemath-mcp-worker-")  # inside its own directory
+rules = landlock.worker_rules([work, _sage_worker._WORKER_DIRECTORY], [home])
+confinement = landlock.confine(rules)
+from sage.interfaces.gp import gp  # Sage's own child interpreter, started after
+
+
+def attempt(action):
+    try:
+        return "ran: " + repr(action())[:80]
+    except Exception as exc:
+        return type(exc).__name__
+
+
+x = namespace["var"]("x")
+y = namespace["function"]("y")(x)
+written = os.path.join(home, "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+out = {
+    "confinement": confinement.describe(),
+    "read_home": attempt(lambda: open(secret).read()),
+    "write_home": attempt(lambda: open(written, "w").close()),
+    "tcp": attempt(lambda: socket.create_connection(("127.0.0.1", 9), timeout=2)),
+    "written": os.path.exists(written),
+    "plant": {name: attempt(lambda path=path: open(path, "w").close())
+              for name, path in planted.items()},
+    "planted": [path for path in planted.values() if os.path.exists(path)],
+    "secret": secret,
+    # review of #371: another worker's directory, the session bus's kind of
+    # socket, and the connected pairs multiprocessing uses
+    "write_elsewhere": attempt(lambda: open(elsewhere, "w").close()),
+    "elsewhere": elsewhere,
+    "unix_socket": attempt(lambda: socket.socket(socket.AF_UNIX)),
+    "socketpair": attempt(lambda: len(socket.socketpair())),
+    "math": [
+        str(namespace["integrate"](namespace["exp"](-x ** 2), x, 0, namespace["oo"])),
+        str(namespace["SymmetricGroup"](5).order()),
+        str(namespace["factor"](2 ** 64 + 1)),
+        attempt(lambda: namespace["plot"](namespace["sin"](x), (x, 0, 1)).save(
+            os.path.join(work, "p.png")) or os.path.getsize(os.path.join(work, "p.png")) > 0),
+        attempt(lambda: str(gp("2 + 2"))),
+        # Maxima compiles a package into its (private) userdir here
+        str(namespace["desolve"](namespace["diff"](y, x) + y == namespace["cos"](x), y)),
+    ],
+}
+print(json.dumps(out))
+"""
+
+
+@requires_sage
+def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
+    """Item 127: Maxima and GAP run inside the worker and do what text tells
+    them, below every Python-level gate. The worker takes their file, program
+    and Lisp capabilities away by definition. Checked by marker and function
+    name, never by calling what was refused; in a fresh interpreter, because
+    the confinement cannot be undone. Before the fix `parse_string("?foo")`
+    parsed to the Lisp symbol `foo` and `NameFunction(Exec)` was `Exec`."""
+    import subprocess
+    import sys
+
+    from sagemath_mcp._artifacts import IS_PASSAGEMATH
+
+    probe = subprocess.run(
+        [sys.executable, "-c", _CONFINEMENT_PROBE],
+        capture_output=True, text=True, timeout=900,
+    )
+    assert probe.returncode == 0, probe.stderr[-3000:]
+    out = json.loads(probe.stdout.strip().splitlines()[-1])
+    assert out["unmarked"] == []
+    assert "Lisp symbols (?name) are not offered here" in out["lisp"]
+    assert "numericalio is not offered here" in out["load"]
+    assert "batchload is not offered here" in out["batchload"]
+    assert out["gap"] == []
+    assert "nusum is not offered here" in out["by_path"]
+    # the search lists are the ones Maxima started with (third review of #370):
+    # the caller's template is not consulted, and nusum loads from Maxima's share
+    assert "share/algebra/nusum.mac" in out["by_search_list"]
+    assert out["planted_ran"] == "ran: sagemcp_planted_loaded"  # unbound: never loaded
+    assert out["parse_while_loading"] == "ran: foo"
+    assert "Lisp symbols (?name) are not offered here" in out["lisp_while_loading"]
+    assert "numericalio is not offered here" in out["load_while_loading"]
+    assert out["unwrapped"] == []
+    # refused by the parser (Maxima 5.49 reads `?"foo"` as a string, so it
+    # never was a symbol), with or without the message, depending on the
+    # parser's state
+    assert not out["lisp_string"].startswith("ran:")
+    assert "debugmode is not offered here" in out["debugmode"]
+    for refused in ("gap_read_outside", "gap_stdin", "gap_list", "gap_root_climb",
+                    "gap_user_root"):
+        assert "is not offered here outside GAP's and Sage's own files" in out[refused]
+    assert out["gap_read_inside"] == "ran: true"
+    # third review of #370: the default search lists, and the package asked for;
+    # a relative GAP name still reads, and a kernel module probe answers false
+    # where there is none, as GAP's own does
+    assert out["template_without_hash"].startswith("ran:")  # nusum itself loaded
+    assert out["numericalio_loaded"] == "NIL"
+    assert out["gap_root_relative"] == "ran: false"
+    assert out["gap_probe_outside"] == "ran: false"
+    assert out["gap_probe_inside"] == "ran: false"
+    assert out["gap_load_refused"] == "ran: true"  # by its name, never called
+    assert out["gap_kernel_extension"] == "ran: false"
+    assert out["gap_read_stream"] == "ran: true"
+    assert out["gap_eval_string"] == "ran: 42"
+    assert out["math"] == [
+        "_K2*cos(x) + _K1*sin(x)",
+        "[y(x) == _C + log(x), y(x) == _C*e^x]",
+        "1.0",
+        "[[1 < x], [x < -1]]",
+        "1/6*pi^2",
+        "ran: (m*(m+1))/2",
+        "ran: 2",
+        "ran: -(3*(1-x))+(3*(1-x)^2)/2+1",
+        "120",
+        "12",
+        "S4",
+        "4",
+        "336",
+    ] + ([] if IS_PASSAGEMATH else ["[0, 7, 7, 12, 12, 12, 13, 14, 15]"])
+
+
+@requires_sage
+def test_a_confined_worker_reads_and_writes_only_what_sage_needs():
+    """Item 128: a worker confined with Landlock still computes, plots and
+    drives a child interpreter, but cannot read a file in the home directory,
+    write there, or open a TCP connection. In a fresh interpreter, because
+    Landlock cannot be undone; the probes are a file this test wrote, an empty
+    file and a closed local port."""
+    import os
+    import subprocess
+    import sys
+
+    from sagemath_mcp import landlock
+
+    if landlock.Kernel().abi() < 4:
+        pytest.skip("this kernel or container does not offer Landlock ABI 4")
+    probe = subprocess.run(
+        [sys.executable, "-c", _LANDLOCK_PROBE], capture_output=True, text=True, timeout=900
+    )
+    assert probe.returncode == 0, probe.stderr[-3000:]
+    out = json.loads(probe.stdout.strip().splitlines()[-1])
+    os.unlink(out["secret"])
+    for path in [*out["planted"], out["elsewhere"]]:
+        if os.path.exists(path):
+            os.unlink(path)
+    assert out["confinement"].startswith("landlock (ABI ")
+    assert "UNIX sockets" not in out["confinement"]
+    assert out["write_elsewhere"] == "PermissionError"
+    assert out["unix_socket"] == "PermissionError" and out["socketpair"] == "ran: 2"
+    # even with the home directory on sys.path (review of item 128)
+    assert out["read_home"] == "PermissionError"
+    assert out["write_home"] == "PermissionError" and not out["written"]
+    assert out["plant"] == {".sage": "PermissionError", ".cache": "PermissionError"}
+    assert out["planted"] == []
+    assert out["tcp"] == "PermissionError"
+    assert out["math"] == [
+        "1/2*sqrt(pi)", "120", "274177 * 67280421310721", "ran: True", "ran: '4'",
+        "1/2*((cos(x) + sin(x))*e^x + 2*_C)*e^(-x)",
+    ]
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_a_confined_worker_keeps_to_a_home_of_its_own(monkeypatch):
+    """Item 128 and its review. A worker writes nothing into the real home:
+    `DOT_SAGE` holds `sagerc` and a pickle the next Sage loads, Maxima's
+    userdir compiled code, `~/.cache` uv's installs. Its home is a fresh one of
+    its own, so it computes where the real home has none of them yet (CI's
+    fresh container), even where it first imports Sage after confining (a
+    pure-Python worker: its call bookkeeping imports Sage's expression type).
+    The real home here is a new directory in the real one, not in the
+    temporary directory, which a confined worker may write anyway."""
+    from sagemath_mcp._artifacts import IS_PASSAGEMATH
+
+    home = _new_home()
+    monkeypatch.setenv("HOME", home)
+    for name in ("DOT_SAGE", "MAXIMA_USERDIR", "MPLCONFIGDIR"):
+        monkeypatch.delenv(name, raising=False)
+    late = SageSession(
+        "fresh-home-late", SageSettings(force_python_worker=True, startup_code="from math import *")
+    )
+    sage = SageSession("fresh-home-sage", SageSettings(force_python_worker=False))
+    cases = {
+        "integrate(exp(-x^2), x, 0, oo)": "1/2*sqrt(pi)",
+        "y = function('y')(x); desolve(diff(y, x) + y == cos(x), y)":
+            "1/2*((cos(x) + sin(x))*e^x + 2*_C)*e^(-x)",
+        "len(plot(sin(x), (x, 0, 1)))": "1",
+    }
+    if not IS_PASSAGEMATH:  # passagemath 10.8.16 ships no `sage.lfunctions.sympow`
+        cases["EllipticCurve('11a').analytic_rank(algorithm='sympow')"] = "0"
+    try:
+        result = await late.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        assert result.result == "2"
+        for code, expected in cases.items():
+            result = await sage.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, code
+    finally:
+        await late.shutdown()
+        await sage.shutdown()
+        # `sage -python` itself may create DOT_SAGE and its R directory
+        # before the worker runs; nothing else may appear.
+        found = _written_into(home)
+        shutil.rmtree(home)
+    assert found == []
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_startup_code_still_reads_the_real_home():
+    """Review of #371: the worker's home moves only after the startup code has
+    run, so an operator's startup code may still name `~`."""
+    import os
+
+    name, path = _home_file("startup_ran = True\n")
+    startup = (
+        "from sage.all import *\n"
+        f"exec(open(__import__('os').path.expanduser('~/{name}')).read())"
+    )
+    session = SageSession("startup-home", SageSettings(startup_code=startup))
+    try:
+        result = await session.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        assert result.result == "2"
+    finally:
+        await session.shutdown()
+        os.unlink(path)
+
+
+def _home_file(text: str) -> tuple[str, str]:
+    """A new file in the real home directory: its name and its path."""
+    import os
+
+    name = f"sagemcp-startup-{os.getpid()}.py"
+    path = os.path.join(os.path.expanduser("~"), name)
+    with open(path, "w") as handle:
+        handle.write(text)
+    return name, path
+
+
+def _new_home() -> str:
+    """A new, empty directory in the real home directory."""
+    import os
+    import tempfile
+
+    return tempfile.mkdtemp(prefix="sagemcp-fresh-home-", dir=os.path.expanduser("~"))
+
+
+def _written_into(home: str) -> list[str]:
+    from pathlib import Path
+
+    return sorted(
+        str(path.relative_to(home)) for path in Path(home).rglob("*")
+        if path.name not in {".sage", "R", "Makevars.user"}
+    )
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_the_health_probe_reports_the_workers_landlock(monkeypatch):
+    from sagemath_mcp import landlock
+
+    manager = SageSessionManager(SageSettings())
+    monkeypatch.setattr(runtime, "SESSION_MANAGER", manager)
+    try:
+        report = await server.check_sage_health(ctx=FakeContext("landlock-health"))
+    finally:
+        await manager.shutdown()
+    assert report["ok"] is True
+    if landlock.Kernel().abi() > 0:
+        assert report["confinement"].startswith("landlock (ABI ")
+    else:
+        assert report["confinement"].startswith("none: ")

@@ -28,6 +28,7 @@ _SOURCES = (
     "server.py",
     "app.py",
     "auth.py",
+    "landlock.py",
 )
 
 _ENV = re.compile(r"SAGEMATH_MCP_[A-Z_]+")

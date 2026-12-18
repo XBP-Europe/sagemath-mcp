@@ -4,7 +4,9 @@ import json
 import os
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -302,9 +304,9 @@ def test_an_error_that_cannot_be_shown_still_keeps_the_session(monkeypatch):
 
 
 def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_path):
-    """The real hooks and chdir would outlive this test process, so all are
-    recorded instead (REVIEW_ACTIONS 121, 126)."""
-    from sagemath_mcp import _sage_worker, evals, spawns
+    """The real hooks, chdir and Landlock would outlive this test process, so
+    all are recorded instead (REVIEW_ACTIONS 121, 126, 128)."""
+    from sagemath_mcp import _sage_worker, evals, landlock, spawns
 
     moves: list[str] = []
     installs: list[list[str]] = []
@@ -314,6 +316,10 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     monkeypatch.setattr(spawns, "install", installs.append)
     monkeypatch.setattr(evals, "install", lambda: gates.append("evals"))
     monkeypatch.setattr(_sage_worker, "_guard_attribute_copiers", guarded.append)
+    confined: list[landlock.Rules] = []
+    monkeypatch.setattr(
+        landlock, "confine", lambda rules: confined.append(rules) or landlock.Confinement(6)
+    )
     monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(_sage_worker, "_WORKSPACE", None)
     monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
@@ -328,6 +334,9 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     assert gates == ["evals"]
     assert os.path.basename(workspace.name).startswith("sagemath-mcp-worker-")
     assert len(guarded) == 1 and sys.modules["sys"] in guarded[0]
+    # Landlock last, with the private directory writable
+    assert len(confined) == 1 and (workspace.name, landlock.WRITE) in confined[0].entries
+    assert _sage_worker._CONFINEMENT == landlock.Confinement(6)
     workspace.cleanup()
 
     # With Sage, its own temporary directory too: PALP's files are there.
@@ -340,13 +349,107 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     del fake.TMP_DIR_FILENAME_BASE  # type: ignore[attr-defined]
     assert _sage_worker._sage_temporary_directory() == []
 
+    # With a directory of its own, the confinement keeps the real home out.
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    monkeypatch.setattr(_sage_worker, "_WORKER_DIRECTORY", str(tmp_path / "own"))
+    monkeypatch.setattr(_sage_worker, "_REAL_HOME", str(tmp_path / "real"))
+    seen: list[tuple[list[str], list[str]]] = []
+    monkeypatch.setattr(
+        landlock, "worker_rules", lambda writable, kept: seen.append((writable, kept)) or []
+    )
+    _sage_worker._harden_process()
+    assert seen[-1][0][1] == str(tmp_path / "own") and seen[-1][1] == [str(tmp_path / "real")]
+    cast(Any, _sage_worker._WORKSPACE).cleanup()
+
     order: list[str] = []
+    monkeypatch.setattr(_sage_worker, "_private_home", lambda env: order.append("home"))
     monkeypatch.setattr(_sage_worker, "_build_namespace", lambda: order.append("namespace") or {})
+    monkeypatch.setattr(_sage_worker, "_enter_private_home", lambda env: order.append("enter"))
     monkeypatch.setattr(_sage_worker, "_harden_process", lambda: order.append("harden"))
     monkeypatch.setattr(_sage_worker.sys, "stdin", io.StringIO(""))
     assert _sage_worker._main(harden=True) == 0
-    assert order == ["namespace", "harden"]
+    # the startup code runs with the real HOME, as an operator wrote it
+    assert order == ["home", "namespace", "enter", "harden"]
 
+
+def test_the_worker_gets_a_home_of_its_own(monkeypatch, tmp_path):
+    """Review of item 128: `sage-env` sources `DOT_SAGE/sagerc`, Sage unpickles
+    its lazy-import cache from `DOT_SAGE/cache` and puts `DOT_SAGE/local` on
+    `sys.path`, Maxima loads compiled packages from its userdir, and
+    `~/.cache` holds uv's installs. The worker points all of it, and its
+    temporary directory, into the directory the server made for it, and copies
+    Maxima's compiled packages over, read-only at their source. `HOME` moves
+    only once the startup code has run."""
+    from sagemath_mcp import _sage_worker
+
+    real = tmp_path / "real"
+    compiled = real / ".sage" / "maxima" / "binary" / "5_49_0" / "ecl"
+    compiled.mkdir(parents=True)
+    (compiled / "lu.fas").write_bytes(b"compiled")
+    image = tmp_path / "image-seed" / "5_49_0" / "ecl"
+    image.mkdir(parents=True)
+    (image / "mring.fas").write_bytes(b"built into the image")
+    monkeypatch.setattr(_sage_worker, "MAXIMA_BINARY_SEED", str(tmp_path / "image-seed"))
+    monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
+    for name in ("_WORKER_DIRECTORY", "_HOME", "_REAL_HOME", "_OWN_DIRECTORY"):
+        monkeypatch.setattr(_sage_worker, name, None)
+    given = tmp_path / "given"
+    given.mkdir()
+    environ = {
+        "HOME": str(real),
+        "DOT_SAGE": f"{real}/.sage/",  # sage-env adds the slash
+        "MAXIMA_USERDIR": f"{real}/.sage/maxima",
+        "MPLCONFIGDIR": f"{real}/.sage/matplotlib-1.5.1",
+        "PYTHONUSERBASE": f"{real}/.sage/local",
+        "XDG_CACHE_HOME": f"{real}/.cache",
+        "XDG_RUNTIME_DIR": "/run/user/1000",
+        "SAGE_ROOT": f"{real}/sage",  # Sage installed in the home: not moved
+        "PATH": "/usr/bin",
+        "SAGEMATH_MCP_WORKER_DIR": str(given),
+    }
+    _sage_worker._private_home(environ)
+    home = f"{given}/home"
+    assert _sage_worker._WORKER_DIRECTORY == str(given) and _sage_worker._HOME == home
+    assert _sage_worker._REAL_HOME == str(real) and _sage_worker._OWN_DIRECTORY is None
+    assert environ == {
+        "HOME": str(real),  # until the startup code has run
+        "DOT_SAGE": f"{home}/.sage/",
+        "MAXIMA_USERDIR": f"{home}/.sage/maxima",
+        "MPLCONFIGDIR": f"{home}/.sage/matplotlib-1.5.1",
+        "PYTHONUSERBASE": f"{home}/.sage/local",
+        "XDG_CACHE_HOME": f"{home}/.cache",
+        "XDG_CONFIG_HOME": f"{home}/.config",
+        "XDG_DATA_HOME": f"{home}/.local/share",
+        "XDG_STATE_HOME": f"{home}/.local/state",
+        "SAGE_ROOT": f"{real}/sage",
+        "PATH": "/usr/bin",
+        "TMPDIR": f"{given}/tmp",
+    }
+    assert _sage_worker.tempfile.tempdir == f"{given}/tmp"
+    binary = Path(home) / ".sage" / "maxima" / "binary" / "5_49_0" / "ecl"
+    assert (binary / "lu.fas").read_bytes() == b"compiled"
+    assert (binary / "mring.fas").read_bytes() == b"built into the image"
+    _sage_worker._enter_private_home(environ)
+    assert environ["HOME"] == home
+
+    # A worker started without one (by hand, or by a test) makes its own; and
+    # without sage-env (conda's `sage`, passagemath) Maxima defaults to
+    # ~/.maxima, an operator's userdir is not shared, and nothing to copy is
+    # no error.
+    monkeypatch.setattr(_sage_worker, "MAXIMA_BINARY_SEED", str(tmp_path / "none"))
+    monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
+    environ = {"HOME": str(real), "MAXIMA_USERDIR": "/srv/maxima"}
+    _sage_worker._private_home(environ)
+    own = cast(Any, _sage_worker._OWN_DIRECTORY).name
+    assert os.path.dirname(own) == str(tmp_path) and _sage_worker._WORKER_DIRECTORY == own
+    assert environ["DOT_SAGE"] == f"{own}/home/.sage"
+    assert environ["MAXIMA_USERDIR"] == f"{own}/home/.maxima"
+    assert environ["MPLCONFIGDIR"] == f"{own}/home/.config/matplotlib"
+    cast(Any, _sage_worker._OWN_DIRECTORY).cleanup()
+    monkeypatch.setattr(_sage_worker, "_HOME", None)
+    environ = {"HOME": "/kept"}
+    _sage_worker._enter_private_home(environ)
+    assert environ == {"HOME": "/kept"}
 
 def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch):
     """The startup code first ran before the worker moved into its private
@@ -2479,3 +2582,44 @@ def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> No
     worker._install_guarded_sage_eval()
     worker._refuse_external_sat_solvers()
     worker._secure_sql_databases()
+
+
+def test_a_worker_without_landlock_says_so_and_can_be_made_to_refuse(monkeypatch, capsys):
+    """Item 128: best effort by default; SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1
+    turns a missing Landlock into a refusal of every call. Landlock itself is
+    never applied in this process."""
+    from sagemath_mcp import _sage_worker, landlock
+
+    workspace = SimpleNamespace(name="/tmp/sagemath-mcp-worker-x")
+    monkeypatch.setattr(_sage_worker, "_WORKSPACE", workspace)
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    monkeypatch.setattr(_sage_worker, "_CONFINEMENT_ERROR", None)
+    monkeypatch.setattr(landlock, "confine", lambda rules: landlock.Confinement(0, "no Landlock"))
+    monkeypatch.delenv(landlock.REQUIRE_VARIABLE, raising=False)
+    _sage_worker._confine_worker()
+    assert "worker runs without Landlock: no Landlock" in capsys.readouterr().err
+    assert _sage_worker._CONFINEMENT_ERROR is None
+    assert _sage_worker._execute("1 + 1", False, False, {})["ok"]
+
+    monkeypatch.setenv(landlock.REQUIRE_VARIABLE, "1")
+    _sage_worker._confine_worker()
+    refused = _sage_worker._execute("1 + 1", False, False, {})
+    assert refused["error"]["type"] == "StartupError"
+    assert "requires Landlock" in refused["error"]["message"]
+    assert "no Landlock" in refused["error"]["message"]
+
+
+def test_the_worker_reports_its_confinement(monkeypatch):
+    from sagemath_mcp import _sage_worker, landlock
+
+    monkeypatch.setattr(_sage_worker, "_build_namespace", dict)
+    monkeypatch.setattr(_sage_worker, "_CONFINEMENT", landlock.Confinement(4))
+    monkeypatch.setattr(
+        _sage_worker.sys, "stdin", io.StringIO('{"type": "status", "id": "s1"}\n')
+    )
+    out = io.StringIO()
+    monkeypatch.setattr(_sage_worker, "_protocol_stream", lambda: out)
+    assert _sage_worker._main() == 0
+    assert json.loads(out.getvalue()) == {
+        "ok": True, "id": "s1", "confinement": "landlock (ABI 4)"
+    }

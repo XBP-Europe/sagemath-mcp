@@ -1038,6 +1038,16 @@ helper stays formal when converted (`function('expand')` does not expand); one
 named after a SymPy function class (`sin`) becomes it.
 See REVIEW_ACTIONS.md item 125.
 
+**Arguments Sage writes as source read as what they are.** Where Sage pastes an
+argument into what it sends Maxima, GAP, PARI, Singular or gp, the argument must
+read as what the parameter is for: `desolve`'s initial conditions and
+`desolve_rk4`'s bounds as numbers, variables as names,
+`PermutationGroup(gap_group='SymmetricGroup(3)')` as a group constructor,
+`UniversalCyclotomicField()('E(5)')` as a cyclotomic number. Pass Sage numbers
+and symbols, as you would anyway; a string holding `;`, quotes or a call to
+`system` is refused. A Dokchitser L-series takes its coefficients as a list or an
+expression in `k`, not a `pari_precode` program. See REVIEW_ACTIONS.md item 129.
+
 **The worker does not inherit the server's environment.** It is started with the
 variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary
 directories, the Python and library paths, `SAGE_*` and the other variables

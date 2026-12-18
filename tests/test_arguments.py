@@ -1,0 +1,258 @@
+"""Arguments Sage writes into another interpreter's source (REVIEW_ACTIONS 129).
+
+With stand-ins: the real routes are the integration tests'
+(`test_caller_strings_reach_no_interpreter_as_source`).
+"""
+
+from __future__ import annotations
+
+import sys
+import types
+from typing import Any
+
+import pytest
+
+from sagemath_mcp import arguments
+from sagemath_mcp.policy import SecurityViolation
+
+
+@pytest.mark.parametrize(
+    ("grammar", "text"),
+    [
+        (arguments.NUMBER, "1/2"), (arguments.NUMBER, "sqrt(2) + pi"),
+        (arguments.NUMBER, "1e-05"), (arguments.NUMBER, "-0.5*I"),
+        (arguments.EXPRESSION, "tau(k)"), (arguments.EXPRESSION, "2*n^(11/2)"),
+        (arguments.GAP_GROUP, "PGL(2,7)"), (arguments.GAP_GROUP, 'AtlasGroup("Suz")'),
+        (arguments.GAP_GROUP, "SuzukiGroup(IsPermGroup,8)"), (arguments.GAP_GROUP, "Group([()])"),
+        (arguments.GAP_GROUP, "Image(IsomorphismPermGroup(AbelianGroup([2, 3])))"),
+        (arguments.PERMUTATIONS, "[(1,2), (3,4,5)]"),
+        (arguments.CYCLOTOMIC, "E(5) + E(5)^4"), (arguments.NUMBER_LIST, "[1, 2, -3/4]"),
+    ],
+)
+def test_what_sage_and_mathematics_write_passes(grammar: arguments.Grammar, text: str) -> None:
+    assert grammar.problem(text) is None
+
+
+@pytest.mark.parametrize(
+    ("grammar", "text", "problem"),
+    [
+        (arguments.NUMBER, "0;b", "characters"),
+        (arguments.NUMBER, "system(1)", "names `system`"),
+        (arguments.NUMBER, "f(1)", "calls `f`"),
+        (arguments.EXPRESSION, "(1)(2)", "calls the value"),
+        (arguments.EXPRESSION, "(1", "do not balance"),
+        (arguments.EXPRESSION, "1)", "do not balance"),
+        (arguments.EXPRESSION, "1, 2", "comma outside"),
+        (arguments.GAP_GROUP, "Size(1)", "names `Size`"),
+        (arguments.GAP_GROUP, 'Group("a;b")', "characters"),
+        (arguments.PERMUTATIONS, "['(1,2)']", "characters"),
+        (arguments.NUMBER_LIST, "[1, x]", "characters"),
+        (arguments.CYCLOTOMIC, "Exec(1)", "names `Exec`"),
+        (arguments.CYCLOTOMIC, "Sqrt(2) + Size(1)", "names `Size`"),
+        (arguments.CYCLOTOMIC, "E(5);1", "characters"),
+    ],
+)
+def test_text_that_is_not_the_argument_is_refused(
+    grammar: arguments.Grammar, text: str, problem: str
+) -> None:
+    found = grammar.problem(text)
+    assert found is not None and problem in found
+
+
+def test_the_checks_name_the_argument_and_the_text() -> None:
+    arguments.check_text("A bound", 1, arguments.NUMBER)
+    with pytest.raises(SecurityViolation, match=r"A bound written as '0;b'.*a number\. Hint"):
+        arguments.check_text("A bound", "0;b", arguments.NUMBER, "Hint")
+    arguments.check_identifier("The variable", "x")
+    for bad in ("x;b", "system", 3):
+        with pytest.raises(SecurityViolation, match="must be a variable's name"):
+            arguments.check_identifier("The variable", bad)
+    arguments.check_variable_or_function("The dependent variable", "y(x)")
+    arguments.check_variable_or_function("The dependent variable", "y")
+    with pytest.raises(SecurityViolation):
+        arguments.check_variable_or_function("The dependent variable", "y(x);b")
+    arguments.check_numbers("An initial condition", [0, (1, "1/2")])
+    with pytest.raises(SecurityViolation):
+        arguments.check_numbers("An initial condition", [0, ["0;b"]])
+
+
+def _recorder() -> tuple[list[tuple[Any, ...]], Any]:
+    calls: list[tuple[Any, ...]] = []
+
+    def original(*args: Any, **kwds: Any) -> str:
+        """The original."""
+        calls.append((args, kwds))
+        return "ran"
+
+    return calls, original
+
+
+def test_the_namespace_functions_check_their_arguments() -> None:
+    calls, original = _recorder()
+    ns: dict[str, Any] = {name: original for name in arguments._NAMESPACE_RULES}
+    ns["other"] = original
+    arguments.guard_namespace(ns)
+    arguments.guard_namespace(ns)  # a reset: not wrapped twice
+    assert ns["other"] is original and ns["desolve"].__doc__ == "The original."
+    assert ns["desolve"].sagemcp_guarded and ns["desolve"].__name__ == "original"
+    assert arguments.original_of(ns["desolve"]) is original  # for the allowlist generator
+    assert arguments.original_of(original) is original
+    assert arguments.original_of(3) == 3  # not weakly referenceable
+    ok = {
+        "desolve": (("de", "y", [0, 1, 2], "x"), {}),
+        "desolve_system": (("des", "vars"), {"ics": [0, 1], "ivar": "t"}),
+        "desolve_laplace": (("de", ["y(x)", "x"]), {"ics": [0, 1]}),
+        "desolve_rk4": (("de", "y(x)", [0, 0.5], "x", [0, 1], 0.5), {}),
+        "desolve_system_rk4": (("des", "vars", [0, 1]), {"end_points": 1, "step": 0.1}),
+        "number_of_tuples": (([1, 2], 2), {"algorithm": "gap"}),
+        "unordered_tuples": ((["a;b"], 2), {}),  # naive: never reaches GAP
+    }
+    for name, (args, kwds) in ok.items():
+        assert ns[name](*args, **kwds) == "ran", name
+    assert ns["desolve_rk4"]("de", ics=[0, 1]) == "ran"  # no dependent variable given
+    refused = {
+        "desolve": (("de", "y", [0, 1, "0;b"]), {}),
+        "desolve_system": (("des", "vars"), {"ivar": "t;b"}),
+        "desolve_laplace": (("de", "y(x);b"), {}),
+        "desolve_rk4": (("de", "y;b"), {}),
+        "desolve_system_rk4": (("des", "vars", [0, 1]), {"step": "1;b"}),
+        "number_of_unordered_tuples": ((["a;b"], 2, "gap"), {}),
+    }
+    before = len(calls)
+    for name, (args, kwds) in refused.items():
+        with pytest.raises(SecurityViolation):
+            ns[name](*args, **kwds)
+    assert len(calls) == before
+    ns_without = {"desolve": None}
+    arguments.guard_namespace(ns_without)  # nothing callable to guard
+    assert ns_without == {"desolve": None}
+
+
+class _Dokchitser:
+    pass
+
+
+_Dokchitser.__module__ = "sage.lfunctions.dokchitser"
+_Dokchitser.__qualname__ = "Dokchitser"
+
+
+class _Expression:
+    pass
+
+
+_Expression.__module__ = "sage.symbolic.expression"
+_Expression.__qualname__ = "Expression"
+
+
+def test_methods_read_by_caller_code_check_their_arguments() -> None:
+    _calls, original = _recorder()
+    L = _Dokchitser()
+    init = arguments.guard_method(L, "init_coeffs", original)
+    assert init("tau(k)", 1, "conj(tau(k))") == "ran"
+    assert init([1, 2]) == "ran"
+    with pytest.raises(SecurityViolation, match="pari_precode is not offered"):
+        init("tau(k)", pari_precode="tau(n)=1")
+    with pytest.raises(SecurityViolation):
+        init("tau(k);b")
+    growth = arguments.guard_method(L, "set_coeff_growth", original)
+    with pytest.raises(SecurityViolation):
+        growth("2;b")
+    # read off the class, the first argument is the object
+    unbound = arguments.guard_method(_Dokchitser, "set_coeff_growth", original)
+    assert unbound(L, "2*n") == "ran"
+    assert arguments.guard_method(L, "gp", original) is original
+    assert arguments.guard_method(object(), "init_coeffs", original) is original
+
+    ex = _Expression()
+    method = arguments.guard_method
+    assert method(ex, "reduce_trig", original)() == "ran"
+    assert method(ex, "reduce_trig", original)("x") == "ran"
+    with pytest.raises(SecurityViolation):
+        method(ex, "partial_fraction", original)(var="x;b")
+    assert method(ex, "factor", original)() == "ran"
+    with pytest.raises(SecurityViolation):
+        method(ex, "factor", original)(["x;b"])
+    assert method(ex, "expand_trig", original)(True, half_angles=False) == "ran"
+    with pytest.raises(SecurityViolation, match="True or False"):
+        method(ex, "expand_trig", original)(full="true;b")
+    assert method(ex, "taylor", original)(ex, 0, 3) == "ran"
+    with pytest.raises(SecurityViolation):
+        method(ex, "nintegral", original)(ex, 0, 1, desired_relative_error="1;b")
+
+
+def _fake_module(name: str, **attributes: Any) -> types.ModuleType:
+    module = types.ModuleType(name)
+    for key, value in attributes.items():
+        setattr(module, key, value)
+    return module
+
+
+def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
+    seen: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def recording(label: str) -> Any:
+        def method(*args: Any, **kwds: Any) -> str:
+            seen.append((label, args, kwds))
+            return label
+
+        return method
+
+    def init(self: Any, gens: Any = None, gap_group: Any = None, *a: Any, **k: Any) -> None:
+        seen.append(("init", (gap_group,), k))
+
+    group = type("PermutationGroup_generic", (), {
+        "__init__": init, "semidirect_product": recording("semidirect"),
+    })
+    ucf = type("UniversalCyclotomicField", (), {"_element_constructor_": recording("ucf")})
+    ideal = type("MPolynomialIdeal", (), {"_groebner_basis_singular_raw": recording("gb")})
+    dok = type("Dokchitser", (), {name: recording(name) for name in
+                                  ("__call__", "derivative", "taylor_series",
+                                   "check_functional_equation")})
+    modules = {
+        "sage.groups.perm_gps.permgroup": _fake_module("p", PermutationGroup_generic=group),
+        "sage.rings.universal_cyclotomic_field": _fake_module("u", UniversalCyclotomicField=ucf),
+        "sage.schemes.elliptic_curves.gp_simon": _fake_module(
+            "g", simon_two_descent=recording("simon")),
+        "sage.rings.polynomial.multi_polynomial_ideal": _fake_module("m", MPolynomialIdeal=ideal),
+        "sage.lfunctions.dokchitser": _fake_module("d", Dokchitser=dok),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    ns: dict[str, Any] = {"desolve": recording("desolve")}
+    arguments.install(ns)
+    arguments.install(ns)  # a reset: each guard once
+    assert ns["desolve"].sagemcp_guarded
+
+    g = group.__new__(group)
+    group.__init__(g, gap_group="PGL(2,7)")
+    with pytest.raises(SecurityViolation, match="A GAP group"):
+        group.__init__(g, None, "SymmetricGroup(3);1")
+    group.__init__(g, ["(1,2)"])  # not a string: GAP never reads it
+    assert group.semidirect_product(g, "N", [["(1,2)"], []]) == "semidirect"  # checked by Sage
+    with pytest.raises(SecurityViolation, match="A generator list"):
+        group.semidirect_product(g, "N", [["(1,2);b"], []], check=False)
+    assert ucf._element_constructor_(ucf(), "E(5)") == "ucf"
+    assert ucf._element_constructor_(ucf(), 3) == "ucf"
+    with pytest.raises(SecurityViolation, match="A cyclotomic number"):
+        ucf._element_constructor_(ucf(), "E(5);1")
+    simon = modules["sage.schemes.elliptic_curves.gp_simon"].simon_two_descent
+    assert simon("E", lim1=2) == "simon"
+    with pytest.raises(SecurityViolation, match="whole number"):
+        simon("E", lim1="1;b")
+    assert ideal._groebner_basis_singular_raw(ideal(), "std", redSB=True) == "gb"
+    with pytest.raises(SecurityViolation, match="A Singular option"):
+        ideal._groebner_basis_singular_raw(ideal(), "std", **{"a;b": True})
+    L = dok()
+    assert dok.__call__(L, 2) == "__call__" and dok.taylor_series(L, 0, 3, "z") == "taylor_series"
+    with pytest.raises(SecurityViolation, match="An L-series argument"):
+        dok.derivative(L, "1;b")
+
+
+def test_install_skips_what_this_runtime_lacks(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "sage.groups.perm_gps.permgroup", None)
+    monkeypatch.setitem(sys.modules, "sage.rings.universal_cyclotomic_field",
+                        _fake_module("u"))  # no such class
+    for name in ("sage.schemes.elliptic_curves.gp_simon",
+                 "sage.rings.polynomial.multi_polynomial_ideal", "sage.lfunctions.dokchitser"):
+        monkeypatch.setitem(sys.modules, name, None)
+    arguments.install({})

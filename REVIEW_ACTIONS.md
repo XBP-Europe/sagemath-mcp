@@ -8057,3 +8057,72 @@ fingerprint; so do `timeit` and a `spherical_plot3d` of a callable.
 ### Status
 
 Fixed 2026-12-17.
+
+## 129. Sage pasted caller strings into the source it sends Maxima, GAP, PARI, Singular and gp — critical — DONE
+
+### What was wrong
+
+Some Sage functions paste an argument into the text they send another
+interpreter, or hand a string argument to it as it is. `desolve` evaluated a
+string initial condition or variable as Maxima (`P(ics[2])`, `P(ivar)`), and
+`desolve_rk4`, `desolve_laplace`, `reduce_trig`, `factor(dontfactor=...)`,
+`expand_trig` and `taylor` formatted `str()` of their arguments into Maxima
+commands. `PermutationGroup(gap_group=...)` (and `PGL(n, q)` and the other named
+groups built on it), `UniversalCyclotomicField()(...)`,
+`number_of_tuples(..., algorithm='gap')` and `semidirect_product(...,
+check=False)` handed text to `libgap.eval`. `simon_two_descent` formatted its
+limits into PARI, `groebner_basis('singular:std', **options)` wrote option
+names into a Singular process, and a Dokchitser L-series (from
+`symsquare_lseries()`) handed its strings, including a whole gp program
+(`pari_precode`), to a gp process. The interpreter then ran whatever the
+string said.
+
+Found 2026-12-17 in the sweep for items 125 and 126. Verified on real Sage
+with inert strings: on main, `desolve(..., ics=[0, 1, '0;b'])`,
+`expand_trig(full='true;b')`, `taylor('x;b', 0, 3)`,
+`simon_two_descent(lim1='1;b')` and Dokchitser's `init_coeffs(...,
+pari_precode='1')` and `set_coeff_growth('2;b')` ran in their interpreters, and
+the GAP, Singular and remaining Maxima cases reached the interpreter's parser
+and failed there.
+
+### Why critical
+
+Each is source text in an interpreter, and gp and Singular run as their own
+processes, outside every in-process refusal (item 127).
+
+### The fix
+
+Each such argument must read as what the parameter is for: a number, a name,
+an expression, a GAP group constructor, a list of permutations or numbers
+(`src/sagemath_mcp/arguments.py`). The check is on the text the interpreter
+would get, `str()` of the value, so Sage numbers and symbols pass, and a `;`, a
+quote, a call that is not mathematics, or a name that reaches files or
+programs (`system`, `extern`, `Exec`, `load`, ...) does not. Where Sage itself
+passes such strings, the check sits where only caller code arrives: the
+`desolve` family and the tuple counters are guarded in the namespace, and the
+Dokchitser and `Expression` methods at the boundary, when caller code reads
+them (Sage's modular forms give an L-series a gp program of their own).
+Elsewhere the method itself is guarded with a grammar that admits what Sage
+sends: `PermutationGroup_generic.__init__` (Sage's named groups build
+`'PGL(2,7)'`, `'AtlasGroup("Suz")'`), `semidirect_product`,
+`UniversalCyclotomicField._element_constructor_`, `simon_two_descent` (whole
+numbers), `_groebner_basis_singular_raw` (identifier option names) and
+Dokchitser's numeric methods. A refusal is a `SecurityViolation` naming the
+argument and what it must read as.
+
+### How to verify
+
+`tests/test_arguments.py` checks every grammar against what Sage and
+mathematics write and against injected text, and every guard with stand-ins.
+On real Sage, `test_caller_strings_reach_no_interpreter_as_source` refuses each
+route with an inert string, and the counterweight
+`test_arguments_written_as_source_still_work` solves the same equations with
+numbers, builds `PermutationGroup(gap_group='SymmetricGroup(3)')`, `PGL(2, 7)`
+and `MathieuGroup(11)`, counts tuples through GAP, reads a cyclotomic number,
+runs Singular's Groebner basis with `redSB=True`, factors, expands, reduces,
+takes a Taylor series, evaluates two L-series and runs Simon's descent. The
+full integration suite passes and the corpus fingerprint is unchanged.
+
+### Status
+
+Fixed 2026-12-18.

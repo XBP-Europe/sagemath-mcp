@@ -316,7 +316,7 @@ def test_a_module_imported_later_is_guarded_as_it_loads(
     (package / "maxima.py").write_text("def pyobject_to_max(obj):\n    return obj\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setitem(
-        conversions._ON_IMPORT, "sagemcp_fake.maxima", conversions._guard_maxima_lib
+        conversions._ON_IMPORT, "sagemcp_fake.maxima", [conversions._guard_maxima_lib]
     )
     conversions.install()
     assert sys.meta_path[0] is conversions._FINDER
@@ -333,7 +333,7 @@ def test_a_module_imported_later_is_guarded_as_it_loads(
 
 def test_a_finder_without_find_spec_is_passed_over(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "meta_path", [conversions._FINDER, object(), *sys.meta_path])
-    monkeypatch.setitem(conversions._ON_IMPORT, "sagemcp_absent", conversions._guard_maxima_lib)
+    monkeypatch.setitem(conversions._ON_IMPORT, "sagemcp_absent", [conversions._guard_maxima_lib])
     assert conversions._FINDER.find_spec("sagemcp_absent", None) is None
 
 
@@ -348,8 +348,28 @@ def test_a_loader_shared_between_modules_guards_only_its_own() -> None:
     ran: list[str] = []
     guarded: list[str] = []
     exec_module = conversions._then(
-        lambda module: ran.append(module.__name__), "wanted", lambda module: guarded.append("g")
+        lambda module: ran.append(module.__name__), "wanted", [lambda module: guarded.append("g")]
     )
     exec_module(types.ModuleType("other"))
     exec_module(types.ModuleType("wanted"))
     assert ran == ["other", "wanted"] and guarded == ["g"]
+
+
+def test_on_import_runs_a_guard_now_or_as_the_module_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`interpreters` adds its Maxima guard this way: it runs at once if the
+    module is already imported, and again on a reset, without piling up."""
+    monkeypatch.setattr(conversions, "_ON_IMPORT", {})
+    seen: list[str] = []
+
+    def guard(module: types.ModuleType) -> None:
+        seen.append(module.__name__)
+
+    conversions.on_import("sagemcp_not_imported", guard)
+    assert seen == [] and conversions._ON_IMPORT == {"sagemcp_not_imported": [guard]}
+    monkeypatch.setitem(sys.modules, "sagemcp_imported", types.ModuleType("sagemcp_imported"))
+    conversions.on_import("sagemcp_imported", guard)
+    conversions.on_import("sagemcp_imported", guard)  # a reset
+    assert seen == ["sagemcp_imported", "sagemcp_imported"]
+    assert conversions._ON_IMPORT["sagemcp_imported"] == [guard]

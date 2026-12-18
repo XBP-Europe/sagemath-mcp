@@ -305,10 +305,11 @@ def _guard_maxima_lib(module: Any) -> None:
 
 # Modules Sage imports lazily, guarded as they are imported: importing
 # `maxima_lib` up front starts Maxima, 0.67 s on every worker start.
-_ON_IMPORT: dict[str, Callable[[Any], None]] = {
-    "sage.symbolic.expression_conversions": _guard_interface_init,
-    "sage.symbolic.expression_conversion_sympy": _guard_sympy_converter,
-    "sage.interfaces.maxima_lib": _guard_maxima_lib,
+# `interpreters` adds its own guard for `maxima_lib` through `on_import`.
+_ON_IMPORT: dict[str, list[Callable[[Any], None]]] = {
+    "sage.symbolic.expression_conversions": [_guard_interface_init],
+    "sage.symbolic.expression_conversion_sympy": [_guard_sympy_converter],
+    "sage.interfaces.maxima_lib": [_guard_maxima_lib],
 }
 
 
@@ -317,8 +318,8 @@ class _GuardOnImport(importlib.abc.MetaPathFinder):
     module in `_ON_IMPORT`, so the guard runs as soon as the module has."""
 
     def find_spec(self, fullname: str, path: Any, target: Any = None) -> Any:
-        guard = _ON_IMPORT.get(fullname)
-        if guard is None:
+        guards = _ON_IMPORT.get(fullname)
+        if guards is None:
             return None
         for finder in sys.meta_path:
             if finder is self or not hasattr(finder, "find_spec"):
@@ -326,19 +327,22 @@ class _GuardOnImport(importlib.abc.MetaPathFinder):
             spec = finder.find_spec(fullname, path, target)
             if spec is not None and spec.loader is not None:
                 spec.loader.exec_module = _then(  # type: ignore[method-assign,assignment]
-                    spec.loader.exec_module, fullname, guard
+                    spec.loader.exec_module, fullname, guards
                 )
                 return spec
         return None
 
 
 def _then(
-    run: Callable[[types.ModuleType], None], name: str, guard: Callable[[Any], None]
+    run: Callable[[types.ModuleType], None],
+    name: str,
+    guards: list[Callable[[Any], None]],
 ) -> Callable[[types.ModuleType], None]:
     def exec_module(module: types.ModuleType) -> None:
         run(module)
         if module.__name__ == name:  # a loader shared between modules guards only this one
-            guard(module)
+            for guard in guards:
+                guard(module)
 
     return exec_module
 
@@ -354,9 +358,21 @@ def install() -> None:
     except ImportError:
         return
     _guard(factory, "function_factory", guarded_function_factory)
-    for name, guard in _ON_IMPORT.items():
+    for name, guards in _ON_IMPORT.items():
         module = sys.modules.get(name)
         if module is not None:
-            guard(module)
+            for guard in guards:
+                guard(module)
     if _FINDER not in sys.meta_path:
         sys.meta_path.insert(0, _FINDER)
+
+
+def on_import(name: str, guard: Callable[[Any], None]) -> None:
+    """Run `guard` on the module `name` as soon as it is imported, and now if
+    it already is. Registering the same guard again only runs it again."""
+    guards = _ON_IMPORT.setdefault(name, [])
+    if guard not in guards:
+        guards.append(guard)
+    module = sys.modules.get(name)
+    if module is not None:
+        guard(module)

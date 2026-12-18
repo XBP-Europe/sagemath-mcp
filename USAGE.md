@@ -17,9 +17,10 @@
   A pip install runs with your own privileges; for untrusted input or a shared
   host, run the container image instead (below, and in the README).
 - Or install the server and Sage together from conda-forge (Linux and macOS):
-  `conda install -c conda-forge "sagemath-mcp>=0.14.0" sage`. Keep the floor --
-  releases before 0.14.0 lack two critical security fixes (REVIEW_ACTIONS
-  items 112 and 113), and releases before 0.10.1 cannot start a worker on
+  `conda install -c conda-forge "sagemath-mcp>=0.15.0" sage`. Keep the floor --
+  releases before 0.15.0 lack critical security fixes (REVIEW_ACTIONS
+  items 114, 116-121, 123 and 124, and before 0.14.0 items 112 and 113), and
+  releases before 0.10.1 cannot start a worker on
   conda-forge's `sage` unless its environment is activated, which an MCP
   client does not do.
   conda-forge's `sage` is 10.10, the release the allowlist is generated from.
@@ -1037,6 +1038,12 @@ number or a constant such as `pi`, not as text of your choosing, and
 helper stays formal when converted (`function('expand')` does not expand); one
 named after a SymPy function class (`sin`) becomes it.
 See REVIEW_ACTIONS.md item 125.
+
+**Maxima and GAP compute and do nothing else.** Both run inside the worker. Maxima
+there cannot start programs (`system`, its plot functions), write or read files,
+load packages other than those Sage uses, or reach Lisp (`?name`, `to_lisp`); GAP
+cannot start programs, write files, load kernel modules or end, and reads only its
+own library and Sage's GAP files. Calculus and group theory are unchanged. See REVIEW_ACTIONS.md item 127.
 
 **The worker does not inherit the server's environment.** It is started with the
 variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary

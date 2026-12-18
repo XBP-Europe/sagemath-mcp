@@ -18,13 +18,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Each worker's directory, made and removed by the server, holds its home
   (`HOME`, `DOT_SAGE` and what `sage-env` derives from it) and its temporary
   files, because what Sage and Maxima keep there runs in every later Sage;
-  Maxima's compiled packages are copied in (the images build them once). Your GAP packages in
-  `~/.gap` and fonts in your home directory are no longer seen by the worker.
+  Maxima's compiled packages are copied in (the images build them once).
+  Your GAP packages in `~/.gap` and fonts in your home directory are no
+  longer seen by the worker.
   Where Landlock is unavailable (macOS, kernels before 5.13) the worker runs
   as before and says so; `SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1`, set in
   the published container images, makes that a refusal instead, which the
   server also logs at startup. `check_sage_health` reports the worker's
   `confinement`. `REVIEW_ACTIONS.md` item 128 (high).
+- **Maxima and GAP could start programs, write files and reach Lisp.** Both
+  run inside the worker and do what the text Sage sends them says, below every
+  Python-level gate: Maxima has `system()`, file output, `load` of any file
+  and `?name` for raw Lisp; GAP has `Exec`, `Process` and file output. The
+  worker now takes those capabilities out of the interpreters by definition,
+  so text reaching them by any route cannot use them: Maxima's file, program,
+  plot and Lisp functions refuse, `?name` does not parse, and only the
+  packages Sage uses load; GAP's kernel primitives for processes, file output,
+  kernel modules, profiling and exit refuse, and GAP reads files only from its
+  own and Sage's GAP files. The mathematics is unchanged. Present in
+  every release. `REVIEW_ACTIONS.md` item 127 (critical).
 - **Sage evaluated caller strings as Python with the worker's builtins.**
   Building a multivariate polynomial from a string, `R('a*b')`, runs `eval` in
   compiled code, and so do string elements of number fields, fraction fields,

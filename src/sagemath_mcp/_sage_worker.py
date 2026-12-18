@@ -11,12 +11,13 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
 import traceback
 import types
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, MutableMapping
 from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import quote
@@ -50,6 +51,11 @@ _WORKSPACE: tempfile.TemporaryDirectory[str] | None = None
 # gets if it is required but unavailable.
 _CONFINEMENT = landlock.Confinement(0, "the worker has not confined itself")
 _CONFINEMENT_ERROR: str | None = None
+# The worker's own home (item 128): a fresh directory per worker, so nothing it
+# writes is read by a later, unconfined process. The real one, kept out of the
+# Landlock rules; None until `_private_home` has run.
+_HOME: tempfile.TemporaryDirectory[str] | None = None
+_REAL_HOME: str | None = None
 # Where the worker started, and so where its startup code first ran.
 _STARTUP_DIRECTORY = os.getcwd()
 
@@ -1634,6 +1640,47 @@ def _harden_process() -> None:
     _confine_worker()
 
 
+# Where programs keep files under the home directory unless told otherwise.
+_HOME_LOCATIONS = ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+
+
+def _private_home(environ: MutableMapping[str, str]) -> None:
+    """Give the worker a fresh home before it imports Sage (item 128).
+
+    What Sage keeps in `DOT_SAGE` runs in every later Sage: `sage-env` sources
+    `sagerc` as shell code, Sage unpickles its lazy-import cache and puts
+    `DOT_SAGE/local` (`PYTHONUSERBASE`) on `sys.path`, and Maxima loads the
+    compiled packages in `MAXIMA_USERDIR/binary`; `~/.cache` holds pip's and
+    uv's caches. A worker that may write there can plant code that runs outside
+    Landlock: in the next worker before it confines itself, or in the user's
+    own Sage. So `HOME`, `DOT_SAGE` and every variable `sage-env` derived from
+    it (`MAXIMA_USERDIR`, `MPLCONFIGDIR`, `PYTHONUSERBASE`, ...) point into a
+    private directory, and the real home is only read. Maxima's compiled
+    packages are copied over, read from where the worker cannot write: one of
+    them takes 2.7 s to compile.
+    """
+    global _HOME, _REAL_HOME
+    real_home = environ.get("HOME") or os.path.expanduser("~")
+    real_dot_sage = (environ.get("DOT_SAGE") or os.path.join(real_home, ".sage")).rstrip("/")
+    real_userdir = environ.get("MAXIMA_USERDIR") or os.path.join(real_home, ".maxima")
+    _HOME = tempfile.TemporaryDirectory(prefix="sagemath-mcp-home-")
+    _REAL_HOME = real_home
+    dot_sage = os.path.join(_HOME.name, ".sage")
+    for name, value in list(environ.items()):
+        if value == real_dot_sage or value.startswith(real_dot_sage + "/"):
+            environ[name] = dot_sage + value[len(real_dot_sage):]
+    environ.setdefault("DOT_SAGE", dot_sage)
+    if not environ.get("MAXIMA_USERDIR", "").startswith(dot_sage):
+        environ["MAXIMA_USERDIR"] = os.path.join(_HOME.name, ".maxima")
+    for name in _HOME_LOCATIONS:
+        environ.pop(name, None)
+    environ["HOME"] = _HOME.name
+    with contextlib.suppress(OSError, shutil.Error):
+        shutil.copytree(
+            os.path.join(real_userdir, "binary"), os.path.join(environ["MAXIMA_USERDIR"], "binary")
+        )
+
+
 def _confine_worker() -> None:
     """Landlock: read what is installed, write only the worker's directories,
     no TCP (item 128). Last, because importing Sage reads and writes more.
@@ -1642,8 +1689,10 @@ def _confine_worker() -> None:
     refused instead."""
     global _CONFINEMENT, _CONFINEMENT_ERROR
     assert _WORKSPACE is not None  # noqa: S101 - set by _harden_process first
-    writable = [_WORKSPACE.name, *_sage_temporary_directory()]
-    _CONFINEMENT = landlock.confine(landlock.worker_rules(writable))
+    homes = [_HOME.name] if _HOME is not None else []
+    writable = [_WORKSPACE.name, *homes, *_sage_temporary_directory()]
+    real_home = _REAL_HOME or os.path.expanduser("~")
+    _CONFINEMENT = landlock.confine(landlock.worker_rules(writable, [real_home]))
     if _CONFINEMENT.confined:
         return
     print(f"worker runs without Landlock: {_CONFINEMENT.reason}", file=sys.stderr, flush=True)
@@ -1687,6 +1736,8 @@ def _sage_temporary_directory() -> list[str]:
 
 
 def _main(*, harden: bool = False) -> int:
+    if harden:
+        _private_home(os.environ)
     namespace = _build_namespace()
     if harden:
         _harden_process()

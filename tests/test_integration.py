@@ -1918,16 +1918,25 @@ def test_the_worker_switches_pari_to_secure_mode_on_real_sage():
 
 _LANDLOCK_PROBE = """
 import json, os, socket, sys, tempfile, uuid
-from sagemath_mcp import landlock
-from sagemath_mcp._sage_worker import _build_namespace
+from sagemath_mcp import _sage_worker, landlock
 
-namespace = _build_namespace()
-home = os.path.expanduser("~")
+_sage_worker._private_home(os.environ)  # as the worker does, before Sage
+namespace = _sage_worker._build_namespace()
+home = _sage_worker._REAL_HOME
 secret = os.path.join(home, ".sagemcp-landlock-secret-" + uuid.uuid4().hex)
 with open(secret, "w") as handle:
     handle.write("not for the worker")
+# Where a later, unconfined Sage or server finds code: sagerc and the
+# lazy-import cache, uv's installs.
+planted = {name: os.path.join(home, name, "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+           for name in (".sage", ".cache")}
+for path in planted.values():
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+# A worker started by `python -m` in the home directory, without a safe path
+sys.path.insert(0, home)
 work = tempfile.mkdtemp(prefix="sagemath-mcp-worker-")
-confinement = landlock.confine(landlock.worker_rules([work]))
+rules = landlock.worker_rules([work, _sage_worker._HOME.name], [home])
+confinement = landlock.confine(rules)
 from sage.interfaces.gp import gp  # Sage's own child interpreter, started after
 
 
@@ -1939,6 +1948,7 @@ def attempt(action):
 
 
 x = namespace["var"]("x")
+y = namespace["function"]("y")(x)
 written = os.path.join(home, "sagemcp-landlock-probe-" + uuid.uuid4().hex)
 out = {
     "confinement": confinement.describe(),
@@ -1946,6 +1956,9 @@ out = {
     "write_home": attempt(lambda: open(written, "w").close()),
     "tcp": attempt(lambda: socket.create_connection(("127.0.0.1", 9), timeout=2)),
     "written": os.path.exists(written),
+    "plant": {name: attempt(lambda path=path: open(path, "w").close())
+              for name, path in planted.items()},
+    "planted": [path for path in planted.values() if os.path.exists(path)],
     "secret": secret,
     "math": [
         str(namespace["integrate"](namespace["exp"](-x ** 2), x, 0, namespace["oo"])),
@@ -1954,6 +1967,8 @@ out = {
         attempt(lambda: namespace["plot"](namespace["sin"](x), (x, 0, 1)).save(
             os.path.join(work, "p.png")) or os.path.getsize(os.path.join(work, "p.png")) > 0),
         attempt(lambda: str(gp("2 + 2"))),
+        # Maxima compiles a package into its (private) userdir here
+        str(namespace["desolve"](namespace["diff"](y, x) + y == namespace["cos"](x), y)),
     ],
 }
 print(json.dumps(out))
@@ -1981,13 +1996,81 @@ def test_a_confined_worker_reads_and_writes_only_what_sage_needs():
     assert probe.returncode == 0, probe.stderr[-3000:]
     out = json.loads(probe.stdout.strip().splitlines()[-1])
     os.unlink(out["secret"])
+    for path in out["planted"]:
+        os.unlink(path)
     assert out["confinement"].startswith("landlock (ABI ")
+    # even with the home directory on sys.path (review of item 128)
     assert out["read_home"] == "PermissionError"
     assert out["write_home"] == "PermissionError" and not out["written"]
+    assert out["plant"] == {".sage": "PermissionError", ".cache": "PermissionError"}
+    assert out["planted"] == []
     assert out["tcp"] == "PermissionError"
     assert out["math"] == [
         "1/2*sqrt(pi)", "120", "274177 * 67280421310721", "ran: True", "ran: '4'",
+        "1/2*((cos(x) + sin(x))*e^x + 2*_C)*e^(-x)",
     ]
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_a_confined_worker_keeps_to_a_home_of_its_own(monkeypatch):
+    """Item 128 and its review. A worker writes nothing into the real home:
+    `DOT_SAGE` holds `sagerc` and a pickle the next Sage loads, Maxima's
+    userdir compiled code, `~/.cache` uv's installs. Its home is a fresh one of
+    its own, so it computes where the real home has none of them yet (CI's
+    fresh container), even where it first imports Sage after confining (a
+    pure-Python worker: its call bookkeeping imports Sage's expression type).
+    The real home here is a new directory in the real one, not in the
+    temporary directory, which a confined worker may write anyway."""
+    from sagemath_mcp._artifacts import IS_PASSAGEMATH
+
+    home = _new_home()
+    monkeypatch.setenv("HOME", home)
+    for name in ("DOT_SAGE", "MAXIMA_USERDIR", "MPLCONFIGDIR"):
+        monkeypatch.delenv(name, raising=False)
+    late = SageSession(
+        "fresh-home-late", SageSettings(force_python_worker=True, startup_code="from math import *")
+    )
+    sage = SageSession("fresh-home-sage", SageSettings(force_python_worker=False))
+    cases = {
+        "integrate(exp(-x^2), x, 0, oo)": "1/2*sqrt(pi)",
+        "y = function('y')(x); desolve(diff(y, x) + y == cos(x), y)":
+            "1/2*((cos(x) + sin(x))*e^x + 2*_C)*e^(-x)",
+        "len(plot(sin(x), (x, 0, 1)))": "1",
+    }
+    if not IS_PASSAGEMATH:  # passagemath 10.8.16 ships no `sage.lfunctions.sympow`
+        cases["EllipticCurve('11a').analytic_rank(algorithm='sympow')"] = "0"
+    try:
+        result = await late.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        assert result.result == "2"
+        for code, expected in cases.items():
+            result = await sage.evaluate(code, want_latex=False, capture_stdout=False)
+            assert result.result == expected, code
+    finally:
+        await late.shutdown()
+        await sage.shutdown()
+        # `sage -python` itself may create DOT_SAGE and its R directory
+        # before the worker runs; nothing else may appear.
+        found = _written_into(home)
+        shutil.rmtree(home)
+    assert found == []
+
+
+def _new_home() -> str:
+    """A new, empty directory in the real home directory."""
+    import os
+    import tempfile
+
+    return tempfile.mkdtemp(prefix="sagemcp-fresh-home-", dir=os.path.expanduser("~"))
+
+
+def _written_into(home: str) -> list[str]:
+    from pathlib import Path
+
+    return sorted(
+        str(path.relative_to(home)) for path in Path(home).rglob("*")
+        if path.name not in {".sage", "R", "Makevars.user"}
+    )
 
 
 @requires_sage

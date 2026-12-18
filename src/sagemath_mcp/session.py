@@ -267,6 +267,11 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         if (existing_pythonpath := env.get("PYTHONPATH")):
             pythonpath_entries.append(existing_pythonpath)
         env["PYTHONPATH"] = os.pathsep.join(pythonpath_entries)
+        # `python -m` puts the directory it starts in first on `sys.path`, and
+        # the worker's Landlock rules let it read and run `sys.path`: a server
+        # started from the home directory would hand its worker the whole of
+        # it (review of item 128). The worker is found on PYTHONPATH instead.
+        env["PYTHONSAFEPATH"] = "1"
         env.setdefault("SAGEMATH_MCP_STARTUP", self.settings.startup_code)
         if self.settings.force_python_worker:
             env.setdefault("SAGEMATH_MCP_PURE_PYTHON", "1")

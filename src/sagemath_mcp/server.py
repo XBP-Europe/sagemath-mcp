@@ -299,6 +299,13 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - CLI entry
 
     fastmcp_settings.check_for_updates = "off"
 
+    # The published image requires Landlock; where the host does not offer it,
+    # say so now rather than only in each refused call (review of item 128).
+    from . import landlock
+
+    if (problem := landlock.startup_problem()) is not None:
+        LOGGER.error(problem)
+
     transport_kwargs: dict[str, Any] = {}
     if args.transport == "stdio":
         # One client for the life of the process, so the process is its

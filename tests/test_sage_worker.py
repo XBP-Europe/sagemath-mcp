@@ -3,8 +3,11 @@ import io
 import json
 import os
 import sys
+import tempfile
 import types
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -347,12 +350,81 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     del fake.TMP_DIR_FILENAME_BASE  # type: ignore[attr-defined]
     assert _sage_worker._sage_temporary_directory() == []
 
+    # With a private home of its own, the confinement keeps the real one out.
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
+    home = tempfile.TemporaryDirectory(dir=tmp_path)
+    monkeypatch.setattr(_sage_worker, "_HOME", home)
+    monkeypatch.setattr(_sage_worker, "_REAL_HOME", str(tmp_path / "real"))
+    seen: list[tuple[list[str], list[str]]] = []
+    monkeypatch.setattr(
+        landlock, "worker_rules", lambda writable, kept: seen.append((writable, kept)) or []
+    )
+    _sage_worker._harden_process()
+    assert seen[-1][0][1] == home.name and seen[-1][1] == [str(tmp_path / "real")]
+    cast(Any, _sage_worker._WORKSPACE).cleanup()
+    home.cleanup()
+
     order: list[str] = []
+    monkeypatch.setattr(_sage_worker, "_private_home", lambda env: order.append("home"))
     monkeypatch.setattr(_sage_worker, "_build_namespace", lambda: order.append("namespace") or {})
     monkeypatch.setattr(_sage_worker, "_harden_process", lambda: order.append("harden"))
     monkeypatch.setattr(_sage_worker.sys, "stdin", io.StringIO(""))
     assert _sage_worker._main(harden=True) == 0
-    assert order == ["namespace", "harden"]
+    assert order == ["home", "namespace", "harden"]
+
+
+def test_the_worker_gets_a_home_of_its_own(monkeypatch, tmp_path):
+    """Review of item 128: `sage-env` sources `DOT_SAGE/sagerc`, Sage unpickles
+    its lazy-import cache from `DOT_SAGE/cache` and puts `DOT_SAGE/local` on
+    `sys.path`, Maxima loads compiled packages from its userdir, and
+    `~/.cache` holds uv's installs. The worker points all of it into a fresh
+    directory and copies Maxima's compiled packages over, read-only at their
+    source."""
+    from sagemath_mcp import _sage_worker
+
+    real = tmp_path / "real"
+    compiled = real / ".sage" / "maxima" / "binary" / "5_49_0" / "ecl"
+    compiled.mkdir(parents=True)
+    (compiled / "lu.fas").write_bytes(b"compiled")
+    monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(_sage_worker, "_HOME", None)
+    monkeypatch.setattr(_sage_worker, "_REAL_HOME", None)
+    environ = {
+        "HOME": str(real),
+        "DOT_SAGE": f"{real}/.sage/",  # sage-env adds the slash
+        "MAXIMA_USERDIR": f"{real}/.sage/maxima",
+        "MPLCONFIGDIR": f"{real}/.sage/matplotlib-1.5.1",
+        "PYTHONUSERBASE": f"{real}/.sage/local",
+        "XDG_CACHE_HOME": f"{real}/.cache",
+        "SAGE_ROOT": f"{real}/sage",  # Sage installed in the home: not moved
+        "PATH": "/usr/bin",
+    }
+    _sage_worker._private_home(environ)
+    home = cast(Any, _sage_worker._HOME).name
+    assert os.path.dirname(home) == str(tmp_path) and _sage_worker._REAL_HOME == str(real)
+    assert environ == {
+        "HOME": home,
+        "DOT_SAGE": f"{home}/.sage/",
+        "MAXIMA_USERDIR": f"{home}/.sage/maxima",
+        "MPLCONFIGDIR": f"{home}/.sage/matplotlib-1.5.1",
+        "PYTHONUSERBASE": f"{home}/.sage/local",
+        "SAGE_ROOT": f"{real}/sage",
+        "PATH": "/usr/bin",
+    }
+    copied = Path(home) / ".sage" / "maxima" / "binary" / "5_49_0" / "ecl" / "lu.fas"
+    assert copied.read_bytes() == b"compiled"
+    cast(Any, _sage_worker._HOME).cleanup()
+
+    # A worker started without sage-env (conda's `sage`, passagemath): Maxima
+    # defaults to ~/.maxima, an operator's userdir is not shared, and nothing
+    # to copy is no error.
+    environ = {"HOME": str(real), "MAXIMA_USERDIR": "/srv/maxima"}
+    _sage_worker._private_home(environ)
+    home = cast(Any, _sage_worker._HOME).name
+    assert environ == {
+        "HOME": home, "DOT_SAGE": f"{home}/.sage", "MAXIMA_USERDIR": f"{home}/.maxima",
+    }
+    cast(Any, _sage_worker._HOME).cleanup()
 
 
 def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch):

@@ -141,31 +141,82 @@ def test_confine_reports_why_it_confined_nothing(monkeypatch) -> None:
 
 
 def test_the_worker_rules_keep_the_home_directory_out(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("DOT_SAGE", raising=False)
+    """Item 128 and its review: nothing of the real home is writable (the
+    worker has a home of its own, which it is given in *writable*), and no
+    rule covers the home directory itself or a directory holding it, as a
+    `sys.path` entry for the directory the server started in, or `/`, would."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "mpl"))
-    rules = dict(landlock.worker_rules(["/work"]).entries)
-    assert rules["/work"] == landlock.WRITE
-    assert rules[str(tmp_path / ".sage")] == landlock.WRITE
-    assert rules[str(tmp_path / ".cache")] == landlock.WRITE
-    assert rules[str(tmp_path / ".maxima")] == landlock.WRITE
+    monkeypatch.setattr(landlock.sys, "path", [str(home), "/", str(tmp_path), *sys.path])
+    rules = dict(landlock.worker_rules(["/work", "/private-home"], [str(home)]).entries)
+    assert rules["/work"] == landlock.WRITE and rules["/private-home"] == landlock.WRITE
     assert rules[str(tmp_path / "mpl")] == landlock.WRITE
-    assert rules[str(tmp_path / ".gap")] == landlock.READ
     assert rules["/usr"] == landlock.READ_EXEC and rules[sys.prefix] == landlock.READ_EXEC
-    assert str(tmp_path) not in rules  # the home directory itself
-    monkeypatch.setenv("DOT_SAGE", "/elsewhere/.sage")
-    assert "/elsewhere/.sage" in dict(landlock.worker_rules([]).entries)
+    assert str(home) not in rules and "/" not in rules and str(tmp_path) not in rules
+    assert not [path for path in rules if path.startswith(str(home))]
+
+
+def test_no_write_rule_reaches_code(tmp_path) -> None:
+    """Review of item 128: uvx installs the server into `~/.cache/uv`, which
+    `sys.prefix` and `sys.path` open; a write rule on `~/.cache` would let a
+    worker change the code the next server runs unconfined. A write rule on a
+    directory holding code, inside code or on code itself goes."""
+    code = tmp_path / "cache" / "uv" / "env"
+    code.mkdir(parents=True)
+    other = tmp_path / "other"
+    rules = landlock.Rules()
+    rules.add(landlock.READ_EXEC, [code])
+    rules.add(landlock.WRITE, [tmp_path / "cache", code / "lib", code, other])
+    rules.add(landlock.READ, [tmp_path / "cache"])  # reading is not writing
+    rules.add(landlock.DEVICE, ["/dev/null"])
+    kept = rules.keeping_out([])
+    assert kept.entries == [
+        (str(code), landlock.READ_EXEC),
+        (str(other), landlock.WRITE),
+        (str(tmp_path / "cache"), landlock.READ),
+        ("/dev/null", landlock.DEVICE),
+    ]
+
+
+def test_programs_are_run_where_they_really_are(monkeypatch, tmp_path) -> None:
+    """Review of item 128: Nix, Guix and Homebrew on Linux link `PATH` into
+    stores of their own, and Landlock judges the file a link resolves to."""
+    store = tmp_path / "store" / "abc-pari" / "bin"
+    store.mkdir(parents=True)
+    profile = tmp_path / "profile"
+    profile.symlink_to(store)
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(profile), "relative/bin", "", str(home / ".local" / "bin")])
+    )
+    found = landlock._program_directories()
+    assert found[:3] == ["/nix/store", "/gnu/store", "/home/linuxbrew/.linuxbrew"]
+    assert str(store) in found and "relative/bin" not in found
+    rules = dict(landlock.worker_rules([], [str(home)]).entries)
+    assert rules[str(store)] == landlock.READ_EXEC
+    assert str(home / ".local" / "bin") not in rules  # not into the home directory
 
 
 def test_the_worker_rules_include_sages_directories(monkeypatch) -> None:
+    """Every location `sage.env` resolves, so a data directory an operator
+    moved (`GRAPHS_DATA_DIR`) is still read (review of item 128); not the
+    worker's private `DOT_SAGE`."""
     fake_sage = type(sys)("sage")
     fake_env = type(sys)("sage.env")
     fake_env.SAGE_LOCAL = "/opt/sage/local"  # type: ignore[attr-defined]
+    fake_env.GRAPHS_DATA_DIR = "/data/graphs"  # type: ignore[attr-defined]
     fake_env.SAGE_ROOT = None  # type: ignore[attr-defined]
+    fake_env.HOSTNAME = "worker"  # type: ignore[attr-defined]
+    fake_env.DOT_SAGE = "/tmp/home/.sage/"  # type: ignore[attr-defined]
+    fake_env.SAGE_STARTUP_FILE = "/tmp/home/.sage/init.sage"  # type: ignore[attr-defined]
+    fake_env.__file__ = "/opt/sage/env.py"
     fake_sage.env = fake_env  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "sage", fake_sage)
     monkeypatch.setitem(sys.modules, "sage.env", fake_env)
-    assert landlock._sage_directories() == ["/opt/sage/local"]
+    assert landlock._sage_directories() == ["/data/graphs", "/opt/sage/local"]
     monkeypatch.setitem(sys.modules, "sage", None)  # no Sage: ImportError
     assert landlock._sage_directories() == []
 
@@ -176,3 +227,17 @@ def test_required_reads_the_switch(monkeypatch) -> None:
     for value, expected in (("1", True), ("true", True), ("0", False), ("", False)):
         monkeypatch.setenv(landlock.REQUIRE_VARIABLE, value)
         assert landlock.required() is expected
+
+
+def test_an_operator_hears_at_startup_that_landlock_is_missing(monkeypatch) -> None:
+    """Review of item 128: the published image requires Landlock, and on a
+    host without it every call would be refused with no word before."""
+    monkeypatch.delenv(landlock.REQUIRE_VARIABLE, raising=False)
+    assert landlock.startup_problem(_Kernel(0)) is None  # type: ignore[arg-type]
+    monkeypatch.setenv(landlock.REQUIRE_VARIABLE, "1")
+    monkeypatch.setattr(landlock.sys, "platform", "linux")
+    assert landlock.startup_problem(_Kernel(6)) is None  # type: ignore[arg-type]
+    problem = landlock.startup_problem(_Kernel(0))  # type: ignore[arg-type]
+    assert problem is not None and f"{landlock.REQUIRE_VARIABLE}=0" in problem
+    monkeypatch.setattr(landlock.sys, "platform", "darwin")
+    assert landlock.startup_problem() is not None

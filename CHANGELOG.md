@@ -11,15 +11,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The worker, and every process it starts, could read, write and connect
   as the user.** On Linux the worker now confines itself with Landlock once
-  Sage has started: it reads what is installed and Sage's settings but
-  nothing else in the home directory, writes only its own and the temporary
-  directories, opens no TCP connection and signals no process outside it.
-  The interpreters Sage starts as processes (gp, Singular, Maxima) inherit
-  that from the kernel. Where Landlock is unavailable (macOS, kernels before
-  5.13) the worker runs as before and says so;
-  `SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1`, set in the published container
-  images, makes that a refusal instead. `check_sage_health` reports the
-  worker's `confinement`. `REVIEW_ACTIONS.md` item 128 (high).
+  Sage has started: it reads what is installed but nothing else in the home
+  directory, writes only its own and the temporary directories, opens no TCP
+  connection and signals no process outside it. The interpreters Sage starts
+  as processes (gp, Singular, Maxima) inherit that from the kernel. Each
+  worker has a fresh home of its own (`HOME`, `DOT_SAGE` and what `sage-env`
+  derives from it), because what Sage and Maxima keep there runs in every
+  later Sage; Maxima's compiled packages are copied in. Your GAP packages in
+  `~/.gap` and fonts in your home directory are no longer seen by the worker.
+  Where Landlock is unavailable (macOS, kernels before 5.13) the worker runs
+  as before and says so; `SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK=1`, set in
+  the published container images, makes that a refusal instead, which the
+  server also logs at startup. `check_sage_health` reports the worker's
+  `confinement`. `REVIEW_ACTIONS.md` item 128 (high).
 - **Sage evaluated caller strings as Python with the worker's builtins.**
   Building a multivariate polynomial from a string, `R('a*b')`, runs `eval` in
   compiled code, and so do string elements of number fields, fraction fields,

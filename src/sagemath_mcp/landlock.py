@@ -12,16 +12,18 @@ So once the worker has started Sage, it confines itself (`confine`), in the
 worker process only, and the processes it starts inherit it:
 
 - it may read and run what is installed (the system directories, Python's and
-  Sage's prefixes, `sys.path`);
+  Sage's prefixes, `sys.path`, the locations `sage.env` resolves and where the
+  programs on `PATH` really are), but no rule covers the home directory or a
+  directory holding it;
 - it may read the system's configuration, `/proc` and `/sys` (Landlock also
   keeps it from reading another process's `/proc` entries, such as the
-  server's environment), Sage's and GAP's settings and the font
-  configuration, and nothing else in the home directory: not `~/.ssh`, not
-  cloud credentials, not your projects;
-- it may write only in its private working directory, the temporary
-  directory, Sage's own directory (`DOT_SAGE`), Maxima's compile cache
-  (`~/.maxima`), sympow's data (`~/.sympow`) and the cache directory, and run
-  nothing it wrote;
+  server's environment), and nothing else in the home directory: not
+  `~/.ssh`, not cloud credentials, not your projects;
+- it may write only in its own directories (its working directory, Sage's
+  temporary directory and the fresh home the worker gives itself before it
+  imports Sage, because what Sage keeps in `DOT_SAGE` runs in every later
+  Sage), the temporary directory and an `MPLCONFIGDIR` an operator set, never
+  where code is, and run nothing it wrote;
 - it may open no TCP connection and bind no TCP port (from Landlock ABI 4),
   and send no signal to and reach no abstract socket of a process outside it
   (from ABI 6).
@@ -42,7 +44,6 @@ import sys
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 # System calls, the same number on every architecture Linux has numbered
@@ -189,44 +190,79 @@ class Rules:
             if path:
                 self.entries.append((os.fspath(path), rights))
 
+    def keeping_out(self, protected: Iterable[str]) -> Rules:
+        """These rules without a rule on a *protected* directory or a directory
+        holding one (the home directory, reached through a `sys.path` entry for
+        the directory the server was started in, or `/`), and without a write
+        rule on a directory that holds code or lies within code: a worker must
+        not change what a later, unconfined process runs (uvx installs the
+        server into `~/.cache/uv`)."""
+        kept_out = [os.path.realpath(path) for path in protected]
+        resolved = [(path, rights, os.path.realpath(path)) for path, rights in self.entries]
+        outside = [
+            entry for entry in resolved if not any(_within(inner, entry[2]) for inner in kept_out)
+        ]
+        code = [real for _, rights, real in outside if rights & EXECUTE]
+        kept = Rules()
+        kept.entries = [
+            (path, rights) for path, rights, real in outside
+            if not (rights & WRITE_FILE
+                    and any(_within(real, root) or _within(root, real) for root in code))
+        ]
+        return kept
+
+
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
 
 def _sage_directories() -> list[str]:
+    """Where Sage is installed and where `sage.env` finds its data and
+    programs (an operator can move `CREMONA_LARGE_DATA_DIR`, `GRAPHS_DATA_DIR`
+    and the like anywhere). Not `DOT_SAGE` and the startup file in it, which
+    are the worker's own private home, not part of the installation."""
     try:
         from sage import env
     except ImportError:
         return []
-    names = ("SAGE_LOCAL", "SAGE_ROOT", "SAGE_VENV", "SAGE_SHARE", "SAGE_SRC")
-    return [value for name in names if isinstance(value := getattr(env, name, None), str)]
+    return [
+        value for name, value in sorted(vars(env).items())
+        if isinstance(value, str) and os.path.isabs(value)
+        and not name.startswith("__") and name not in {"DOT_SAGE", "SAGE_STARTUP_FILE"}
+    ]
 
 
-def _dot_sage() -> str:
-    return os.environ.get("DOT_SAGE") or str(Path.home() / ".sage")
+def _program_directories() -> list[str]:
+    """Where the programs on `PATH` really are. Landlock judges the file a
+    symbolic link resolves to, and Nix, Guix and Homebrew on Linux link from
+    `PATH` into stores of their own."""
+    stores = ["/nix/store", "/gnu/store", "/home/linuxbrew/.linuxbrew"]
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    return stores + [os.path.realpath(entry) for entry in entries if os.path.isabs(entry)]
 
 
-def worker_rules(writable: Iterable[str]) -> Rules:
-    """What a Sage worker needs, and nothing of the home directory beyond it."""
-    home = Path.home()
+def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rules:
+    """What a Sage worker needs. It writes only in *writable* (its private
+    directory and home, and Sage's temporary directory), the temporary
+    directory and `MPLCONFIGDIR` if an operator set one, and nothing of the
+    *protected* directories (the real home directory) beyond what is
+    installed there."""
     rules = Rules()
     rules.add(READ_EXEC, ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt"])
     rules.add(READ_EXEC, [sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix])
     rules.add(READ_EXEC, [os.path.dirname(os.path.realpath(sys.executable))])
     rules.add(READ_EXEC, [entry for entry in sys.path if entry and os.path.isdir(entry)])
     rules.add(READ_EXEC, _sage_directories())
+    rules.add(READ_EXEC, [path for path in _program_directories()
+                          if not any(_within(path, os.path.realpath(home)) for home in protected)])
     rules.add(READ, ["/etc", "/proc", "/sys", "/dev", "/run/systemd/resolve"])
-    rules.add(READ, [home / ".gap", home / ".config" / "matplotlib",
-                     home / ".config" / "fontconfig", home / ".local" / "share" / "fonts",
-                     home / ".fonts"])
     rules.add(DEVICE, ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
                        "/dev/tty", "/dev/ptmx"])
     rules.add(DEVICE | READ_DIR, ["/dev/pts"])
     rules.add(WRITE, ["/dev/shm"])  # noqa: S108 - POSIX shared memory, not a temp file
-    # Maxima's compile cache and the lock Sage takes on it (`maxima_lib`), and
-    # the data sympow computes on first use
-    rules.add(WRITE, [os.environ.get("MAXIMA_USERDIR"), home / ".maxima", home / ".sympow"])
-    rules.add(WRITE, [tempfile.gettempdir(), _dot_sage(), home / ".cache",
-                      os.environ.get("MPLCONFIGDIR")])
+    rules.add(WRITE, [tempfile.gettempdir(), os.environ.get("MPLCONFIGDIR")])
     rules.add(WRITE, writable)
-    return rules
+    return rules.keeping_out(protected)
 
 
 def confine(rules: Rules, kernel: Kernel | None = None) -> Confinement:
@@ -272,3 +308,18 @@ def _add(kernel: Kernel, ruleset: int, path: str, rights: int) -> None:
 def required() -> bool:
     """Whether a worker without Landlock must refuse to run."""
     return os.environ.get(REQUIRE_VARIABLE, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def startup_problem(kernel: Kernel | None = None) -> str | None:
+    """What an operator must hear when the server starts: Landlock is
+    required here and this kernel or container does not offer it, so every
+    evaluation will be refused (the published image requires it)."""
+    if not required():
+        return None
+    if sys.platform.startswith("linux") and (kernel or Kernel()).abi() > 0:
+        return None
+    return (
+        f"{REQUIRE_VARIABLE}=1, but this system offers no Landlock, so every evaluation will "
+        f"be refused. Run on a Linux kernel 5.13 or later whose container lets Landlock's "
+        f"system calls through, or set {REQUIRE_VARIABLE}=0 to run without it."
+    )

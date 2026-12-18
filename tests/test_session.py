@@ -1452,6 +1452,17 @@ async def test_the_worker_finds_the_programs_of_its_sages_environment(
     assert env["PATH"] == worker_path.format(env_bin=env_bin)
 
 
+@pytest.mark.asyncio
+async def test_the_worker_does_not_put_its_start_directory_on_sys_path(monkeypatch, tmp_path):
+    """Review of item 128: `python -m` puts the directory it starts in first
+    on `sys.path`, which the worker's Landlock rules open; from the home
+    directory that was all of it."""
+    sage = tmp_path / "sage"
+    sage.write_bytes(_CONDA_FORGE_SAGE)
+    env = await _launch_env(monkeypatch, str(sage))
+    assert env["PYTHONSAFEPATH"] == "1"
+
+
 @pytest.mark.parametrize(
     ("script", "expected"),
     [

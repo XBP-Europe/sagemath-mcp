@@ -8164,6 +8164,12 @@ ways, each fixed test-first and verified on real Sage (2026-12-18):
   directories (`GRAPHS_DATA_DIR`, `CREMONA_LARGE_DATA_DIR`, ...) anywhere. The
   rules now read the real location of every `PATH` entry outside the home
   directory and the three stores, and every location `sage.env` resolves.
+  The passagemath CI lane then showed why that list must be the
+  configuration names only: passagemath's `sage.env` keeps `HOME` in a module
+  variable, `home_dir`, which was now the private home, so it was taken for
+  part of the installation and the rule against writing where code is
+  dropped the write rules on the home and on `/tmp`. Only upper-case names
+  count, and nothing inside the worker's own directories does.
 - **The images' required Landlock failed silently.** On a host without
   Landlock every call was refused with no word before. The server now logs
   at startup that Landlock is required and missing, and how to run without

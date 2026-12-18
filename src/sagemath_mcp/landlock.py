@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -219,17 +220,22 @@ def _within(path: str, root: str) -> bool:
 def _sage_directories() -> list[str]:
     """Where Sage is installed and where `sage.env` finds its data and
     programs (an operator can move `CREMONA_LARGE_DATA_DIR`, `GRAPHS_DATA_DIR`
-    and the like anywhere). Not `DOT_SAGE` and the startup file in it, which
-    are the worker's own private home, not part of the installation."""
+    and the like anywhere): its configuration names, which are upper case.
+    Not `DOT_SAGE` and the startup file in it, which are the worker's own
+    private home, not part of the installation (nor passagemath's `home_dir`,
+    which is `HOME`)."""
     try:
         from sage import env
     except ImportError:
         return []
     return [
         value for name, value in sorted(vars(env).items())
-        if isinstance(value, str) and os.path.isabs(value)
-        and not name.startswith("__") and name not in {"DOT_SAGE", "SAGE_STARTUP_FILE"}
+        if isinstance(value, str) and os.path.isabs(value) and _CONFIGURATION.fullmatch(name)
+        and name not in {"DOT_SAGE", "SAGE_STARTUP_FILE"}
     ]
+
+
+_CONFIGURATION = re.compile(r"[A-Z][A-Z0-9_]*")
 
 
 def _program_directories() -> list[str]:
@@ -247,12 +253,15 @@ def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rule
     directory and `MPLCONFIGDIR` if an operator set one, and nothing of the
     *protected* directories (the real home directory) beyond what is
     installed there."""
+    writable = list(writable)
     rules = Rules()
     rules.add(READ_EXEC, ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt"])
     rules.add(READ_EXEC, [sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix])
     rules.add(READ_EXEC, [os.path.dirname(os.path.realpath(sys.executable))])
     rules.add(READ_EXEC, [entry for entry in sys.path if entry and os.path.isdir(entry)])
-    rules.add(READ_EXEC, _sage_directories())
+    own = [os.path.realpath(path) for path in (*writable, tempfile.gettempdir())]
+    rules.add(READ_EXEC, [path for path in _sage_directories()
+                          if not any(_within(os.path.realpath(path), root) for root in own)])
     rules.add(READ_EXEC, [path for path in _program_directories()
                           if not any(_within(path, os.path.realpath(home)) for home in protected)])
     rules.add(READ, ["/etc", "/proc", "/sys", "/dev", "/run/systemd/resolve"])

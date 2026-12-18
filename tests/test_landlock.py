@@ -158,6 +158,19 @@ def test_the_worker_rules_keep_the_home_directory_out(monkeypatch, tmp_path) -> 
     assert not [path for path in rules if path.startswith(str(home))]
 
 
+def test_nothing_in_the_workers_own_directories_counts_as_installed(monkeypatch) -> None:
+    """On passagemath a `sage.env` location in the worker's private home was
+    taken for part of the installation, and the rule against writing where
+    code is then dropped the write rules on the home and on /tmp."""
+    monkeypatch.setattr(
+        landlock, "_sage_directories", lambda: ["/tmp/private-home/.sage", "/opt/sage"]
+    )
+    rules = dict(landlock.worker_rules(["/tmp/private-home"]).entries)
+    assert rules["/tmp/private-home"] == landlock.WRITE and rules["/opt/sage"] == landlock.READ_EXEC
+    assert "/tmp/private-home/.sage" not in rules
+    assert rules["/tmp"] == landlock.WRITE or landlock.tempfile.gettempdir() != "/tmp"
+
+
 def test_no_write_rule_reaches_code(tmp_path) -> None:
     """Review of item 128: uvx installs the server into `~/.cache/uv`, which
     `sys.prefix` and `sys.path` open; a write rule on `~/.cache` would let a
@@ -213,6 +226,9 @@ def test_the_worker_rules_include_sages_directories(monkeypatch) -> None:
     fake_env.DOT_SAGE = "/tmp/home/.sage/"  # type: ignore[attr-defined]
     fake_env.SAGE_STARTUP_FILE = "/tmp/home/.sage/init.sage"  # type: ignore[attr-defined]
     fake_env.__file__ = "/opt/sage/env.py"
+    # passagemath's sage.env keeps HOME, the worker's private home, in a
+    # module variable: not a configuration name, and never installation
+    fake_env.home_dir = "/tmp/home"  # type: ignore[attr-defined]
     fake_sage.env = fake_env  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "sage", fake_sage)
     monkeypatch.setitem(sys.modules, "sage.env", fake_env)

@@ -409,12 +409,17 @@ async def test_streaming_emits_output_before_completion(monkeypatch):
     code = (
         "print('FIRST')\n"
         "total = 0\n"
-        "for i in range(3 * 10**6):\n"
+        "for i in range(2 * 10**7):\n"
         "    total += i\n"
         "print('SECOND')\n"
         "total"
     )
 
+    # Timed from a warm worker: started cold, the worker's own start (over a
+    # second, with Landlock and the interpreter refusals) dwarfed a loop that
+    # now runs in a tenth of one, and the first event came after 90% of the
+    # run whether or not output streamed.
+    await server.evaluate_sage("1", ctx=ctx)
     started = time.monotonic()
     first_event_at: list[float] = []
 

@@ -1816,6 +1816,20 @@ _PASTED_ARGUMENTS = {
         "A coefficient growth written as '2;b'",
     "L = ModularForms(1, 12).0.symsquare_lseries(); L('1;b')":
         "An L-series argument written as '1;b'",
+    # review of #372: Sage's aliases, the functions that call a guarded method,
+    # a vetted star import of one, a tuple init_coeffs unpacks, and the images
+    # an unchecked semidirect product hands GAP
+    "(sin(x)^2).trig_reduce('x;b')": "The variable written as 'x;b'",
+    "sin(2*x).trig_expand(full='true;b')": "expand_trig's options are True or False",
+    "taylor(sin(x), 'x;b', 0, 3)": "An argument written as 'x;b'",
+    "factor(x^2 - 1, dontfactor=['x;b'])": "A variable not to factor over",
+    "from sage.modular.dims import *; factor(x^2 - 1, dontfactor=['x;b'])":
+        "A variable not to factor over",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.init_coeffs(('1', 1, None, '1'))":
+        "pari_precode is not offered",
+    "C = CyclicPermutationGroup(3); SymmetricGroup(2).semidirect_product("
+    "C, [[PermutationGroupElement((1, 2))], [lambda g: '(1,2)']], check=False)":
+        "must be a SageMath permutation",
 }
 
 
@@ -1836,6 +1850,51 @@ async def test_caller_strings_reach_no_interpreter_as_source():
 
 @requires_sage
 @pytest.mark.asyncio
+async def test_a_tools_prelude_does_not_unguard_the_namespace():
+    """Review of #372: every tool's prelude runs `from sage.all import *` in
+    the session, which put Sage's own `desolve` back in place of the guard."""
+    session = SageSession("prelude-guards", SageSettings(force_python_worker=False))
+    try:
+        await session.evaluate(
+            "from sage.all import *\n1", want_latex=False, capture_stdout=False, trusted=True
+        )
+        with pytest.raises(SageEvaluationError, match="An initial condition written as '0;b'"):
+            await session.evaluate(
+                "y = function('y')(x); desolve(diff(y, x, 2) + y == 0, y, ics=[0, 1, '0;b'])",
+                want_latex=False, capture_stdout=False,
+            )
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+def test_every_alias_of_a_guarded_method_is_guarded():
+    """Review of #372: `trig_expand` is `expand_trig`, and a rule looked up by
+    the name read missed it. Every name bound to a guarded method is guarded;
+    and a star import that keeps the namespace's guard (`factor`) binds the
+    same function the guard holds."""
+    import importlib
+
+    from sagemath_mcp import arguments
+    from sagemath_mcp._artifacts import STAR_EXPORTS
+
+    for (module, qualname), rules in arguments._METHOD_RULES.items():
+        cls = getattr(importlib.import_module(module), qualname)
+        for name in rules:
+            method = cls.__dict__[name]
+            aliases = {other for other, value in cls.__dict__.items() if value is method}
+            assert aliases <= set(rules), (qualname, aliases - set(rules))
+    import sage.all
+
+    for module, names in STAR_EXPORTS.items():
+        for name in names & arguments.NAMESPACE_GUARDED:
+            # through the guard an earlier in-process worker namespace put there
+            behind = arguments.original_of(getattr(sage.all, name))
+            assert getattr(importlib.import_module(module), name) is behind
+
+
+@requires_sage
+@pytest.mark.asyncio
 async def test_arguments_written_as_source_still_work():
     """The counterweight to item 129, including the strings Sage itself sends:
     its named groups build `gap_group='PGL(2,7)'`."""
@@ -1846,6 +1905,13 @@ async def test_arguments_written_as_source_still_work():
         "y = function('y')(x); "
         "desolve_rk4(diff(y, x) + y - 1, y, ics=[0, 0.5], end_points=1, step=0.5)[-1][0]": "1.0",
         "y = function('y')(x); desolve_laplace(diff(y, x) == y, y, ics=[0, 1])": "e^x",
+        # how Sage prints inverse functions (review of #372)
+        "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, arctan(2)])":
+            "arctan(2)*e^x",
+        "(sin(x)^2).trig_reduce(x)": "-1/2*cos(2*x) + 1/2",
+        "taylor(sin(x), x, 0, 3)": "-1/6*x^3 + x",
+        "factor(x^2 - 1)": "(x + 1)*(x - 1)",
+        "from sage.modular.dims import *; factor(12)": "2^2 * 3",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

@@ -826,6 +826,23 @@ def test_the_root_package_sage_all_and_dangerous_modules_are_held(attribute: str
         _run(f"L.{attribute}.misc", L=LazyImport(_lattice_polytope()))
 
 
+def test_a_method_read_through_a_lazy_proxy_is_guarded() -> None:
+    """Item 129, review of #372: read off a lazy-import proxy of a class, a
+    method that writes its arguments into gp's source came back unchecked."""
+    from sagemath_mcp.policy import SecurityViolation as Refused
+
+    def init_coeffs(self: object, v: object, *args: object, **kwds: object) -> str:
+        return "ran"
+
+    init_coeffs.__module__ = "sage.lfunctions.dokchitser"
+    dokchitser = type("Dokchitser", (), {"init_coeffs": init_coeffs})
+    dokchitser.__module__ = "sage.lfunctions.dokchitser"
+    proxy, L = LazyImport(dokchitser), dokchitser()
+    assert _run("r = P.init_coeffs(L, [1, 2])", P=proxy, L=L)["r"] == "ran"
+    with pytest.raises(Refused, match="An L-series coefficient"):
+        _run("P.init_coeffs(L, 'tau(k);b')", P=proxy, L=L)
+
+
 def test_the_lazy_importer_class_is_withheld() -> None:
     """`type()` of any offered proxy was the class, which binds any attribute of
     any module: `type(codes)('os', 'system')`."""

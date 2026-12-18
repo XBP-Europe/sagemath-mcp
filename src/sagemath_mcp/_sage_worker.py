@@ -691,6 +691,10 @@ def _reseal_namespace(ns: dict[str, Any], introduced: frozenset[str] = frozenset
     # denylist), so put them back -- otherwise they work at startup and vanish
     # after the first specialised-tool call, which reseals.
     _install_caller_shims(ns)
+    # and the guards on what pastes its arguments into another interpreter's
+    # source (item 129, review of #372): the prelude's star import put Sage's
+    # own objects back under those names
+    arguments.guard_namespace(ns)
     # A name trusted code introduced is not the caller's, whatever they bound
     # earlier. Without this a caller can reserve the templates' internals in
     # dead code -- `if False: _fig = 1` -- and collect the objects a later tool

@@ -21,6 +21,9 @@ from sagemath_mcp.policy import SecurityViolation
     [
         (arguments.NUMBER, "1/2"), (arguments.NUMBER, "sqrt(2) + pi"),
         (arguments.NUMBER, "1e-05"), (arguments.NUMBER, "-0.5*I"),
+        # how Sage prints inverse and reciprocal functions (review of #372)
+        (arguments.NUMBER, "arctan(2)"), (arguments.NUMBER, "arcsinh(1) + sech(1)"),
+        (arguments.NUMBER, "arctan2(1, 2)"),
         (arguments.EXPRESSION, "tau(k)"), (arguments.EXPRESSION, "2*n^(11/2)"),
         (arguments.GAP_GROUP, "PGL(2,7)"), (arguments.GAP_GROUP, 'AtlasGroup("Suz")'),
         (arguments.GAP_GROUP, "SuzukiGroup(IsPermGroup,8)"), (arguments.GAP_GROUP, "Group([()])"),
@@ -50,6 +53,10 @@ def test_what_sage_and_mathematics_write_passes(grammar: arguments.Grammar, text
         (arguments.CYCLOTOMIC, "Exec(1)", "names `Exec`"),
         (arguments.CYCLOTOMIC, "Sqrt(2) + Size(1)", "names `Size`"),
         (arguments.CYCLOTOMIC, "E(5);1", "characters"),
+        # Maxima's file functions and string builders (review of #372)
+        (arguments.EXPRESSION, "loadfile(x)", "names `loadfile`"),
+        (arguments.EXPRESSION, "with_stdout(f, 1)", "names `with_stdout`"),
+        (arguments.EXPRESSION, "simplode([a, b])", "names `simplode`"),
     ],
 )
 def test_text_that_is_not_the_argument_is_refused(
@@ -128,6 +135,23 @@ def test_the_namespace_functions_check_their_arguments() -> None:
     assert ns_without == {"desolve": None}
 
 
+def test_the_functions_that_call_a_guarded_method_check_too() -> None:
+    """Review of #372: `taylor(f, ...)` and `factor(f, dontfactor=...)` call
+    the Expression methods inside Sage, where the boundary does not see it."""
+    _calls, original = _recorder()
+    ns: dict[str, Any] = {"taylor": original, "factor": original}
+    arguments.guard_namespace(ns)
+    assert ns["taylor"]("f", "x", 0, 3) == "ran" and ns["taylor"]("f", 0, 3) == "ran"
+    with pytest.raises(SecurityViolation, match="An argument written as 'x;b'"):
+        ns["taylor"]("f", "x;b", 0, 3)
+    with pytest.raises(SecurityViolation, match="names `loadfile`"):
+        ns["taylor"]("f", "loadfile(x)", 0, 3)
+    assert ns["factor"](12) == "ran" and ns["factor"]("f", dontfactor=["a"]) == "ran"
+    with pytest.raises(SecurityViolation, match="A variable not to factor over"):
+        ns["factor"]("f", dontfactor=["a;b"])
+    assert {"taylor", "factor", "desolve"} <= arguments.NAMESPACE_GUARDED
+
+
 class _Dokchitser:
     pass
 
@@ -154,6 +178,14 @@ def test_methods_read_by_caller_code_check_their_arguments() -> None:
         init("tau(k)", pari_precode="tau(n)=1")
     with pytest.raises(SecurityViolation):
         init("tau(k);b")
+    # Sage unpacks a tuple v with no w into all six arguments, once (review of
+    # #372)
+    with pytest.raises(SecurityViolation, match="pari_precode is not offered"):
+        init(("tau(k)", 1, None, "tau(n)=1"))
+    with pytest.raises(SecurityViolation):
+        init(("tau(k);b", 1))
+    assert init(((1, 2), 1)) == "ran"  # a tuple of coefficients inside: not unpacked again
+    assert init((1, 2), 1, [3, 4]) == "ran"  # with w: coefficients, as Sage reads them
     growth = arguments.guard_method(L, "set_coeff_growth", original)
     with pytest.raises(SecurityViolation):
         growth("2;b")
@@ -178,6 +210,13 @@ def test_methods_read_by_caller_code_check_their_arguments() -> None:
     assert method(ex, "taylor", original)(ex, 0, 3) == "ran"
     with pytest.raises(SecurityViolation):
         method(ex, "nintegral", original)(ex, 0, 1, desired_relative_error="1;b")
+    # Sage's aliases, and Maxima's text a variable or a number (review of #372)
+    with pytest.raises(SecurityViolation):
+        method(ex, "trig_reduce", original)("x;b")
+    with pytest.raises(SecurityViolation, match="True or False"):
+        method(ex, "trig_expand", original)(full="true;b")
+    with pytest.raises(SecurityViolation, match="calls `f`"):
+        method(ex, "taylor", original)("f(x)", 0, 3)
 
 
 def _fake_module(name: str, **attributes: Any) -> types.ModuleType:
@@ -218,10 +257,14 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
+    # `sage.all` too, whose names a tool's prelude star-imports (review of #372)
+    sage_all = _fake_module("sage.all", desolve=recording("desolve"))
+    monkeypatch.setitem(sys.modules, "sage", _fake_module("sage", all=sage_all))
+    monkeypatch.setitem(sys.modules, "sage.all", sage_all)
     ns: dict[str, Any] = {"desolve": recording("desolve")}
     arguments.install(ns)
     arguments.install(ns)  # a reset: each guard once
-    assert ns["desolve"].sagemcp_guarded
+    assert ns["desolve"].sagemcp_guarded and sage_all.desolve.sagemcp_guarded
 
     g = group.__new__(group)
     group.__init__(g, gap_group="PGL(2,7)")
@@ -231,6 +274,18 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     assert group.semidirect_product(g, "N", [["(1,2)"], []]) == "semidirect"  # checked by Sage
     with pytest.raises(SecurityViolation, match="A generator list"):
         group.semidirect_product(g, "N", [["(1,2);b"], []], check=False)
+    # unchecked, each automorphism's images go to GAP: Sage's permutations only
+    # (review of #372)
+    image = type("PermutationGroupElement", (), {"__str__": lambda self: "(1,3,2)"})
+    image.__module__ = "sage.groups.perm_gps.permgroup_element"
+    N = types.SimpleNamespace(gens=lambda: ["g"])
+    assert group.semidirect_product(g, N, ["[(1,2)]", [lambda gen: image()]],
+                                    check=False) == "semidirect"
+    with pytest.raises(SecurityViolation, match="must be a SageMath permutation"):
+        group.semidirect_product(g, N, ["[(1,2)]", [lambda gen: "(1,2)"]], check=False)
+    image.__str__ = lambda self: "(1,2);b"  # type: ignore[method-assign]
+    with pytest.raises(SecurityViolation, match="An automorphism's image"):
+        group.semidirect_product(g, N, ["[(1,2)]", [lambda gen: image()]], check=False)
     assert ucf._element_constructor_(ucf(), "E(5)") == "ucf"
     assert ucf._element_constructor_(ucf(), 3) == "ucf"
     with pytest.raises(SecurityViolation, match="A cyclotomic number"):
@@ -253,6 +308,7 @@ def test_install_skips_what_this_runtime_lacks(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "sage.rings.universal_cyclotomic_field",
                         _fake_module("u"))  # no such class
     for name in ("sage.schemes.elliptic_curves.gp_simon",
-                 "sage.rings.polynomial.multi_polynomial_ideal", "sage.lfunctions.dokchitser"):
+                 "sage.rings.polynomial.multi_polynomial_ideal", "sage.lfunctions.dokchitser",
+                 "sage.all"):
         monkeypatch.setitem(sys.modules, name, None)
     arguments.install({})

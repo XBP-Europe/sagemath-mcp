@@ -8123,6 +8123,46 @@ runs Singular's Groebner basis with `redSB=True`, factors, expands, reduces,
 takes a Taylor series, evaluates two L-series and runs Simon's descent. The
 full integration suite passes and the corpus fingerprint is unchanged.
 
+### Review of #372
+
+The automated review found eight more gaps, each checked on real Sage or
+against the source and fixed (2026-12-18):
+
+- **A tool's prelude unguarded the namespace.** Every tool runs
+  `from sage.all import *` in the session, which put Sage's own `desolve`,
+  `desolve_rk4` and the tuple counters back in place of the guards. The
+  guards are now also installed in `sage.all` (whose names the prelude
+  imports and `sage_eval` evaluates against), and the reseal after every tool
+  call guards the namespace again.
+- **Sage's own spelling of inverse functions was refused.** `str(arctan(2))`
+  is `arctan(2)`, so `desolve(..., ics=[0, arctan(2)])` failed; the number
+  grammar now admits the `arc...` names, the reciprocal hyperbolic functions
+  and `arctan2(y, x)`.
+- **The functions that call a guarded method went around the boundary.**
+  `taylor(f, ...)` and `factor(f, dontfactor=...)` call the `Expression`
+  methods inside Sage; they are guarded in the namespace too, and a vetted
+  star import that exports `factor` (`sage.modular.dims`, `sage.rings.qqbar`)
+  no longer rebinds it to the module's unguarded object (the same function,
+  which a test asserts).
+- **Sage's aliases were not guarded.** `trig_expand` and `trig_reduce` are
+  `expand_trig` and `reduce_trig` under other names, and the rules were
+  looked up by the name read; a test now asserts every name bound to a
+  guarded method is guarded.
+- **A tuple went past the L-series check.** `init_coeffs` unpacks a tuple `v`
+  with no `w` into all six arguments, `pari_precode` included; the check
+  unpacks it the same way, once.
+- **An unchecked semidirect product handed GAP the caller's images.** With
+  `check=False`, Sage hands GAP each automorphism's images; they must now be
+  Sage's own permutations.
+- **Maxima's text could still name its file functions.** Strings that reach
+  Maxima through `taylor` and `nintegral` must now read as numbers or names
+  (an allowlist of calls), and the names refused anywhere now include
+  Maxima's file functions and string builders and gp's PostScript writers.
+  Dokchitser's coefficient strings keep the expression grammar, because they
+  are PARI expressions in `k`.
+- **A method read through a lazy-import proxy was not guarded.** The
+  boundary now guards it as it guards one read off the class itself.
+
 ### Status
 
-Fixed 2026-12-18.
+Fixed 2026-12-18; review of #372 fixed 2026-12-18.

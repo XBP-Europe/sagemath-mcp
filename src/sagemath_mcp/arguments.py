@@ -42,6 +42,12 @@ DENIED_NAMES = frozenset({
     "link", "dump", "getdump", "fprintf", "load", "batch", "batchload", "Exec", "Process",
     "Read", "PrintTo", "AppendTo", "LogTo", "to_lisp", "eval_string", "parse_string",
     "concat", "sconcat", "EvalString", "ValueGlobal",
+    # Maxima's file functions and string builders, and gp's PostScript writers
+    # (review of #372)
+    "loadfile", "with_stdout", "writefile", "appendfile", "closefile", "save", "stringout",
+    "compile_file", "translate_file", "demo", "describe", "example", "printfile",
+    "file_search", "opena", "openw", "openr", "setup_autoload", "run_testsuite",
+    "simplode", "ascii", "string", "psdraw", "psploth", "psplothraw",
 })
 _IDENTIFIER = re.compile(r"(?<![0-9.])[A-Za-z_][A-Za-z0-9_]*")
 _GAP_STRING = re.compile(r'"[A-Za-z0-9_]*"')
@@ -90,10 +96,13 @@ class Grammar:
 
 _ELEMENTARY = frozenset({
     "sqrt", "exp", "log", "sin", "cos", "tan", "sec", "csc", "cot", "asin", "acos", "atan",
-    "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "abs", "floor", "ceil", "gamma",
-    "factorial", "binomial",
+    "sinh", "cosh", "tanh", "sech", "csch", "coth", "asinh", "acosh", "atanh", "abs",
+    "floor", "ceil", "gamma", "factorial", "binomial",
+    # how Sage prints the inverse functions (`str(arctan(2))`; review of #372)
+    "arcsin", "arccos", "arctan", "arcsec", "arccsc", "arccot", "arctan2", "arcsinh",
+    "arccosh", "arctanh", "arcsech", "arccsch", "arccoth",
 })
-NUMBER = Grammar("a number", re.compile(r"[A-Za-z0-9_.+\-*/^() ]*"), calls=_ELEMENTARY)
+NUMBER = Grammar("a number", re.compile(r"[A-Za-z0-9_.+\-*/^(), ]*"), calls=_ELEMENTARY)
 EXPRESSION = Grammar("an expression", re.compile(r"[A-Za-z0-9_.+\-*/^()\[\], ]*"))
 _GAP_CONSTRUCTORS = frozenset({
     "AbelianGroup", "AlternatingGroup", "AtlasGroup", "CyclicGroup", "DihedralGroup",
@@ -206,6 +215,16 @@ def _desolve_rk4_single(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
     _desolve_rk4(args, kwds)
 
 
+def _taylor(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # taylor(f, *args), which calls f.taylor(*args) inside Sage
+    _expression_arguments(args, kwds)
+
+
+def _factor(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # factor(n, ..., **kwds), which passes `dontfactor` on to Expression.factor
+    _expression_dontfactor((), {"dontfactor": kwds.get("dontfactor")})
+
+
 def _tuples(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
     # number_of_tuples(S, k, algorithm='naive') and its relatives
     if _argument(args, kwds, 2, "algorithm") == "gap":
@@ -222,7 +241,14 @@ _NAMESPACE_RULES: dict[str, Callable[[tuple[Any, ...], dict[str, Any]], None]] =
     "number_of_tuples": _tuples,
     "unordered_tuples": _tuples,
     "number_of_unordered_tuples": _tuples,
+    # the functions that call a guarded Expression method inside Sage, where
+    # the boundary does not see it (review of #372)
+    "taylor": _taylor,
+    "factor": _factor,
 }
+# The names guarded in the namespace: a vetted star import (`imports.py`) does
+# not rebind them to the module's unguarded object.
+NAMESPACE_GUARDED = frozenset(_NAMESPACE_RULES)
 
 
 # Each namespace guard and the function it guards, for the allowlist generator
@@ -254,7 +280,10 @@ def _guarded(original: Callable[..., Any],
 
 
 def guard_namespace(ns: dict[str, Any]) -> None:
-    """Replace the namespace's functions that paste arguments into source."""
+    """Replace the namespace's functions that paste arguments into source.
+    Also run on `sage.all`, whose names every tool's prelude star-imports
+    into the session and `sage_eval` evaluates against, and after every
+    reseal (review of #372)."""
     for name, rule in _NAMESPACE_RULES.items():
         original = ns.get(name)
         if callable(original) and not getattr(original, "sagemcp_guarded", False):
@@ -269,8 +298,15 @@ def _bound(args: tuple[Any, ...], unbound: bool) -> tuple[Any, ...]:
     return args[1:] if unbound else args
 
 
-def _dokchitser_coefficients(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
-    # init_coeffs(v, cutoff=1, w=None, pari_precode='', ...)
+def _dokchitser_coefficients(
+    args: tuple[Any, ...], kwds: dict[str, Any], unpacked: bool = False
+) -> None:
+    # init_coeffs(v, cutoff=1, w=None, pari_precode='', ...); Sage unpacks a
+    # tuple v with no w into all six, once (review of #372)
+    v = _argument(args, kwds, 0, "v")
+    if isinstance(v, tuple) and _argument(args, kwds, 2, "w") is None and not unpacked:
+        _dokchitser_coefficients(v, {}, unpacked=True)
+        return
     precode = _argument(args, kwds, 3, "pari_precode")
     if precode:
         raise SecurityViolation(
@@ -310,11 +346,12 @@ def _expression_flags(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
 
 
 def _expression_arguments(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
-    # taylor(*args), nintegral(x, a, b, ...): a string argument goes to Maxima as text
+    # taylor(*args), nintegral(x, a, b, ...): a string argument goes to Maxima as
+    # text, and there it is a variable or a number (review of #372)
     for value in (*args, *kwds.values()):
         for item in _each(value):
             if isinstance(item, str):
-                check_text("An argument", item, EXPRESSION)
+                check_text("An argument", item, NUMBER)
 
 
 _Rule = Callable[[tuple[Any, ...], dict[str, Any]], None]
@@ -325,10 +362,12 @@ _METHOD_RULES: dict[tuple[str, str], dict[str, _Rule]] = {
     },
     ("sage.symbolic.expression", "Expression"): {
         "reduce_trig": _expression_variable,
+        "trig_reduce": _expression_variable,  # Sage's alias (review of #372)
         "partial_fraction": _expression_variable,
         "partial_fraction_decomposition": _expression_variable,
         "factor": _expression_dontfactor,
         "expand_trig": _expression_flags,
+        "trig_expand": _expression_flags,
         "taylor": _expression_arguments,
         "nintegral": _expression_arguments,
         "nintegrate": _expression_arguments,
@@ -388,10 +427,25 @@ def _permutation_group_init(original: Callable[..., Any]) -> Callable[..., Any]:
 def _semidirect_product(original: Callable[..., Any]) -> Callable[..., Any]:
     def semidirect_product(self: Any, N: Any, mapping: Any, check: bool = True) -> Any:
         if not check:
+            # unchecked, Sage writes the generators into a GAP command and
+            # hands GAP each automorphism's images (review of #372)
             check_text("A generator list", mapping[0], PERMUTATIONS)
+            for alpha in mapping[1]:
+                for generator in N.gens():
+                    _sage_permutation("An automorphism's image", alpha(generator))
         return original(self, N, mapping, check)
 
     return semidirect_product
+
+
+def _sage_permutation(where: str, value: object) -> None:
+    """A permutation of Sage's own, which converts to GAP as one."""
+    if not type(value).__module__.startswith("sage."):
+        raise SecurityViolation(
+            f"{where} must be a SageMath permutation, not {type(value).__name__}: SageMath "
+            "hands it to GAP"
+        )
+    check_text(where, value, PERMUTATIONS)
 
 
 def _cyclotomic(original: Callable[..., Any]) -> Callable[..., Any]:
@@ -467,8 +521,15 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
 
 
 def install(ns: dict[str, Any]) -> None:
-    """Guard the namespace's functions and Sage's methods. Again, on a reset."""
+    """Guard the namespace's functions, `sage.all`'s and Sage's methods.
+    Again, on a reset."""
     guard_namespace(ns)
+    try:
+        import sage.all
+    except ImportError:
+        pass
+    else:
+        guard_namespace(vars(sage.all))
     for module_name, class_name, attribute, wrap in _SAGE_PATCHES:
         try:
             module = importlib.import_module(module_name)

@@ -16,8 +16,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   names into Singular, and a Dokchitser L-series handed a gp program to gp.
   Such an argument must now read as what it is for -- a number, a name, an
   expression, a group constructor -- judged on the text the interpreter would
-  get, so Sage's numbers and symbols pass and `;`, quotes or `system` do not.
-  Present in every release. `REVIEW_ACTIONS.md` item 129 (critical).
+  get, so Sage's numbers and symbols pass and `;`, quotes or `system` do not,
+  through the methods, their aliases and the functions that call them, and
+  after a tool call as before it. Present in every release.
+  `REVIEW_ACTIONS.md` item 129 (critical).
 - **Sage evaluated caller strings as Python with the worker's builtins.**
   Building a multivariate polynomial from a string, `R('a*b')`, runs `eval` in
   compiled code, and so do string elements of number fields, fraction fields,

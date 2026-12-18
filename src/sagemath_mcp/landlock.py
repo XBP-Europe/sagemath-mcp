@@ -19,14 +19,16 @@ worker process only, and the processes it starts inherit it:
   keeps it from reading another process's `/proc` entries, such as the
   server's environment), and nothing else in the home directory: not
   `~/.ssh`, not cloud credentials, not your projects;
-- it may write only in its own directories (its working directory, Sage's
-  temporary directory and the fresh home the worker gives itself before it
-  imports Sage, because what Sage keeps in `DOT_SAGE` runs in every later
-  Sage), the temporary directory and an `MPLCONFIGDIR` an operator set, never
-  where code is, and run nothing it wrote;
+- it may write only in its own directory, which the server makes for it and
+  removes, holding its home (because what Sage keeps in `DOT_SAGE` runs in
+  every later Sage) and its temporary files, and in an `MPLCONFIGDIR` an
+  operator set, never where code is, and run nothing it wrote;
 - it may open no TCP connection and bind no TCP port (from Landlock ABI 4),
-  and send no signal to and reach no abstract socket of a process outside it
-  (from ABI 6).
+  create no UNIX socket (a seccomp filter: Landlock does not cover the
+  session bus, through which `systemd-run --user` runs anything), and send no
+  signal to and reach no abstract socket of a process outside it (from ABI
+  6); every thread is confined where the kernel can (ABI 8), and what stayed
+  outside is reported.
 
 Landlock is Linux only (kernel 5.13 and later, and a container must let its
 system calls through, as Docker's and containerd's default profiles do). Where
@@ -39,6 +41,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import platform
 import re
 import stat
 import sys
@@ -55,6 +58,8 @@ _RESTRICT_SELF = 446
 _CREATE_RULESET_VERSION = 1
 _RULE_PATH_BENEATH = 1
 _PR_SET_NO_NEW_PRIVS = 38
+# landlock_restrict_self's flag for every thread of the process (ABI 8)
+_RESTRICT_SELF_TSYNC = 1 << 3
 
 # File-system rights (linux/landlock.h).
 EXECUTE = 1 << 0
@@ -120,8 +125,60 @@ class _PathBeneathAttr(ctypes.Structure):
     ]
 
 
+class _SockFilter(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8),
+        ("k", ctypes.c_uint32),
+    ]
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(_SockFilter))]
+
+
+# Per architecture: its audit number, socket(2)'s numbers (x86-64's x32 one
+# too) and seccomp(2)'s.
+_SYSCALLS = {
+    "x86_64": (0xC000003E, (41, 41 | 0x40000000), 317),
+    "aarch64": (0xC00000B7, (198, 198), 277),
+}
+_SECCOMP_SET_MODE_FILTER = 1
+_SECCOMP_FILTER_FLAG_TSYNC = 1
+
+
+def unix_socket_filter(machine: str) -> list[tuple[int, int, int, int]] | None:
+    """A seccomp program refusing `socket(AF_UNIX, ...)` with EACCES, and
+    every system call of another architecture (none of Sage's programs uses
+    one, and a filter that let them through could be stepped around).
+
+    Landlock does not cover connecting to a pathname UNIX socket, and the
+    user's session bus is one (`/run/user/<uid>/bus`): through it
+    `systemd-run --user` runs anything, unconfined. A connected pair
+    (`socketpair`, which Python's multiprocessing uses) reaches nothing
+    outside and stays offered."""
+    known = _SYSCALLS.get(machine)
+    if known is None:
+        return None
+    arch, (socket_call, other_socket_call), _ = known
+    load, equal, ret = 0x20, 0x15, 0x06
+    allow, refuse = 0x7FFF0000, 0x00050000 | 13  # SECCOMP_RET_ERRNO | EACCES
+    return [
+        (load, 0, 0, 4),                 # the architecture
+        (equal, 1, 0, arch),
+        (ret, 0, 0, refuse),
+        (load, 0, 0, 0),                 # the system call
+        (equal, 2, 0, socket_call),
+        (equal, 1, 0, other_socket_call),
+        (ret, 0, 0, allow),
+        (load, 0, 0, 16),                # socket's first argument, the domain
+        (equal, 0, 1, 1),                # AF_UNIX
+        (ret, 0, 0, refuse),
+        (ret, 0, 0, allow),
+    ]
+
+
 class Kernel:
-    """Landlock's three system calls and `no_new_privs`, through libc."""
+    """Landlock's three system calls, `no_new_privs` and seccomp, through libc."""
 
     def __init__(self, libc: Any = None) -> None:
         self._libc = libc if libc is not None else ctypes.CDLL(None, use_errno=True)
@@ -156,11 +213,21 @@ class Kernel:
             ctypes.byref(attr), ctypes.c_uint32(0),
         )
 
-    def restrict(self, ruleset: int) -> None:
+    def restrict(self, ruleset: int, every_thread: bool = False) -> None:
         if int(self._libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) != 0:
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code))
-        self._call(_RESTRICT_SELF, ctypes.c_int(ruleset), ctypes.c_uint32(0))
+        flags = _RESTRICT_SELF_TSYNC if every_thread else 0
+        self._call(_RESTRICT_SELF, ctypes.c_int(ruleset), ctypes.c_uint32(flags))
+
+    def filter_system_calls(self, machine: str, program: list[tuple[int, int, int, int]]) -> None:
+        """Install a seccomp *program* on every thread (needs `no_new_privs`)."""
+        instructions = (_SockFilter * len(program))(*(_SockFilter(*entry) for entry in program))
+        fprog = _SockFprog(len(program), instructions)
+        self._call(
+            _SYSCALLS[machine][2], ctypes.c_uint(_SECCOMP_SET_MODE_FILTER),
+            ctypes.c_uint(_SECCOMP_FILTER_FLAG_TSYNC), ctypes.byref(fprog),
+        )
 
 
 @dataclass(frozen=True)
@@ -169,15 +236,18 @@ class Confinement:
 
     abi: int
     reason: str = ""
+    # what confined less than the whole process, when something did
+    gaps: tuple[str, ...] = ()
 
     @property
     def confined(self) -> bool:
         return self.abi > 0
 
     def describe(self) -> str:
-        if self.confined:
-            return f"landlock (ABI {self.abi})"
-        return f"none: {self.reason}"
+        if not self.confined:
+            return f"none: {self.reason}"
+        gaps = f"; {'; '.join(self.gaps)}" if self.gaps else ""
+        return f"landlock (ABI {self.abi}{gaps})"
 
 
 @dataclass
@@ -229,9 +299,10 @@ def _sage_directories() -> list[str]:
     except ImportError:
         return []
     return [
-        value for name, value in sorted(vars(env).items())
-        if isinstance(value, str) and os.path.isabs(value) and _CONFIGURATION.fullmatch(name)
+        part for name, value in sorted(vars(env).items())
+        if isinstance(value, str) and _CONFIGURATION.fullmatch(name)
         and name not in {"DOT_SAGE", "SAGE_STARTUP_FILE"}
+        for part in value.split(os.pathsep) if os.path.isabs(part)  # SAGE_DATA_PATH is a list
     ]
 
 
@@ -248,11 +319,11 @@ def _program_directories() -> list[str]:
 
 
 def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rules:
-    """What a Sage worker needs. It writes only in *writable* (its private
-    directory and home, and Sage's temporary directory), the temporary
-    directory and `MPLCONFIGDIR` if an operator set one, and nothing of the
-    *protected* directories (the real home directory) beyond what is
-    installed there."""
+    """What a Sage worker needs. It writes only in *writable* (its own
+    directory, which holds its home and its temporary directory, so no worker
+    writes where another keeps anything) and in `MPLCONFIGDIR` if an operator
+    set one, and reads nothing of the *protected* directories (the real home
+    directory) beyond what is installed there."""
     writable = list(writable)
     rules = Rules()
     rules.add(READ_EXEC, ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt"])
@@ -269,7 +340,7 @@ def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rule
                        "/dev/tty", "/dev/ptmx"])
     rules.add(DEVICE | READ_DIR, ["/dev/pts"])
     rules.add(WRITE, ["/dev/shm"])  # noqa: S108 - POSIX shared memory, not a temp file
-    rules.add(WRITE, [tempfile.gettempdir(), os.environ.get("MPLCONFIGDIR")])
+    rules.add(WRITE, [os.environ.get("MPLCONFIGDIR")])
     rules.add(WRITE, writable)
     return rules.keeping_out(protected)
 
@@ -287,17 +358,49 @@ def confine(rules: Rules, kernel: Kernel | None = None) -> Confinement:
     fs = handled_fs(abi)
     net = NET_BIND_TCP | NET_CONNECT_TCP if abi >= 4 else 0
     scoped = SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL if abi >= 6 else 0
+    gaps: list[str] = []
     try:
         ruleset = kernel.create_ruleset(fs, net, scoped)
         try:
             for path, rights in rules.entries:
                 _add(kernel, ruleset, path, rights & fs)
-            kernel.restrict(ruleset)
+            gaps += _restrict(kernel, ruleset, abi)
         finally:
             os.close(ruleset)
     except OSError as exc:
         return Confinement(0, f"Landlock refused the rules: {exc}")
-    return Confinement(abi)
+    machine = platform.machine()
+    program = unix_socket_filter(machine)
+    if program is None:
+        gaps.append(f"UNIX sockets not refused on {machine}")
+    else:
+        try:
+            kernel.filter_system_calls(machine, program)
+        except OSError as exc:
+            gaps.append(f"UNIX sockets not refused: {exc}")
+    return Confinement(abi, gaps=tuple(gaps))
+
+
+def _restrict(kernel: Kernel, ruleset: int, abi: int) -> list[str]:
+    """Restrict every thread: Sage's import has started some (OpenBLAS's), and
+    `landlock_restrict_self` confines only the calling one unless told to
+    (ABI 8). Without that, say how many stayed outside."""
+    threads = _threads()
+    if threads > 1 and abi >= 8:
+        try:
+            kernel.restrict(ruleset, every_thread=True)
+            return []
+        except OSError:
+            pass
+    kernel.restrict(ruleset)
+    return [f"{threads - 1} earlier threads unconfined"] if threads > 1 else []
+
+
+def _threads() -> int:
+    try:
+        return len(os.listdir("/proc/self/task"))
+    except OSError:
+        return 1
 
 
 def _add(kernel: Kernel, ruleset: int, path: str, rights: int) -> None:

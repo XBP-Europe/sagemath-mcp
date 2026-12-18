@@ -51,11 +51,18 @@ _WORKSPACE: tempfile.TemporaryDirectory[str] | None = None
 # gets if it is required but unavailable.
 _CONFINEMENT = landlock.Confinement(0, "the worker has not confined itself")
 _CONFINEMENT_ERROR: str | None = None
-# The worker's own home (item 128): a fresh directory per worker, so nothing it
-# writes is read by a later, unconfined process. The real one, kept out of the
-# Landlock rules; None until `_private_home` has run.
-_HOME: tempfile.TemporaryDirectory[str] | None = None
+# The worker's own directory (item 128), which holds its home and its
+# temporary directory: the server makes one per worker and removes it when the
+# worker is gone, so nothing it writes is read by a later, unconfined process,
+# and no worker writes where another keeps anything. The real home, kept out of
+# the Landlock rules. None until `_private_home` has run.
+_WORKER_DIRECTORY: str | None = None
+_HOME: str | None = None
 _REAL_HOME: str | None = None
+# The directory a worker started without one makes itself.
+_OWN_DIRECTORY: tempfile.TemporaryDirectory[str] | None = None
+# Where the published image keeps Maxima's compiled packages, built once.
+MAXIMA_BINARY_SEED = os.path.join(sys.prefix, "share", "sagemath-mcp", "maxima-binary")
 # Where the worker started, and so where its startup code first ran.
 _STARTUP_DIRECTORY = os.getcwd()
 
@@ -1641,11 +1648,15 @@ def _harden_process() -> None:
 
 
 # Where programs keep files under the home directory unless told otherwise.
-_HOME_LOCATIONS = ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+_HOME_LOCATIONS = {
+    "XDG_CACHE_HOME": ".cache", "XDG_CONFIG_HOME": ".config",
+    "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state",
+}
 
 
 def _private_home(environ: MutableMapping[str, str]) -> None:
-    """Give the worker a fresh home before it imports Sage (item 128).
+    """Give the worker a home and a temporary directory of its own before it
+    imports Sage (item 128).
 
     What Sage keeps in `DOT_SAGE` runs in every later Sage: `sage-env` sources
     `sagerc` as shell code, Sage unpickles its lazy-import cache and puts
@@ -1653,32 +1664,52 @@ def _private_home(environ: MutableMapping[str, str]) -> None:
     compiled packages in `MAXIMA_USERDIR/binary`; `~/.cache` holds pip's and
     uv's caches. A worker that may write there can plant code that runs outside
     Landlock: in the next worker before it confines itself, or in the user's
-    own Sage. So `HOME`, `DOT_SAGE` and every variable `sage-env` derived from
-    it (`MAXIMA_USERDIR`, `MPLCONFIGDIR`, `PYTHONUSERBASE`, ...) point into a
-    private directory, and the real home is only read. Maxima's compiled
-    packages are copied over, read from where the worker cannot write: one of
-    them takes 2.7 s to compile.
+    own Sage. So `DOT_SAGE` and every variable `sage-env` derived from it
+    (`MAXIMA_USERDIR`, `MPLCONFIGDIR`, `PYTHONUSERBASE`, ...), the XDG
+    directories and `TMPDIR` point into the directory the server made for this
+    worker (`SAGEMATH_MCP_WORKER_DIR`), which no other worker may write, and
+    the real home is only read. `HOME` itself moves there only after the
+    startup code has run (`_enter_private_home`), so an operator's startup code
+    may still name `~`. Maxima's compiled packages are copied in, from where
+    the worker cannot write: one of them takes 2.7 s to compile.
     """
-    global _HOME, _REAL_HOME
+    global _WORKER_DIRECTORY, _HOME, _REAL_HOME, _OWN_DIRECTORY
     real_home = environ.get("HOME") or os.path.expanduser("~")
     real_dot_sage = (environ.get("DOT_SAGE") or os.path.join(real_home, ".sage")).rstrip("/")
     real_userdir = environ.get("MAXIMA_USERDIR") or os.path.join(real_home, ".maxima")
-    _HOME = tempfile.TemporaryDirectory(prefix="sagemath-mcp-home-")
-    _REAL_HOME = real_home
-    dot_sage = os.path.join(_HOME.name, ".sage")
+    given = environ.pop("SAGEMATH_MCP_WORKER_DIR", "")
+    if not os.path.isdir(given):
+        _OWN_DIRECTORY = tempfile.TemporaryDirectory(prefix="sagemath-mcp-worker-")
+        given = _OWN_DIRECTORY.name
+    _WORKER_DIRECTORY, _REAL_HOME = given, real_home
+    _HOME = home = os.path.join(given, "home")
+    temporary = os.path.join(given, "tmp")
+    for directory in (home, temporary):
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+    dot_sage = os.path.join(home, ".sage")
     for name, value in list(environ.items()):
         if value == real_dot_sage or value.startswith(real_dot_sage + "/"):
             environ[name] = dot_sage + value[len(real_dot_sage):]
     environ.setdefault("DOT_SAGE", dot_sage)
     if not environ.get("MAXIMA_USERDIR", "").startswith(dot_sage):
-        environ["MAXIMA_USERDIR"] = os.path.join(_HOME.name, ".maxima")
-    for name in _HOME_LOCATIONS:
-        environ.pop(name, None)
-    environ["HOME"] = _HOME.name
-    with contextlib.suppress(OSError, shutil.Error):
-        shutil.copytree(
-            os.path.join(real_userdir, "binary"), os.path.join(environ["MAXIMA_USERDIR"], "binary")
-        )
+        environ["MAXIMA_USERDIR"] = os.path.join(home, ".maxima")
+    environ.setdefault("MPLCONFIGDIR", os.path.join(home, ".config", "matplotlib"))
+    for name, location in _HOME_LOCATIONS.items():
+        environ[name] = os.path.join(home, location)
+    environ.pop("XDG_RUNTIME_DIR", None)  # the session bus lives there
+    environ["TMPDIR"] = tempfile.tempdir = temporary
+    for seed in (os.path.join(real_userdir, "binary"), MAXIMA_BINARY_SEED):
+        with contextlib.suppress(OSError, shutil.Error):
+            shutil.copytree(
+                seed, os.path.join(environ["MAXIMA_USERDIR"], "binary"), dirs_exist_ok=True
+            )
+
+
+def _enter_private_home(environ: MutableMapping[str, str]) -> None:
+    """Move `HOME` into the worker's own directory, once the startup code has
+    run, before the worker confines itself."""
+    if _HOME is not None:
+        environ["HOME"] = _HOME
 
 
 def _confine_worker() -> None:
@@ -1689,8 +1720,8 @@ def _confine_worker() -> None:
     refused instead."""
     global _CONFINEMENT, _CONFINEMENT_ERROR
     assert _WORKSPACE is not None  # noqa: S101 - set by _harden_process first
-    homes = [_HOME.name] if _HOME is not None else []
-    writable = [_WORKSPACE.name, *homes, *_sage_temporary_directory()]
+    own = [_WORKER_DIRECTORY] if _WORKER_DIRECTORY is not None else []
+    writable = [_WORKSPACE.name, *own, *_sage_temporary_directory()]
     real_home = _REAL_HOME or os.path.expanduser("~")
     _CONFINEMENT = landlock.confine(landlock.worker_rules(writable, [real_home]))
     if _CONFINEMENT.confined:
@@ -1740,6 +1771,7 @@ def _main(*, harden: bool = False) -> int:
         _private_home(os.environ)
     namespace = _build_namespace()
     if harden:
+        _enter_private_home(os.environ)
         _harden_process()
     while True:
         try:

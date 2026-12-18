@@ -57,6 +57,59 @@ def test_the_kernel_packs_the_ruleset_and_rules() -> None:
     kernel.restrict(7)
     assert libc.calls[2] == ("prctl", 38, 1, 0, 0, 0)
     assert libc.calls[3][0] == 446 and libc.calls[3][1].value == 7
+    assert libc.calls[3][2].value == 0  # this thread only
+
+
+def test_the_kernel_restricts_every_thread_and_filters_system_calls() -> None:
+    """Review of #371: every thread (LANDLOCK_RESTRICT_SELF_TSYNC), and a
+    seccomp program installed on every thread (SECCOMP_FILTER_FLAG_TSYNC)."""
+    libc = _Libc([0, 0])
+    kernel = landlock.Kernel(libc)
+    kernel.restrict(7, every_thread=True)
+    assert libc.calls[1][0] == 446 and libc.calls[1][2].value == 1 << 3
+    program = landlock.unix_socket_filter("x86_64")
+    assert program is not None
+    kernel.filter_system_calls("x86_64", program)
+    number, mode, flags, fprog = libc.calls[2]
+    assert (number, mode.value, flags.value) == (317, 1, 1)
+    packed = ctypes.cast(fprog, ctypes.POINTER(landlock._SockFprog)).contents
+    assert packed.len == len(program)
+    assert [(packed.filter[i].code, packed.filter[i].jt, packed.filter[i].jf, packed.filter[i].k)
+            for i in range(packed.len)] == program
+
+
+def _run_filter(program: list[tuple[int, int, int, int]], arch: int, nr: int, domain: int) -> int:
+    """Run a seccomp program the way the kernel does, on one system call."""
+    data = {0: nr, 4: arch, 16: domain}
+    accumulator, pc = 0, 0
+    while True:
+        code, jt, jf, k = program[pc]
+        if code == 0x20:
+            accumulator = data[k]
+            pc += 1
+        elif code == 0x15:
+            pc += 1 + (jt if accumulator == k else jf)
+        else:
+            assert code == 0x06
+            return k
+
+
+@pytest.mark.parametrize(
+    ("machine", "arch", "socket_calls"),
+    [("x86_64", 0xC000003E, (41, 41 | 0x40000000)), ("aarch64", 0xC00000B7, (198,))],
+)
+def test_the_filter_refuses_unix_sockets_and_nothing_else(machine, arch, socket_calls) -> None:
+    """Review of #371: the session bus is a pathname UNIX socket, which
+    Landlock does not cover, and through it `systemd-run --user` runs anything."""
+    program = landlock.unix_socket_filter(machine)
+    assert program is not None
+    allow, refuse = 0x7FFF0000, 0x00050000 | 13
+    for call in socket_calls:
+        assert _run_filter(program, arch, call, 1) == refuse  # AF_UNIX
+        assert _run_filter(program, arch, call, 2) == allow  # AF_INET: Landlock's
+    assert _run_filter(program, arch, 0, 1) == allow  # read(2), with a 1 in the first argument
+    assert _run_filter(program, 0x40000003, 102, 1) == refuse  # i386's socketcall
+    assert landlock.unix_socket_filter("riscv64") is None
 
 
 def test_the_kernel_raises_on_failures() -> None:
@@ -64,6 +117,8 @@ def test_the_kernel_raises_on_failures() -> None:
         landlock.Kernel(_Libc([-1])).create_ruleset(1, 0, 0)
     with pytest.raises(OSError):
         landlock.Kernel(_Libc([], prctl=-1)).restrict(3)
+    with pytest.raises(OSError):
+        landlock.Kernel(_Libc([-1])).filter_system_calls("aarch64", [(6, 0, 0, 0)])
 
 
 def test_the_kernel_defaults_to_this_processs_libc() -> None:
@@ -81,12 +136,16 @@ def test_the_rights_follow_the_abi() -> None:
 
 
 class _Kernel:
-    def __init__(self, abi: int, fail: bool = False) -> None:
+    def __init__(self, abi: int, fail: bool = False, tsync: bool = True,
+                 seccomp: bool = True) -> None:
         self._abi = abi
         self.fail = fail
+        self.tsync = tsync
+        self.seccomp = seccomp
         self.ruleset: tuple[int, int, int] | None = None
         self.rules: list[int] = []
-        self.restricted = False
+        self.restricted: bool | str = False
+        self.filtered: str | None = None
 
     def abi(self) -> int:
         return self._abi
@@ -100,17 +159,26 @@ class _Kernel:
     def add_path(self, ruleset: int, allowed: int, fd: int) -> None:
         self.rules.append(allowed)
 
-    def restrict(self, ruleset: int) -> None:
-        self.restricted = True
+    def restrict(self, ruleset: int, every_thread: bool = False) -> None:
+        if every_thread and not self.tsync:
+            raise OSError(22, "Invalid argument")
+        self.restricted = "every thread" if every_thread else True
+
+    def filter_system_calls(self, machine: str, program: list[tuple[int, int, int, int]]) -> None:
+        if not self.seccomp:
+            raise OSError(1, "Operation not permitted")
+        self.filtered = machine
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="O_PATH is Linux only")
-def test_confine_adds_the_rules_it_can_and_restricts(tmp_path) -> None:
+def test_confine_adds_the_rules_it_can_and_restricts(monkeypatch, tmp_path) -> None:
     file = tmp_path / "file"
     file.write_text("")
     rules = landlock.Rules()
     rules.add(landlock.WRITE, [tmp_path, file, tmp_path / "absent", None])
     kernel = _Kernel(6)
+    monkeypatch.setattr(landlock, "_threads", lambda: 1)
+    monkeypatch.setattr(landlock.platform, "machine", lambda: "x86_64")
     result = landlock.confine(rules, kernel)  # type: ignore[arg-type]
     assert result == landlock.Confinement(6) and result.confined
     assert result.describe() == "landlock (ABI 6)"
@@ -122,13 +190,45 @@ def test_confine_adds_the_rules_it_can_and_restricts(tmp_path) -> None:
     # the directory gets every right asked, the file only file rights, the
     # missing path nothing
     assert kernel.rules == [landlock.WRITE, landlock.WRITE & landlock.FILE_RIGHTS]
-    assert kernel.restricted
+    assert kernel.restricted is True and kernel.filtered == "x86_64"
 
     old = _Kernel(3)
     rules = landlock.Rules()
     rules.add(landlock.READ_DIR, [file])  # no file right left: no rule
     landlock.confine(rules, old)  # type: ignore[arg-type]
     assert old.ruleset == (landlock.handled_fs(3), 0, 0) and old.rules == []
+
+
+def test_confine_reports_what_it_left_outside(monkeypatch) -> None:
+    """Review of #371: Sage's import starts threads (OpenBLAS), which
+    `landlock_restrict_self` leaves outside unless told otherwise (ABI 8);
+    and where no UNIX-socket filter goes on, the report says so."""
+    monkeypatch.setattr(landlock, "_threads", lambda: 4)
+    monkeypatch.setattr(landlock.platform, "machine", lambda: "x86_64")
+    every = _Kernel(8)
+    assert landlock.confine(landlock.Rules(), every).gaps == ()  # type: ignore[arg-type]
+    assert every.restricted == "every thread"
+    older = landlock.confine(landlock.Rules(), _Kernel(6))  # type: ignore[arg-type]
+    assert older.describe() == "landlock (ABI 6; 3 earlier threads unconfined)"
+    refusing = landlock.confine(landlock.Rules(), _Kernel(8, tsync=False))  # type: ignore[arg-type]
+    assert refusing.gaps == ("3 earlier threads unconfined",)
+    unfiltered = landlock.confine(  # type: ignore[arg-type]
+        landlock.Rules(), _Kernel(8, seccomp=False)
+    )
+    assert unfiltered.gaps == ("UNIX sockets not refused: [Errno 1] Operation not permitted",)
+    monkeypatch.setattr(landlock.platform, "machine", lambda: "riscv64")
+    elsewhere = landlock.confine(landlock.Rules(), _Kernel(8))  # type: ignore[arg-type]
+    assert elsewhere.gaps == ("UNIX sockets not refused on riscv64",)
+    assert elsewhere.confined
+
+
+def _raise_os_error(path: str) -> list[str]:
+    raise OSError(2, "No such file or directory")
+
+
+def test_counting_threads_without_proc(monkeypatch) -> None:
+    monkeypatch.setattr(landlock.os, "listdir", _raise_os_error)
+    assert landlock._threads() == 1
 
 
 def test_confine_reports_why_it_confined_nothing(monkeypatch) -> None:
@@ -168,7 +268,9 @@ def test_nothing_in_the_workers_own_directories_counts_as_installed(monkeypatch)
     rules = dict(landlock.worker_rules(["/tmp/private-home"]).entries)
     assert rules["/tmp/private-home"] == landlock.WRITE and rules["/opt/sage"] == landlock.READ_EXEC
     assert "/tmp/private-home/.sage" not in rules
-    assert rules["/tmp"] == landlock.WRITE or landlock.tempfile.gettempdir() != "/tmp"
+    # review of #371: not the whole temporary directory, where other workers'
+    # directories are
+    assert landlock.tempfile.gettempdir() not in rules
 
 
 def test_no_write_rule_reaches_code(tmp_path) -> None:
@@ -229,10 +331,13 @@ def test_the_worker_rules_include_sages_directories(monkeypatch) -> None:
     # passagemath's sage.env keeps HOME, the worker's private home, in a
     # module variable: not a configuration name, and never installation
     fake_env.home_dir = "/tmp/home"  # type: ignore[attr-defined]
+    fake_env.SAGE_DATA_PATH = "/data/one:/data/two"  # type: ignore[attr-defined]
     fake_sage.env = fake_env  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "sage", fake_sage)
     monkeypatch.setitem(sys.modules, "sage.env", fake_env)
-    assert landlock._sage_directories() == ["/data/graphs", "/opt/sage/local"]
+    assert landlock._sage_directories() == [
+        "/data/graphs", "/data/one", "/data/two", "/opt/sage/local",
+    ]
     monkeypatch.setitem(sys.modules, "sage", None)  # no Sage: ImportError
     assert landlock._sage_directories() == []
 

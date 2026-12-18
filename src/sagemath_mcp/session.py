@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextlib
 import json
 import logging
@@ -11,6 +12,7 @@ import re
 import shutil
 import signal
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -150,6 +152,21 @@ _LOST_TO_CRASH = "the worker crashed or was killed"
 LOST_TO_IDLE = "it went unused for longer than the idle limit and was shut down"
 
 
+# Every running worker's directory, removed when the server exits: a worker
+# still running then (a session nobody shut down) cannot remove the directory
+# the server made for it, and would leave its home behind.
+_LIVE_WORKER_DIRECTORIES: set[str] = set()
+
+
+def _remove_live_worker_directories() -> None:
+    for directory in list(_LIVE_WORKER_DIRECTORIES):
+        shutil.rmtree(directory, ignore_errors=True)
+    _LIVE_WORKER_DIRECTORIES.clear()
+
+
+atexit.register(_remove_live_worker_directories)
+
+
 class SageSession(JournalMixin, WorkerChannelMixin):
     """Encapsulates a single long-lived Sage worker."""
 
@@ -158,6 +175,9 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         self.settings = settings or DEFAULT_SETTINGS
         self._process: asyncio.subprocess.Process | None = None
         self._stderr_task: asyncio.Task[None] | None = None
+        # The directory the worker keeps its home and temporary files in (item
+        # 128): made here, so it goes when the worker goes, however it went.
+        self._worker_directory: str | None = None
         self._lock = asyncio.Lock()
         # Serialises worker startup alone. `SageSessionManager.get` inserts the
         # session under the manager lock and then calls `ensure_started` outside
@@ -275,8 +295,30 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         env.setdefault("SAGEMATH_MCP_STARTUP", self.settings.startup_code)
         if self.settings.force_python_worker:
             env.setdefault("SAGEMATH_MCP_PURE_PYTHON", "1")
+        self._remove_worker_directory()
+        self._worker_directory = tempfile.mkdtemp(prefix="sagemath-mcp-worker-")
+        _LIVE_WORKER_DIRECTORIES.add(self._worker_directory)
+        env["SAGEMATH_MCP_WORKER_DIR"] = self._worker_directory
         LOGGER.debug("Launching Sage worker %s with command %s", self.session_id, command)
-        self._process = await asyncio.create_subprocess_exec(
+        try:
+            self._process = await self._spawn(command, env)
+        except BaseException:
+            self._remove_worker_directory()
+            raise
+        self._stderr_task = asyncio.create_task(self._consume_stderr())
+        self.started_at = time.time()
+        self.last_used_at = self.started_at
+
+    def _remove_worker_directory(self) -> None:
+        """Remove the directory of a worker that has exited. A worker killed
+        on a timeout or a cancel cannot clean up after itself."""
+        if self._worker_directory is not None:
+            shutil.rmtree(self._worker_directory, ignore_errors=True)
+            _LIVE_WORKER_DIRECTORIES.discard(self._worker_directory)
+            self._worker_directory = None
+
+    async def _spawn(self, command: list[str], env: dict[str, str]) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -295,9 +337,6 @@ class SageSession(JournalMixin, WorkerChannelMixin):
             # computing. Killing the group (see _kill_worker_group) reaps them.
             start_new_session=True,
         )
-        self._stderr_task = asyncio.create_task(self._consume_stderr())
-        self.started_at = time.time()
-        self.last_used_at = self.started_at
         LOGGER.info("Started Sage session %s (pid=%s)", self.session_id, self._process.pid)
 
     async def _consume_stderr(self) -> None:
@@ -563,6 +602,7 @@ class SageSession(JournalMixin, WorkerChannelMixin):
 
     async def _shutdown_worker(self) -> None:
         if not self._process or self._process.returncode is not None:
+            self._remove_worker_directory()
             return
         assert self._process.stdin  # noqa: S101
         payload = {"id": str(uuid.uuid4()), "type": "shutdown"}
@@ -580,6 +620,7 @@ class SageSession(JournalMixin, WorkerChannelMixin):
             await self._process.stdin.wait_closed()
         if self._stderr_task:
             self._stderr_task.cancel()
+        self._remove_worker_directory()
 
     def is_alive(self) -> bool:
         return bool(self._process and self._process.returncode is None)
@@ -638,6 +679,7 @@ class SageSession(JournalMixin, WorkerChannelMixin):
                 self._kill_worker_group()
                 await self._process.wait()
         self._process = None
+        self._remove_worker_directory()
 
     async def _reap_dead_worker(self) -> None:
         """Wait for a worker whose stdout closed to exit, with what it spawned.
@@ -658,6 +700,7 @@ class SageSession(JournalMixin, WorkerChannelMixin):
             with contextlib.suppress(AttributeError, OSError):
                 os.killpg(self._process.pid, signal.SIGKILL)
         await self._process.wait()
+        self._remove_worker_directory()
 
     def _kill_worker_group(self) -> None:
         """SIGKILL the worker and everything it spawned.

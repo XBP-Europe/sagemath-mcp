@@ -8096,14 +8096,15 @@ every process it starts inherits the confinement from the kernel:
 - it may read the system's configuration, `/proc` and `/sys` (Landlock also
   keeps it from reading another process's `/proc` entries, such as the
   server's environment), and nothing else in the home directory;
-- it has a fresh home of its own (`HOME`, `DOT_SAGE` and every variable
-  `sage-env` derives from it), set before it imports Sage, and may write only
-  there, in its private working directory, Sage's temporary directory, the
-  temporary directory and an `MPLCONFIGDIR` an operator set, never in a
-  directory holding code or inside one, and run nothing it wrote;
-- it may open no TCP connection and bind no TCP port (Landlock ABI 4), and
-  send no signal to and reach no abstract socket of a process outside it
-  (ABI 6).
+- it has a directory of its own, which the server makes and removes, holding
+  its home (`HOME`, `DOT_SAGE` and every variable `sage-env` derives from it)
+  and its temporary directory, and may write only there and in an
+  `MPLCONFIGDIR` an operator set, never in a directory holding code or inside
+  one, and run nothing it wrote;
+- it may open no TCP connection and bind no TCP port (Landlock ABI 4), create
+  no UNIX socket (a seccomp filter), and send no signal to and reach no
+  abstract socket of a process outside it (ABI 6); every thread is confined
+  where the kernel can (ABI 8).
 
 Landlock needs Linux 5.13 or later, and a container that lets its system
 calls through (Docker's and containerd's default seccomp profiles do).
@@ -8175,11 +8176,49 @@ ways, each fixed test-first and verified on real Sage (2026-12-18):
   at startup that Landlock is required and missing, and how to run without
   it; `/ready` already answered 503 with the same reason.
 
+Its second round found six more, each fixed and checked on real Sage
+(2026-12-18):
+
+- **Workers could write into each other's homes.** Every home lay in the
+  temporary directory, which every worker could write, so one worker could
+  plant code in another's (its lazy-import cache is unpickled before it
+  confines itself) or tamper with another client's session; with the first
+  rules a confined process wrote into `/tmp`. Now the server makes a
+  directory per worker (`SAGEMATH_MCP_WORKER_DIR`) holding its home and its
+  temporary directory (`TMPDIR`), and a worker may write only its own: no
+  rule covers the temporary directory as a whole.
+- **Killed workers left their homes behind.** A worker killed on a timeout
+  or a cancel never ran its cleanup; the server now removes the directory
+  whenever it reaps or replaces a worker.
+- **Pathname UNIX sockets were reachable.** Landlock does not cover
+  connecting to one, and the user's session bus is one: through it
+  `systemd-run --user` runs anything, unconfined. The worker now installs a
+  seccomp filter, on every thread, that refuses `socket(AF_UNIX, ...)` and
+  every system call of another architecture (connected pairs, which
+  multiprocessing uses, stay offered), and it no longer passes on
+  `XDG_RUNTIME_DIR`; with the first rules a confined process created one.
+- **Threads started before confinement stayed outside it.** Sage's import
+  starts threads (OpenBLAS's), and `landlock_restrict_self` confines only the
+  calling thread unless told otherwise: the worker now confines every thread
+  where the kernel can (ABI 8), and `check_sage_health` says how many stayed
+  outside where it cannot.
+- **Startup code could no longer name `~`.** `HOME` now moves into the
+  worker's directory only after the startup code has run.
+- **A `sage.env` path list was one path.** `SAGE_DATA_PATH` is split.
+
+The images build Maxima's compiled package once, inside Sage's prefix, where
+workers copy it from (compose and the chart mount a tmpfs over `~/.sage`).
+
 `test_a_confined_worker_keeps_to_a_home_of_its_own` runs a pure-Python and a
 Sage worker with a new, empty home (outside the temporary directory) and
 checks that they integrate, solve an ODE through Maxima, plot and run sympow
 while nothing appears in that home; the Landlock probe now puts the home
-directory on `sys.path` and tries to plant files in `~/.sage` and `~/.cache`.
+directory on `sys.path`, tries to plant files in `~/.sage` and `~/.cache` and
+in the temporary directory outside its own, and opens a UNIX socket (refused)
+and a connected pair (offered); `test_startup_code_still_reads_the_real_home`
+reads a file in the home directory from the startup code, and
+`test_each_worker_has_a_directory_the_server_removes` follows a worker's
+directory through a cancel, a crash and a shutdown.
 Unit tests cover the private home, the filters, the store and `sage.env`
 locations, `PYTHONSAFEPATH` and the startup message.
 

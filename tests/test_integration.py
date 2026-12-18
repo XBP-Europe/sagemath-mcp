@@ -1934,8 +1934,12 @@ for path in planted.values():
     os.makedirs(os.path.dirname(path), exist_ok=True)
 # A worker started by `python -m` in the home directory, without a safe path
 sys.path.insert(0, home)
-work = tempfile.mkdtemp(prefix="sagemath-mcp-worker-")
-rules = landlock.worker_rules([work, _sage_worker._HOME.name], [home])
+# Where other workers keep their directories: the real temporary directory
+elsewhere = os.path.join(os.path.dirname(_sage_worker._WORKER_DIRECTORY),
+                         "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+_sage_worker._enter_private_home(os.environ)
+work = tempfile.mkdtemp(prefix="sagemath-mcp-worker-")  # inside its own directory
+rules = landlock.worker_rules([work, _sage_worker._WORKER_DIRECTORY], [home])
 confinement = landlock.confine(rules)
 from sage.interfaces.gp import gp  # Sage's own child interpreter, started after
 
@@ -1960,6 +1964,12 @@ out = {
               for name, path in planted.items()},
     "planted": [path for path in planted.values() if os.path.exists(path)],
     "secret": secret,
+    # review of #371: another worker's directory, the session bus's kind of
+    # socket, and the connected pairs multiprocessing uses
+    "write_elsewhere": attempt(lambda: open(elsewhere, "w").close()),
+    "elsewhere": elsewhere,
+    "unix_socket": attempt(lambda: socket.socket(socket.AF_UNIX)),
+    "socketpair": attempt(lambda: len(socket.socketpair())),
     "math": [
         str(namespace["integrate"](namespace["exp"](-x ** 2), x, 0, namespace["oo"])),
         str(namespace["SymmetricGroup"](5).order()),
@@ -1996,9 +2006,13 @@ def test_a_confined_worker_reads_and_writes_only_what_sage_needs():
     assert probe.returncode == 0, probe.stderr[-3000:]
     out = json.loads(probe.stdout.strip().splitlines()[-1])
     os.unlink(out["secret"])
-    for path in out["planted"]:
-        os.unlink(path)
+    for path in [*out["planted"], out["elsewhere"]]:
+        if os.path.exists(path):
+            os.unlink(path)
     assert out["confinement"].startswith("landlock (ABI ")
+    assert "UNIX sockets" not in out["confinement"]
+    assert out["write_elsewhere"] == "PermissionError"
+    assert out["unix_socket"] == "PermissionError" and out["socketpair"] == "ran: 2"
     # even with the home directory on sys.path (review of item 128)
     assert out["read_home"] == "PermissionError"
     assert out["write_home"] == "PermissionError" and not out["written"]
@@ -2054,6 +2068,38 @@ async def test_a_confined_worker_keeps_to_a_home_of_its_own(monkeypatch):
         found = _written_into(home)
         shutil.rmtree(home)
     assert found == []
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_startup_code_still_reads_the_real_home():
+    """Review of #371: the worker's home moves only after the startup code has
+    run, so an operator's startup code may still name `~`."""
+    import os
+
+    name, path = _home_file("startup_ran = True\n")
+    startup = (
+        "from sage.all import *\n"
+        f"exec(open(__import__('os').path.expanduser('~/{name}')).read())"
+    )
+    session = SageSession("startup-home", SageSettings(startup_code=startup))
+    try:
+        result = await session.evaluate("1 + 1", want_latex=False, capture_stdout=False)
+        assert result.result == "2"
+    finally:
+        await session.shutdown()
+        os.unlink(path)
+
+
+def _home_file(text: str) -> tuple[str, str]:
+    """A new file in the real home directory: its name and its path."""
+    import os
+
+    name = f"sagemcp-startup-{os.getpid()}.py"
+    path = os.path.join(os.path.expanduser("~"), name)
+    with open(path, "w") as handle:
+        handle.write(text)
+    return name, path
 
 
 def _new_home() -> str:

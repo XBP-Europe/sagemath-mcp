@@ -3,7 +3,6 @@ import io
 import json
 import os
 import sys
-import tempfile
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -350,45 +349,52 @@ def test_the_worker_hardens_itself_once_its_namespace_is_built(monkeypatch, tmp_
     del fake.TMP_DIR_FILENAME_BASE  # type: ignore[attr-defined]
     assert _sage_worker._sage_temporary_directory() == []
 
-    # With a private home of its own, the confinement keeps the real one out.
+    # With a directory of its own, the confinement keeps the real home out.
     monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
-    home = tempfile.TemporaryDirectory(dir=tmp_path)
-    monkeypatch.setattr(_sage_worker, "_HOME", home)
+    monkeypatch.setattr(_sage_worker, "_WORKER_DIRECTORY", str(tmp_path / "own"))
     monkeypatch.setattr(_sage_worker, "_REAL_HOME", str(tmp_path / "real"))
     seen: list[tuple[list[str], list[str]]] = []
     monkeypatch.setattr(
         landlock, "worker_rules", lambda writable, kept: seen.append((writable, kept)) or []
     )
     _sage_worker._harden_process()
-    assert seen[-1][0][1] == home.name and seen[-1][1] == [str(tmp_path / "real")]
+    assert seen[-1][0][1] == str(tmp_path / "own") and seen[-1][1] == [str(tmp_path / "real")]
     cast(Any, _sage_worker._WORKSPACE).cleanup()
-    home.cleanup()
 
     order: list[str] = []
     monkeypatch.setattr(_sage_worker, "_private_home", lambda env: order.append("home"))
     monkeypatch.setattr(_sage_worker, "_build_namespace", lambda: order.append("namespace") or {})
+    monkeypatch.setattr(_sage_worker, "_enter_private_home", lambda env: order.append("enter"))
     monkeypatch.setattr(_sage_worker, "_harden_process", lambda: order.append("harden"))
     monkeypatch.setattr(_sage_worker.sys, "stdin", io.StringIO(""))
     assert _sage_worker._main(harden=True) == 0
-    assert order == ["home", "namespace", "harden"]
+    # the startup code runs with the real HOME, as an operator wrote it
+    assert order == ["home", "namespace", "enter", "harden"]
 
 
 def test_the_worker_gets_a_home_of_its_own(monkeypatch, tmp_path):
     """Review of item 128: `sage-env` sources `DOT_SAGE/sagerc`, Sage unpickles
     its lazy-import cache from `DOT_SAGE/cache` and puts `DOT_SAGE/local` on
     `sys.path`, Maxima loads compiled packages from its userdir, and
-    `~/.cache` holds uv's installs. The worker points all of it into a fresh
-    directory and copies Maxima's compiled packages over, read-only at their
-    source."""
+    `~/.cache` holds uv's installs. The worker points all of it, and its
+    temporary directory, into the directory the server made for it, and copies
+    Maxima's compiled packages over, read-only at their source. `HOME` moves
+    only once the startup code has run."""
     from sagemath_mcp import _sage_worker
 
     real = tmp_path / "real"
     compiled = real / ".sage" / "maxima" / "binary" / "5_49_0" / "ecl"
     compiled.mkdir(parents=True)
     (compiled / "lu.fas").write_bytes(b"compiled")
+    image = tmp_path / "image-seed" / "5_49_0" / "ecl"
+    image.mkdir(parents=True)
+    (image / "mring.fas").write_bytes(b"built into the image")
+    monkeypatch.setattr(_sage_worker, "MAXIMA_BINARY_SEED", str(tmp_path / "image-seed"))
     monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
-    monkeypatch.setattr(_sage_worker, "_HOME", None)
-    monkeypatch.setattr(_sage_worker, "_REAL_HOME", None)
+    for name in ("_WORKER_DIRECTORY", "_HOME", "_REAL_HOME", "_OWN_DIRECTORY"):
+        monkeypatch.setattr(_sage_worker, name, None)
+    given = tmp_path / "given"
+    given.mkdir()
     environ = {
         "HOME": str(real),
         "DOT_SAGE": f"{real}/.sage/",  # sage-env adds the slash
@@ -396,36 +402,54 @@ def test_the_worker_gets_a_home_of_its_own(monkeypatch, tmp_path):
         "MPLCONFIGDIR": f"{real}/.sage/matplotlib-1.5.1",
         "PYTHONUSERBASE": f"{real}/.sage/local",
         "XDG_CACHE_HOME": f"{real}/.cache",
+        "XDG_RUNTIME_DIR": "/run/user/1000",
         "SAGE_ROOT": f"{real}/sage",  # Sage installed in the home: not moved
         "PATH": "/usr/bin",
+        "SAGEMATH_MCP_WORKER_DIR": str(given),
     }
     _sage_worker._private_home(environ)
-    home = cast(Any, _sage_worker._HOME).name
-    assert os.path.dirname(home) == str(tmp_path) and _sage_worker._REAL_HOME == str(real)
+    home = f"{given}/home"
+    assert _sage_worker._WORKER_DIRECTORY == str(given) and _sage_worker._HOME == home
+    assert _sage_worker._REAL_HOME == str(real) and _sage_worker._OWN_DIRECTORY is None
     assert environ == {
-        "HOME": home,
+        "HOME": str(real),  # until the startup code has run
         "DOT_SAGE": f"{home}/.sage/",
         "MAXIMA_USERDIR": f"{home}/.sage/maxima",
         "MPLCONFIGDIR": f"{home}/.sage/matplotlib-1.5.1",
         "PYTHONUSERBASE": f"{home}/.sage/local",
+        "XDG_CACHE_HOME": f"{home}/.cache",
+        "XDG_CONFIG_HOME": f"{home}/.config",
+        "XDG_DATA_HOME": f"{home}/.local/share",
+        "XDG_STATE_HOME": f"{home}/.local/state",
         "SAGE_ROOT": f"{real}/sage",
         "PATH": "/usr/bin",
+        "TMPDIR": f"{given}/tmp",
     }
-    copied = Path(home) / ".sage" / "maxima" / "binary" / "5_49_0" / "ecl" / "lu.fas"
-    assert copied.read_bytes() == b"compiled"
-    cast(Any, _sage_worker._HOME).cleanup()
+    assert _sage_worker.tempfile.tempdir == f"{given}/tmp"
+    binary = Path(home) / ".sage" / "maxima" / "binary" / "5_49_0" / "ecl"
+    assert (binary / "lu.fas").read_bytes() == b"compiled"
+    assert (binary / "mring.fas").read_bytes() == b"built into the image"
+    _sage_worker._enter_private_home(environ)
+    assert environ["HOME"] == home
 
-    # A worker started without sage-env (conda's `sage`, passagemath): Maxima
-    # defaults to ~/.maxima, an operator's userdir is not shared, and nothing
-    # to copy is no error.
+    # A worker started without one (by hand, or by a test) makes its own; and
+    # without sage-env (conda's `sage`, passagemath) Maxima defaults to
+    # ~/.maxima, an operator's userdir is not shared, and nothing to copy is
+    # no error.
+    monkeypatch.setattr(_sage_worker, "MAXIMA_BINARY_SEED", str(tmp_path / "none"))
+    monkeypatch.setattr(_sage_worker.tempfile, "tempdir", str(tmp_path))
     environ = {"HOME": str(real), "MAXIMA_USERDIR": "/srv/maxima"}
     _sage_worker._private_home(environ)
-    home = cast(Any, _sage_worker._HOME).name
-    assert environ == {
-        "HOME": home, "DOT_SAGE": f"{home}/.sage", "MAXIMA_USERDIR": f"{home}/.maxima",
-    }
-    cast(Any, _sage_worker._HOME).cleanup()
-
+    own = cast(Any, _sage_worker._OWN_DIRECTORY).name
+    assert os.path.dirname(own) == str(tmp_path) and _sage_worker._WORKER_DIRECTORY == own
+    assert environ["DOT_SAGE"] == f"{own}/home/.sage"
+    assert environ["MAXIMA_USERDIR"] == f"{own}/home/.maxima"
+    assert environ["MPLCONFIGDIR"] == f"{own}/home/.config/matplotlib"
+    cast(Any, _sage_worker._OWN_DIRECTORY).cleanup()
+    monkeypatch.setattr(_sage_worker, "_HOME", None)
+    environ = {"HOME": "/kept"}
+    _sage_worker._enter_private_home(environ)
+    assert environ == {"HOME": "/kept"}
 
 def test_a_reset_after_hardening_runs_the_startup_where_it_first_ran(monkeypatch):
     """The startup code first ran before the worker moved into its private

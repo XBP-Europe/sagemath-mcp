@@ -25,6 +25,16 @@ RUN sage -python -m pip install --upgrade pip && \
     sage -python -m pip install --no-cache-dir . && \
     sage -python -m pip install --no-cache-dir -r sage-security-floors.txt
 
+# Maxima compiles one of its packages (linearalgebra) the first time Sage
+# starts it, 2.7 s, into a home every worker now gets fresh (REVIEW_ACTIONS 128).
+# Build it once, inside Sage's own prefix, where workers copy it from and none
+# can write. Not under /home/sage/.sage: compose and the chart mount a tmpfs there.
+RUN BUILD="$(mktemp -d)" && \
+    DOT_SAGE="$BUILD/.sage" sage -python -c "import sage.all, sage.interfaces.maxima_lib" && \
+    SEED="$(sage -python -c 'import sys; print(sys.prefix)')/share/sagemath-mcp/maxima-binary" && \
+    mkdir -p "$SEED" && cp -r "$BUILD/.sage/maxima/binary/." "$SEED/" && \
+    chmod -R a+rX "$SEED" && rm -rf "$BUILD"
+
 # Ensure runtime user owns the workspace.
 RUN chown -R sage:sage /workspace
 

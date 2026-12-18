@@ -1228,6 +1228,7 @@ here.
 | `SAGEMATH_MCP_SHUTDOWN_GRACE` | `2.0` | Seconds a worker is given to exit cleanly before it is killed. |
 | `SAGEMATH_MCP_FORCE_PYTHON_WORKER` | `false` | Use the pure-Python worker instead of Sage. For the test suite; not a deployment setting. |
 | `SAGEMATH_MCP_PURE_PYTHON` | *(unset)* | Set to `1` inside the worker by the setting above; the worker reads it to decide whether Sage is available. Set it yourself only to reproduce the pure-Python suite by hand. |
+| `SAGEMATH_MCP_WORKER_DIR` | *(set by the server)* | Not a setting: the directory the server makes for each worker it starts, holding the worker's home and temporary files (the worker may write nowhere else), and removes when the worker is gone. |
 
 ### Persistence
 

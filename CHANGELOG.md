@@ -9,6 +9,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Maxima and GAP could start programs, write files and reach Lisp.** Both
+  run inside the worker and do what the text Sage sends them says, below every
+  Python-level gate: Maxima has `system()`, file output, `load` of any file
+  and `?name` for raw Lisp; GAP has `Exec`, `Process` and file output. The
+  worker now takes those capabilities out of the interpreters by definition,
+  so text reaching them by any route cannot use them: Maxima's file, program,
+  plot and Lisp functions refuse, `?name` does not parse, and only the
+  packages Sage uses load; GAP's kernel primitives for processes, file output,
+  kernel modules and exit refuse. The mathematics is unchanged. Present in
+  every release. `REVIEW_ACTIONS.md` item 127 (critical).
 - **Sage evaluated caller strings as Python with the worker's builtins.**
   Building a multivariate polynomial from a string, `R('a*b')`, runs `eval` in
   compiled code, and so do string elements of number fields, fraction fields,

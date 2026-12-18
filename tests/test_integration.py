@@ -1914,3 +1914,97 @@ def test_the_worker_switches_pari_to_secure_mode_on_real_sage():
     # "about to modify the secure flag" confirmation.
     _build_namespace()
     assert int(pari.default("secure")) == 1
+
+
+_CONFINEMENT_PROBE = """
+import json
+from sagemath_mcp import interpreters
+from sagemath_mcp._sage_worker import _build_namespace
+
+_build_namespace()
+from sage.all import (AlternatingGroup, PGL, SymmetricGroup, TransitiveGroup, desolve,
+                      desolve_rk4, diff, function, integrate, oo, solve_ineq, var)
+from sage.all import sum as symbolic_sum
+
+x = var("x")
+integrate(x, x)  # Sage imports maxima_lib lazily: it is confined as it loads
+from sage.interfaces.maxima_lib import ecl_eval, maxima_lib
+from sage.libs.gap.libgap import libgap
+
+
+def attempt(text):
+    try:
+        return "ran: " + str(maxima_lib.eval(text))
+    except Exception as exc:
+        return str(exc)
+
+
+out = {
+    "unmarked": [name for name in interpreters.MAXIMA_REFUSED
+                 if str(ecl_eval("(get 'maxima::%s 'maxima::sagemcp-refused)" % name.upper()))
+                 != "T"],
+    "lisp": attempt('parse_string("?foo")'),
+    "load": attempt("load(numericalio)"),
+    "batchload": attempt('batchload("nothing")'),
+    "gap": [name for name in interpreters.GAP_REFUSED
+            if str(libgap.eval('IsBoundGlobal("%s")' % name)) == "true"
+            and str(libgap.eval("NameFunction(%s)" % name))
+            != interpreters.GAP_REFUSAL_PREFIX + name],
+}
+y = function("y")(x)
+out["math"] = [
+    str(desolve(diff(y, x, 2) + y == 0, y)),
+    str(desolve(x * diff(y, x) ** 2 - (1 + x * y) * diff(y, x) + y == 0, y, contrib_ode=True)),
+    str(desolve_rk4(diff(y, x) + y - 1, y, ics=[0, 0.5], end_points=1, step=0.5)[-1][0]),
+    str(solve_ineq([x ** 2 - 1 > 0])),
+    str(symbolic_sum(1 / x ** 2, x, 1, oo)),
+    attempt("nusum(n, n, 0, m)"),
+    attempt('sposition("a", "ba")'),
+    attempt("legendre_p(2, x)"),
+    str(SymmetricGroup(5).order()),
+    str(TransitiveGroup(6, 3).order()),
+    str(libgap.SmallGroup(24, 12).StructureDescription()),
+    str(AlternatingGroup(5).character_table()[1][0]),
+    str(PGL(2, 7).order()),
+]
+print(json.dumps(out))
+"""
+
+
+@requires_sage
+def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
+    """Item 127: Maxima and GAP run inside the worker and do what text tells
+    them, below every Python-level gate. The worker takes their file, program
+    and Lisp capabilities away by definition. Checked by marker and function
+    name, never by calling what was refused; in a fresh interpreter, because
+    the confinement cannot be undone. Before the fix `parse_string("?foo")`
+    parsed to the Lisp symbol `foo` and `NameFunction(Exec)` was `Exec`."""
+    import subprocess
+    import sys
+
+    probe = subprocess.run(
+        [sys.executable, "-c", _CONFINEMENT_PROBE],
+        capture_output=True, text=True, timeout=900,
+    )
+    assert probe.returncode == 0, probe.stderr[-3000:]
+    out = json.loads(probe.stdout.strip().splitlines()[-1])
+    assert out["unmarked"] == []
+    assert "Lisp symbols (?name) are not offered here" in out["lisp"]
+    assert "numericalio is not offered here" in out["load"]
+    assert "batchload is not offered here" in out["batchload"]
+    assert out["gap"] == []
+    assert out["math"] == [
+        "_K2*cos(x) + _K1*sin(x)",
+        "[y(x) == _C + log(x), y(x) == _C*e^x]",
+        "1.0",
+        "[[1 < x], [x < -1]]",
+        "1/6*pi^2",
+        "ran: (m*(m+1))/2",
+        "ran: 2",
+        "ran: -(3*(1-x))+(3*(1-x)^2)/2+1",
+        "120",
+        "12",
+        "S4",
+        "4",
+        "336",
+    ]

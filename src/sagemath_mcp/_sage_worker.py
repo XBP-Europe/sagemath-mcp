@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import quote
 
-from sagemath_mcp import boundary, conversions, evals, scrub_catalog, spawns
+from sagemath_mcp import boundary, conversions, evals, interpreters, scrub_catalog, spawns
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
 from sagemath_mcp.policy import SECURITY_POLICY, SecurityViolation, trusted_policy
@@ -447,6 +447,7 @@ def _build_namespace() -> dict[str, Any]:
         _refuse_external_sat_solvers()
         _secure_sql_databases()
         conversions.install()
+        interpreters.install()
     _strip_forbidden_modules(ns)
     _strip_dangerous_sage_names(ns)
     # The scrub removed Sage's `attrcall` with the rest of `sage.misc.call`,

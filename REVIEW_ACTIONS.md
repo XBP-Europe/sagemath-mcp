@@ -8057,3 +8057,83 @@ fingerprint; so do `timeit` and a `spherical_plot3d` of a callable.
 ### Status
 
 Fixed 2026-12-17.
+
+## 127. Maxima and GAP inside the worker could start programs, write files and reach Lisp — critical — DONE
+
+### What was wrong
+
+Sage runs two other interpreters inside the worker process: Maxima, on ECL
+(Common Lisp), for calculus, and GAP, through libgap, for groups. Each runs
+text. Sage writes most of that text from structured objects, but some of it
+carries strings the caller chose (item 125 closed the routes through names and
+wrapped values), and an interpreter that reads text does whatever its
+language allows. Maxima has `system()`; writes files with `writefile`,
+`save`, `stringout`, `with_stdout`, `tex` and the `stringproc` and
+`numericalio` packages; loads and runs any file with `load`, `batch` and
+`batchload`; starts gnuplot from its plot functions; and reaches raw Lisp
+through `?name`, `to_lisp()` and `eval_string_lisp`. GAP has `Exec` and
+`Process`, writes files through `PrintTo` and `OutputTextFile` given a file
+name, loads kernel modules and can end the process. Nothing of that meets the
+validator, the boundary or the process gate (item 121): ECL and GAP start
+programs with `fork`/`exec` from C, below Python's audit hooks, and Lisp is
+everything.
+
+Found 2026-12-17 while reading the routes for item 125. Verified on real
+Sage with inert text: before the fix `parse_string("?foo")` parsed to the Lisp
+symbol `foo`, `load(stringproc)` loaded a package that opens files, and
+`NameFunction(Exec)` was `Exec`.
+
+### Why critical
+
+Any route that carries caller text into either interpreter, now or found
+later, ended in a shell or in Lisp.
+
+### The fix
+
+The worker takes those capabilities out of the interpreters themselves, by
+definition rather than by reading text (`src/sagemath_mcp/interpreters.py`).
+However the text was written -- built from symbols with `concat`, read with
+`parse_string`, or arriving through a route nobody has found -- what it calls
+is the refusal.
+
+- Maxima, once Sage imports `maxima_lib` (lazily, through the import hook item
+  125 added, so a worker still starts without Maxima): about forty functions
+  that start programs, write or read files, reach Lisp, read the worker's
+  standard input (its protocol) or end the process are replaced as Lisp
+  functions, as their implementations and as special forms, and marked
+  translated so that a later Maxima-language definition does not take
+  precedence. The parser refuses `?name`. `load` takes only the packages Sage
+  uses and Maxima's autoloads but `numericalio`, `draw`, `visualization` and
+  `tocl`; a vetted package loads as before, its own `?name` and `batchload`
+  included, and the refusals are put back after every load, so `stringproc`
+  (which `parse_string` autoloads) loads without `opena`, `openw` and `openr`,
+  and `dynamics` without `plotdf`.
+- GAP: the kernel primitives that start a process, write a file, change the
+  directory, load compiled code or end GAP are rebound to a function that
+  raises. The library functions above them call them by name, so printing
+  into a string stream still works: refusing `PrintTo` itself crashed GAP,
+  which prints its own errors through it. Reading stays, because GAP's library
+  reads its data files on first use (`SmallGroup`, `TransitiveGroup`).
+
+The refusals hold no reference to what they replace, so GAP's closure
+introspection (`BindingsOfClosure`) and Maxima's property lists have nothing
+to hand back. A refusal is the interpreter's own error, which Sage raises in
+the caller's call. GAP starts eagerly (0.09 s per worker); Maxima stays lazy.
+Runtime only, so corpus verdicts do not move.
+
+### How to verify
+
+`tests/test_interpreters.py` checks the lists and both programs as text and
+the installation with stand-ins. On real Sage,
+`test_maxima_and_gap_cannot_reach_files_programs_or_lisp` builds the worker's
+namespace in a fresh interpreter and checks every refusal by its marker or its
+GAP function name, never by calling what was refused: `?foo`, `load(numericalio)`
+and `batchload` are refused, while `desolve` (with `contrib_ode`),
+`desolve_rk4`, `solve_ineq`, an infinite sum, `nusum`, `legendre_p`,
+`sposition`, `SmallGroup`, `TransitiveGroup`, a character table and `PGL(2, 7)`
+still give their answers. The full integration suite passes and the corpus
+fingerprint is unchanged.
+
+### Status
+
+Fixed 2026-12-18.

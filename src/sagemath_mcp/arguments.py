@@ -275,21 +275,30 @@ def _functions_of(value: object) -> Iterable[types.FunctionType]:
                 yield accessor
 
 
+def _from_the_worker(function: types.FunctionType) -> bool:
+    """Was *function* defined by the worker's own module? Run as `-m`, that
+    module is `__main__`, as caller code's namespace says it is; only caller
+    code is compiled under `CALLER_FILENAMES`."""
+    return (function.__globals__.get("__name__") == "__main__"
+            and function.__code__.co_filename not in CALLER_FILENAMES)
+
+
 def _made_by_caller(cls: type) -> bool:
     """Did caller code's own code make *cls*? A mutable class whose module is
     the caller's namespace (`__main__`, as a class statement or `type()`
     there gives it), that no module binds (the worker runs as `-m`, so its
     module is `__main__` too, and it binds its classes), that Sage did not
-    build, and every function of which was compiled from caller code (the
-    worker's `attrcall` class, defined in a function, has its own). Judged by
-    what the class is, not by what made it: a class statement's metaclass
-    can return any class already alive (review of 6354be4)."""
+    build, and that defines no function of the worker's (its `attrcall`
+    class, defined in a function, does); a library function held as a class
+    attribute (`solver = solve`) is no sign either way (review of a8ed7b6).
+    Judged by what the class is, not by what made it: a class statement's
+    metaclass can return any class already alive (review of 6354be4)."""
     if _FLAGS_OF(cls) & _IMMUTABLE_TYPE or _module_of(cls) != "__main__":
         return False
     if _bound_where_it_says(cls) or _built_by_sage(cls):
         return False
-    return all(
-        function.__code__.co_filename in CALLER_FILENAMES
+    return not any(
+        _from_the_worker(function)
         for value in list(_DICT_OF(cls).values())
         for function in _functions_of(value)
     )

@@ -2129,6 +2129,10 @@ async def test_arguments_written_as_source_still_work():
         "T = type('T', (), {})\nT.v = 3\nt = T(); t.w = 4\n(T.v, t.w)": "(3, 4)",
         "class MyParent(Parent):\n    pass\nP = MyParent(category=Sets())\nP._n = 5\n"
         "(P._n, type(P) is MyParent)": "(5, False)",
+        # a class of yours that holds a library function still takes
+        # attributes (review of a8ed7b6)
+        "class Model:\n    solver = solve\n    def __init__(self, eqs):\n"
+        "        self.eqs = eqs\nModel([x == 1]).eqs": "[x == 1]",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

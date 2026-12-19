@@ -697,7 +697,18 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
         "    def __getattribute__(self, name):\n"
         "        return object.__getattribute__(self, name)\n",
         "<sagecell>", "exec"), space)
-    for odd in (Hidden, space["Answering"]):
+    # and a descriptor whose metaclass fakes the flags of a C-made one (review
+    # of a8ed7b6): not taken for a method copy will call
+    faking = type("Faking", (type,), {"__flags__": property(lambda c: 1 << 8)})
+    posing = faking("Posing", (), {"__get__": lambda self, obj, kind=None: 1 / 0})
+
+    class Posed:
+        __setstate__ = posing()
+
+        def __reduce__(self):
+            return (Posed, (), ({}, {"__weakref__": 1}))
+
+    for odd in (Hidden, space["Answering"], Posed):
         with pytest.raises(SecurityViolation, match="sets no special attribute"):
             copy.copy(odd())
 

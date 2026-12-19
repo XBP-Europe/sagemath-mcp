@@ -726,16 +726,19 @@ def test_what_may_take_attributes_must_be_shown_caller_codes() -> None:
     # the worker's own classes say `__main__` too, run as `-m` (review of
     # ec9e1aa); one defined in a function has functions of the worker's own
     # (review of 6354be4), as does any class whose methods are not caller code's
-    def call(self):
-        return 1
-
+    worker: dict[str, Any] = {"__name__": "__main__"}  # the worker's module, run as `-m`
+    exec(compile("def call(self):\n    return 1", "/srv/_sage_worker.py", "exec"), worker)
+    call = worker["call"]
     worker_like = type("BoundedAttrCall", (), {"__module__": "__main__", "__call__": call})
     assert not arguments.made_here(worker_like) and not arguments.made_here(worker_like())
     for wrapped in (staticmethod(call), classmethod(call), property(call)):
         assert not arguments.made_here(type("W", (), {"__module__": "__main__", "w": wrapped}))
+    # a library function held as a class attribute is no sign either way
+    # (review of a8ed7b6: `solver = solve`)
+    model = type("Model", (), {"__module__": "__main__", "solver": arguments.check_text,
+                               "draw": staticmethod(len)})
+    assert arguments.made_here(model) and arguments.made_here(model())
     assert not arguments.made_here(type("Imm", (), {}).__class__)  # `type` itself
-    # a builtin under staticmethod is no function of anyone's: the class stays caller code's
-    assert arguments.made_here(type("S", (), {"__module__": "__main__", "s": staticmethod(len)}))
 
 
 def test_the_workers_own_module_classes_are_not_caller_codes(monkeypatch) -> None:

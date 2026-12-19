@@ -273,6 +273,7 @@ _RECONSTRUCT = copy._reconstruct  # type: ignore[attr-defined]
 # code's can answer them otherwise.
 _CLASS_MRO = type.__dict__["__mro__"].__get__
 _CLASS_DICT = type.__dict__["__dict__"].__get__
+_CLASS_FLAGS = type.__dict__["__flags__"].__get__
 _IMMUTABLE_TYPE = 1 << 8
 
 
@@ -290,8 +291,11 @@ def _sets_state_itself(cls: type) -> bool:
     for klass in mro:
         found = _CLASS_DICT(klass).get("__setstate__")
         if found is not None:
+            # read through `type`, as a metaclass of caller code's can answer
+            # `__flags__` and `__set__` otherwise (review of a8ed7b6)
             kind = type(found)
-            return bool(kind.__flags__ & _IMMUTABLE_TYPE) and not hasattr(kind, "__set__")
+            return bool(_CLASS_FLAGS(kind) & _IMMUTABLE_TYPE) and not any(
+                "__set__" in _CLASS_DICT(each) for each in _CLASS_MRO(kind))
     return False
 
 

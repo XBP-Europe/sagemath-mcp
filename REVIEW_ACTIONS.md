@@ -8768,14 +8768,15 @@ while its own `__init_subclass__` runs, nor when `type()` makes it, nor when
 Sage swaps a caller's `Parent` for a category class derived from it. What
 caller code made is now judged by what the class is: a mutable class whose
 module is `__main__`, that no module binds (the worker binds its own), that
-Sage did not build, and every function of which caller code compiled (the
-worker's `attrcall` class, made in a function, has the worker's); an object
-is caller code's if any class in its MRO is. No `print_func` is taken at
+Sage did not build, and that defines no function of the worker's own module
+(the worker's `attrcall` class, made in a function, does; a library function
+held as a class attribute, `solver = solve`, is no sign either way); an
+object is caller code's if any class in its MRO is. No `print_func` is taken at
 all, since one wrapped in a callable of Python's (`staticmethod`) is still
 caller code's. And copy's slot rule now applies unless copy certainly hands
 the state to the object's own `__setstate__`: a method C made, not a
 property that can hide it, with no `__getattribute__` of caller code's to
-answer otherwise.
+answer otherwise, its flags read through `type` as everywhere else.
 
 ### How to verify
 

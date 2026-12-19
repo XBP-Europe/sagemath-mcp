@@ -204,8 +204,7 @@ def _guarded_sage_wraps(
         takes `assigned` and `updated` (first review of #364). The wrapper is
         caller code's own function or object: it is given another's name and
         attributes (item 131)."""
-        if not (arguments.caller_made(wrapper)
-                or (isinstance(wrapper, type) and arguments.defined_here(wrapper))):
+        if not arguments.made_here(wrapper):
             raise SecurityViolation(
                 "sage_wraps decorates a function of your own: it would copy names and "
                 "attributes onto one of SageMath's or Python's objects."
@@ -280,9 +279,15 @@ def _guarded_reconstruct(
     """
     if state is None:
         return _RECONSTRUCT(x, memo, func, args, state, *rest, **kwds)
-    slots = state[1] if type(state) is tuple and len(state) == 2 else None
-    if type(slots) is dict and any(type(key) is not str or key.startswith("__")
-                                   for key in slots):
+    # copy's own test for a slot state is `isinstance(state, tuple)`, and it
+    # reads the slots with `.items()`: so only an exact tuple whose slots are
+    # None or an exact dict of plain names passes (review of #376)
+    slots = state[1] if isinstance(state, tuple) and len(state) == 2 else None
+    if isinstance(state, tuple) and len(state) == 2 and not (
+        type(state) is tuple
+        and (slots is None or (type(slots) is dict and all(
+            type(key) is str and not key.startswith("__") for key in slots)))
+    ):
         # `setattr(y, '__class__', ...)`, refused before anything is built: a
         # deep copy keeps what it built in a memo the caller may own (review
         # of #376)

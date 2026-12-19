@@ -57,6 +57,7 @@ def _run(code: str, **names):
         __builtins__, dict
     ) else {"__builtins__": {**vars(__builtins__), **boundary.GUARDS}}
     namespace["__builtins__"]["hasattr"] = boundary.guarded_hasattr
+    namespace["__name__"] = "__main__"  # as the worker stamps caller code's namespace
     namespace.update(names)
     exec(compile(tree, "<sagecell>", "exec"), namespace)  # as the worker compiles caller code
     return namespace
@@ -330,6 +331,8 @@ def test_stores_and_deletes_reach_but_do_not_hold() -> None:
     class Box:
         pass
 
+    Box.__module__ = "__main__"  # caller code's own, which takes attributes
+
     namespace = _run("b.v = 1\nb.v += 1\nd = {}\nd['k'] = 2\ndel d['k']", b=Box())
     assert namespace["b"].v == 2
     with pytest.raises(SecurityViolation):
@@ -436,6 +439,8 @@ def test_a_store_the_class_decides_is_left_to_it(monkeypatch) -> None:
     settable = Settable()
     assert _run("s.shape = 4", s=settable)["s"].shape == 4
     with pytest.raises(SecurityViolation, match="on an object of"):
+        _run("s._shape = 4", s=settable)  # a private slot is what Sage writes as it is
+    with pytest.raises(SecurityViolation, match="on an object of"):
         _run("s.other = 4", s=settable)
     monkeypatch.setitem(sys.modules, "sage.structure.global_options", None)
     with pytest.raises(SecurityViolation, match="on an object of"):
@@ -449,7 +454,8 @@ def test_a_private_attribute_of_a_withheld_class_is_neither_written_nor_deleted(
                  "hasattr(L, '_Dokchitser__init')", "type(L)._template = 'path'"):
         with pytest.raises(SecurityViolation, match="private attributes"):
             _run(code, L=Dokchitser())
-    assert _run("L.conductor = 1", L=Dokchitser())["L"].conductor == 1  # public: checked by gp()
+    with pytest.raises(SecurityViolation, match="on an object of Dokchitser"):
+        _run("L.conductor = 1", L=Dokchitser())  # public too, since item 131
 
 
 def test_a_read_through_super_is_judged_on_its_object() -> None:
@@ -1098,7 +1104,7 @@ class Items:
 def test_augmented_assignment_reads_like_any_read() -> None:
     """`t.name += x` loads `t.name` with no guard and hands it to `x.__radd__`
     (third review of #363), so the load is judged like a read."""
-    holder = type("Holder", (), {})()
+    holder = type("Holder", (), {"__module__": "__main__"})()  # caller code's own
     holder.gen = Gen()  # type: ignore[attr-defined]
     # a module's name is not set at all now, before it is loaded (review of #374)
     with pytest.raises(SecurityViolation, match="on a module is not offered"):

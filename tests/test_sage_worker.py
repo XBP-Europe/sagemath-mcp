@@ -647,6 +647,27 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
         with pytest.raises(SecurityViolation, match="sets no special attribute"):
             copier(Swapping())  # refused before anything is built (review of #376)
 
+    class Pair(tuple):
+        pass
+
+    class Slots(dict):
+        pass
+
+    for odd in (Pair(({"planted": 1}, {"z": 1})), ({"planted": 1}, Slots(z=1))):
+        class Shaped:
+            def __reduce__(self, state=odd):  # copy's own tests are looser
+                return (Shaped, (), state)
+
+        with pytest.raises(SecurityViolation, match="sets no special attribute"):
+            copy.copy(Shaped())
+
+    class Slotted:
+        __slots__ = ("z",)
+
+    slotted = Slotted()
+    slotted.z = 1
+    assert copy.copy(slotted).z == 1  # Python's own slot state passes
+
     class Turning:
         def __reduce__(self):
             return (Turning, (), {"planted": 1})

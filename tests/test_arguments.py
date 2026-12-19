@@ -699,6 +699,61 @@ def test_a_list_is_judged_by_everything_it_holds() -> None:
     assert not arguments._planted(loop)  # a cycle is walked once
 
 
+def _factory() -> type:
+    class NewSymbolicFunction:  # as Sage defines `function()`'s class: in a function
+        pass
+
+    NewSymbolicFunction.__module__ = "sage.symbolic.function_factory"
+    return NewSymbolicFunction
+
+
+def test_what_may_take_attributes_must_be_shown_caller_codes() -> None:
+    """Review of #376: `function()`'s class is Sage's, defined in a function,
+    where no module binds it; failing closed for refusals, `caller_made`
+    called it caller code's, and so it took `_maxima_init_`."""
+    sages = _factory()
+    assert arguments.caller_made(sages()) and not arguments.made_here(sages())
+    assert not arguments.made_here(sages) and not arguments.made_here(_Methods().answer)
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("class C:\n    def m(self):\n        pass\ndef f():\n    pass\nc = C()",
+                 "<sagecell>", "exec"), space)
+    for mine in (space["C"], space["c"], space["f"], space["c"].m):
+        assert arguments.made_here(mine)
+
+
+class _Sequence(list):
+    """Sage's list subclass (`Sequence`), bound where it says."""
+
+
+class _FrozenSet(frozenset):
+    pass
+
+
+class _Dict(dict):
+    pass
+
+
+def test_sages_own_containers_are_looked_into() -> None:
+    """Review of #376: `Sequence([1, C()])` keeps the caller's object, and its
+    text is its items'."""
+    for value in (_Sequence([1, _Listed([1])]), _FrozenSet({1, _Agreeing()}),
+                  _Dict({1: _Listed([1])}), (1, _Sequence([_Listed([2])]))):
+        with pytest.raises(SecurityViolation, match="or a list holding one"):
+            arguments.check_text("A set given to GAP", value, arguments.NUMBER_LIST)
+    arguments.check_text("A set given to GAP", _Sequence([1, 2]), arguments.NUMBER_LIST)
+
+
+def test_an_option_takes_no_value_caller_code_made() -> None:
+    """Review of #376: Sage's option setter checks a value's kind, and a
+    caller's `str` subclass chose the text Sage builds from it."""
+    _calls, original = _recorder()
+    setitem = arguments._option_value(original)
+    assert setitem(None, "convention", "French") == "ran"
+    for value in (_Falsy("French"), [_Falsy("x")]):
+        with pytest.raises(SecurityViolation, match="An option's value is not offered"):
+            setitem(None, "convention", value)
+
+
 def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", None)
     arguments._guard_dynamic_classes()

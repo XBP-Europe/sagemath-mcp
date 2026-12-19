@@ -1959,6 +1959,19 @@ _PASTED_ARGUMENTS = {
     "class C:\n    def __repr__(self):\n        return '1'\n"
     "number_of_tuples([C()], 2, algorithm='gap')": "or a list holding one",
     "Partitions.options._display = 1": "on an object of",
+    # the review of 76f9734: `function()`'s class is Sage's though no module
+    # binds it; a ring's private slot; an option's value; Sage's list
+    # subclass; a copy state of a tuple subclass
+    "f = function('f'); f._maxima_init_ = lambda: 'f'": "NewSymbolicFunction is not offered",
+    "R.<v> = QQ[]; R._names = ('w',)": "on an object of",
+    "class S(str):\n    pass\nTableaux.options(convention=S('French'))":
+        "An option's value is not offered",
+    "class C:\n    def __repr__(self):\n        return '1'\n"
+    "number_of_tuples(Sequence([1, C()]), 2, algorithm='gap')": "or a list holding one",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass T(tuple):\n    pass\n"
+    "class C(type(L)):\n    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
+    "T(({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)})))\n"
+    "copy(C(1, [0], 1, 1))": "sets no special attribute",
 }
 
 

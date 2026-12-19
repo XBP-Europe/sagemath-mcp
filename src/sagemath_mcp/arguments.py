@@ -259,6 +259,26 @@ def caller_made(value: object) -> bool:
     return _defined_here(kind)
 
 
+def made_here(value: object) -> bool:
+    """Did caller code certainly make *value*: a class whose module is the
+    caller's namespace (`__main__`, read through `type`), an object of one,
+    or a function it compiled? What may take attributes (`boundary.store`)
+    or another's names (`sage_wraps`) must be shown to be caller code's;
+    `caller_made` errs the other way, for refusals: Sage defines some classes
+    inside functions (`function()`'s), where no module binds them, and those
+    are Sage's (review of #376)."""
+    kind = type(value)
+    if issubclass(kind, type):
+        return _module_of(value) == "__main__"  # type: ignore[arg-type]
+    if kind is types.MethodType:
+        method: Any = value
+        return made_here(method.__func__)
+    if kind is types.FunctionType:
+        function: Any = value
+        return function.__code__.co_filename in CALLER_FILENAMES
+    return _module_of(kind) == "__main__"
+
+
 def _planted(held: object) -> bool:
     """Is *held* caller code's object, or a plain container holding one at any
     depth (review of #376: a list's text is its items' text)?"""
@@ -269,14 +289,20 @@ def _planted(held: object) -> bool:
         if id(current) in seen:
             continue
         seen.add(id(current))
-        kind = type(current)
-        if kind is list or kind is tuple or kind is set or kind is frozenset:  # by identity
-            pending.extend(current)
-        elif kind is dict:
-            pending.extend(current.keys())
-            pending.extend(current.values())
-        elif caller_made(current):
+        if caller_made(current):
             return True
+        # Python's containers and Sage's subclasses of them (`Sequence`), read
+        # through the base type, whose iteration a subclass of Sage's keeps
+        # (review of #376); caller code's own were refused above
+        if isinstance(current, list):
+            pending.extend(list.__iter__(current))
+        elif isinstance(current, tuple):
+            pending.extend(tuple.__iter__(current))
+        elif isinstance(current, (set, frozenset)):
+            pending.extend(frozenset(current))
+        elif isinstance(current, dict):
+            pending.extend(dict.keys(current))
+            pending.extend(dict.values(current))
     return False
 
 
@@ -835,6 +861,23 @@ def _dokchitser_gp(original: Callable[..., Any]) -> Callable[..., Any]:
     return gp
 
 
+def _option_value(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`GlobalOptions.__setitem__`, which `options.name = v` and
+    `options(name=v)` both reach: Sage checks a value's kind (`isinstance(v,
+    str)`), and a caller's `str` subclass then chose the text Sage builds
+    from it (review of #376)."""
+
+    def __setitem__(self: Any, option: Any, value: Any) -> Any:
+        if _planted(value):
+            raise SecurityViolation(
+                f"An option's value is not offered as an object of a class defined here: "
+                f"SageMath builds text from it. Give {option!s:.40} a plain string or number"
+            )
+        return original(self, option, value)
+
+    return __setitem__
+
+
 _Wrap = Callable[[Callable[..., Any]], Callable[..., Any]]
 _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
     ("sage.groups.perm_gps.permgroup", "PermutationGroup_generic", "__init__",
@@ -856,6 +899,7 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
      _dokchitser_number((0, "T"))),
     ("sage.lfunctions.dokchitser", "Dokchitser", "init_coeffs", _dokchitser_limits),
     ("sage.lfunctions.dokchitser", "Dokchitser", "gp", _dokchitser_gp),
+    ("sage.structure.global_options", "GlobalOptions", "__setitem__", _option_value),
 )
 
 

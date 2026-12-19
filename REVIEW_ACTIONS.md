@@ -8734,6 +8734,22 @@ ECL and SymPy guards knew Python's and Sage's numbers and SymPy's `Basic` by
 for an integer and was handed to `EclObject`, which hands a string to ECL's
 reader; they compare the classes themselves now.
 
+Its review of that found five more routes, each present before. The test
+that fails closed for refusals had also granted stores: Sage defines
+`function()`'s class inside a function, where no module binds it, so
+`f._maxima_init_ = ...` was accepted. What may take attributes (and what
+`sage_wraps` decorates) must now be shown to be caller code's: a class whose
+module is the caller's namespace, an object of one, or a function it
+compiled. A ring's variable names are a Cython slot, a data descriptor
+too: only a public one is left to the class. Sage's option setter checks a
+value's kind, so a caller's `str` subclass was taken as a display option:
+`GlobalOptions.__setitem__`, which the attribute and the call form both
+reach, refuses an object caller code made. `Sequence([1, C()])` keeps the
+caller's object: Sage's subclasses of list, tuple, set and dict are looked
+into too, through the base type. And `copy` takes any tuple as a slot state
+and reads its slots with `.items()`: a two-part state passes only as an
+exact tuple whose slots are None or an exact dict of plain names.
+
 ### How to verify
 
 `tests/test_arguments.py` and `tests/test_boundary.py` check each rule with
@@ -8742,9 +8758,11 @@ refuses an instance `_repr_` and `_maxima_init_`, an attribute on an
 algebraic real, `sage_wraps` onto an algebraic number, a value renamed
 with a caller's string, a falsy-then-truthy `pari_precode`, a caller's
 `algorithm`, a flag equal to everything, a class whose metaclass says it is
-`int`, a copy whose slot state sets `__class__`, a class whose metaclasses
-fake `__flags__`, and a plain list holding a caller's object, each accepted
-on main (or failing past the check); three earlier cases are now
+`int`, a copy whose slot state sets `__class__` (also as a tuple subclass),
+a class whose metaclasses fake `__flags__`, a plain list or a `Sequence`
+holding a caller's object, `_maxima_init_` on `function('f')`, a ring's
+`_names` and a caller's string as an option's value, each accepted on main
+(or failing past the check); three earlier cases are now
 refused at the store, before the checks that also stop them. The
 counterweights set attributes on caller code's own objects, functions and
 classes, set `Partitions` and `Tableaux` options and a numpy array's shape,

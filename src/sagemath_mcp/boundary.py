@@ -69,13 +69,7 @@ import types
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
-from .arguments import (
-    behind_super,
-    caller_made,
-    defined_here,
-    guard_method,
-    refuse_private,
-)
+from .arguments import behind_super, guard_method, made_here, refuse_private
 from .conversions import check_name
 from .policy import SecurityViolation
 from .scrub_catalog import DANGEROUS_SAGE_MODULES
@@ -715,13 +709,13 @@ def store(value: Any, attribute: str) -> Any:
         )
     target = _resolved(value) if _verdict(value) is _LAZY else value
     if isinstance(target, type):
-        if not defined_here(target):
+        if not made_here(target):
             raise SecurityViolation(
                 f"Setting or deleting '{attribute}' on {target.__qualname__} is not offered: it "
                 "is one of SageMath's or Python's classes, and every object of it would "
                 "change. Subclass it, or keep the value in a variable of your own"
             )
-    elif not caller_made(target) and not _class_sets(target, attribute):
+    elif not made_here(target) and not _class_sets(target, attribute):
         raise SecurityViolation(
             f"Setting or deleting '{attribute}' on an object of {type(target).__qualname__} is "
             "not offered: it is one of SageMath's or Python's classes, whose methods read "
@@ -747,7 +741,9 @@ def _class_sets(target: Any, attribute: str) -> bool:
     for klass in _MRO_OF(cls):
         found = _DICT_OF(klass).get(attribute)
         if found is not None:
-            return hasattr(type(found), "__set__")
+            # a public one: a private slot (`cdef public _names`) is what Sage
+            # writes as it is, a ring's variable names into GAP (review of #376)
+            return hasattr(type(found), "__set__") and not attribute.startswith("_")
     options = getattr(sys.modules.get("sage.structure.global_options"), "GlobalOptions", None)
     return (
         options is not None

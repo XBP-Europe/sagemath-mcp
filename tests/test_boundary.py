@@ -348,6 +348,25 @@ class Dokchitser:
 Dokchitser.__module__ = "sage.lfunctions.dokchitser"
 
 
+class Rational:
+    """One of Sage's classes, as the identity check knows it: bound in its module."""
+
+
+Rational.__module__ = "tests.test_boundary"
+
+
+def test_no_attribute_is_set_on_a_class_python_or_sage_owns() -> None:
+    """Review of #375: a forged class bound inside one of Sage's classes passed
+    the identity check, which follows a qualified name through class dicts;
+    and a name set on such a class changes every object of it."""
+    for owner in (Rational, int, LazyImport(Rational)):
+        for code in ("C.v = 1", "del C.v", "C.v += 1"):
+            with pytest.raises(SecurityViolation, match="is not offered: it is one of"):
+                _run(code, C=owner)
+    namespace = _run("class Mine:\n    pass\nMine.v = 1\nMine.v += 1")
+    assert namespace["Mine"].v == 2  # a class of your own takes attributes
+
+
 def test_a_private_attribute_of_a_withheld_class_is_neither_written_nor_deleted() -> None:
     """Review of #373: a copy of an L-series replays the arguments stored in
     `_Dokchitser__init`, `pari_precode` among them."""
@@ -684,13 +703,19 @@ def test_the_modules_caller_code_is_offered_stay_usable(name: str) -> None:
     module.answer = 42  # type: ignore[attr-defined]
     namespace = _run(
         "m = h.module\nvalue = h.module.answer\nboth = h.modules()\n"
-        "found = hasattr(m, 'answer')\nm.other = 1",
+        "found = hasattr(m, 'answer')",
         h=Holder(module),
     )
     assert namespace["m"] is module
     assert namespace["value"] == 42
     assert namespace["both"] == [module]
-    assert namespace["found"] is True and module.other == 1  # type: ignore[attr-defined]
+    assert namespace["found"] is True
+    # but no name is set on one: its functions read their globals there, and
+    # the checks that know a class by identity look it up there (review of #374)
+    for code in ("h.module.other = 1", "del h.module.answer", "h.module.answer += 1"):
+        with pytest.raises(SecurityViolation, match="on a module is not offered"):
+            _run(code, h=Holder(module))
+    assert module.answer == 42 and not hasattr(module, "other")  # type: ignore[attr-defined]
 
 
 def test_a_module_is_judged_by_the_name_it_was_made_with() -> None:
@@ -1000,7 +1025,8 @@ def test_augmented_assignment_reads_like_any_read() -> None:
     (third review of #363), so the load is judged like a read."""
     holder = type("Holder", (), {})()
     holder.gen = Gen()  # type: ignore[attr-defined]
-    with pytest.raises(SecurityViolation, match="imported"):
+    # a module's name is not set at all now, before it is loaded (review of #374)
+    with pytest.raises(SecurityViolation, match="on a module is not offered"):
         _run("L.Popen += c", L=LazyImport(_lattice_polytope()), c=Catch())
     with pytest.raises(SecurityViolation, match="PARI"):
         _run("h.gen += c", h=holder, c=Catch())

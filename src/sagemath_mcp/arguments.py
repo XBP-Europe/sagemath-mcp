@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import sys
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -129,9 +130,86 @@ CYCLOTOMIC = Grammar(
 NUMBER_LIST = Grammar("a list of numbers", re.compile(r"[0-9,\[\] \-/]*"), names=frozenset())
 
 
+def _bound_where_it_says(cls: Any) -> bool:
+    """Is *cls* the object its module binds under its qualified name?"""
+    home: Any = sys.modules.get(getattr(cls, "__module__", None) or "")
+    for part in str(getattr(cls, "__qualname__", "")).split("."):
+        home = getattr(home, "__dict__", {}).get(part)
+    return home is cls
+
+
+# Classes Sage's `dynamic_class` built, by id (a weak value, checked by
+# identity: a class's hash and equality are its metaclass's to define).
+_SAGE_BUILT: weakref.WeakValueDictionary[int, type] = weakref.WeakValueDictionary()
+
+
+def _built_by_sage(cls: Any) -> bool:
+    """Is *cls* a class Sage's `dynamic_class` built, with methods of Sage's own?
+
+    The category framework names its classes at run time
+    (`PolynomialQuotientRing_field_with_category.element_class`,
+    `Fields.element_class`), so no module binds them (review of #375). They
+    are recorded as they are made (`_guard_dynamic_classes`)."""
+    return _SAGE_BUILT.get(id(cls)) is cls
+
+
+def _guard_dynamic_classes() -> None:
+    """Record every class Sage's `dynamic_class` makes: those it made before
+    caller code ran, and from now on each one `dynamic_class_internal` makes
+    itself, from a class of methods that is Sage's own (it copies that
+    class's dict). A class caller code makes with the same metaclass, by
+    calling it or by subclassing, is not recorded, so it is judged like any
+    other."""
+    module = sys.modules.get("sage.structure.dynamic_class")
+    found = getattr(module, "DynamicMetaclass", None)
+    internal = getattr(module, "dynamic_class_internal", None)
+    code = getattr(getattr(internal, "f", internal), "__code__", None)
+    if not isinstance(found, type) or code is None or "__init__" in found.__dict__:
+        return
+    base: type = found
+    pending: list[type] = [object]
+    seen: set[int] = set()
+    while pending:
+        sub: type
+        for sub in type.__subclasses__(pending.pop()):
+            if id(sub) not in seen:
+                seen.add(id(sub))
+                pending.append(sub)
+                if isinstance(sub, base):
+                    _SAGE_BUILT[id(sub)] = sub
+
+    def __init__(cls: type, *args: Any, **kwds: Any) -> None:
+        maker = sys._getframe(1)
+        if maker.f_code is code:
+            provider = maker.f_locals.get("cls")
+            if provider is None or not _defined_here(provider):
+                _SAGE_BUILT[id(cls)] = cls
+        following: Any = super(base, cls)  # the next metaclass's, as a class statement calls it
+        following.__init__(*args, **kwds)
+
+    base.__init__ = __init__  # type: ignore[misc]
+
+
 def _defined_here(cls: type) -> bool:
-    """Is *cls* a class caller code defined, or derived from one of Sage's?"""
-    return any(getattr(each, "__module__", "") == "__main__" for each in cls.__mro__)
+    """Is *cls* a class caller code defined or derived, by any route?
+
+    By identity, never by name: `__module__` is a string, and three-argument
+    `type()` takes it from a dict (review of #374). Every class in the MRO,
+    and in the metaclass's, must be the object its module binds under its
+    qualified name, or one Sage built at run time (`_built_by_sage`); caller
+    code's own namespace is no module's, and it cannot write a name into
+    Sage's modules or classes (`boundary.store`)."""
+    meta: type = type(cls)
+    return any(
+        getattr(each, "__module__", "") == "__main__"
+        or not (_bound_where_it_says(each) or _built_by_sage(each))
+        for each in (*cls.__mro__, *meta.__mro__)
+    )
+
+
+def defined_here(cls: type) -> bool:
+    """Public: is *cls* a class caller code made, rather than Python's or Sage's?"""
+    return _defined_here(cls)
 
 
 def _refuse_caller_objects(where: str, value: object) -> None:
@@ -141,9 +219,9 @@ def _refuse_caller_objects(where: str, value: object) -> None:
     the values of Python's and Sage's own classes."""
     if _defined_here(type(value)):
         raise SecurityViolation(
-            f"{where} is not offered as an object of a class defined here: SageMath writes "
-            "its text into the source another interpreter runs. Give a number, a string or "
-            "a SageMath object"
+            f"{where} is not offered as an object of a class defined here (or built at run "
+            "time): SageMath writes its text into the source another interpreter runs. Give "
+            "a number, a string, a list or a SageMath object"
         )
 
 
@@ -333,6 +411,9 @@ def _dokchitser_coefficients(
     # init_coeffs(v, cutoff=1, w=None, pari_precode='', ...); Sage unpacks a
     # tuple v with no w into all six, once (review of #372)
     v = _argument(args, kwds, 0, "v")
+    if isinstance(v, tuple):
+        # read here by index, by Sage by iterating (review of #374)
+        _refuse_caller_objects("The arguments init_coeffs unpacks", v)
     if isinstance(v, tuple) and _argument(args, kwds, 2, "w") is None and not unpacked:
         _dokchitser_coefficients(v, {}, unpacked=True)
         return
@@ -539,12 +620,11 @@ def _cyclotomic(original: Callable[..., Any]) -> Callable[..., Any]:
 
 def _whole(where: str, value: object) -> None:
     # by the class itself, not its name: a class caller code calls `Integer`
-    # prints what it likes (review of #372)
+    # prints what it likes (review of #372), and three-argument `type()` sets
+    # its module too (review of #375)
     kind = type(value)
-    if value is not None and not (
-        kind in (int, bool)
-        or (kind.__module__, kind.__qualname__) == ("sage.rings.integer", "Integer")
-    ):
+    integer = getattr(sys.modules.get("sage.rings.integer"), "Integer", None)
+    if value is not None and not (kind in (int, bool) or (integer is not None and kind is integer)):
         raise SecurityViolation(
             f"{where} must be a whole number, not {str(value)[:40]!r}: SageMath writes "
             "it into the PARI command it runs"
@@ -609,6 +689,9 @@ def _dokchitser_limits(original: Callable[..., Any]) -> Callable[..., Any]:
     def init_coeffs(self: Any, v: Any, *args: Any, **kwds: Any) -> Any:
         given: tuple[Any, ...] = (v, *args)
         named = kwds
+        if isinstance(v, tuple):
+            # read here by index, by Sage by iterating (review of #374)
+            _refuse_caller_objects("The arguments init_coeffs unpacks", v)
         if isinstance(v, tuple) and _argument(given, kwds, 2, "w") is None:
             # Sage unpacks it into all six, over any keyword given beside it
             given, named = v, {}
@@ -676,6 +759,7 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
 def install(ns: dict[str, Any]) -> None:
     """Guard the namespace's functions, `sage.all`'s and Sage's methods.
     Again, on a reset."""
+    _guard_dynamic_classes()
     guard_namespace(ns)
     try:
         import sage.all

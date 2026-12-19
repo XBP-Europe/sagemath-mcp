@@ -104,6 +104,19 @@ def test_objects_of_classes_defined_here_are_refused_before_their_text() -> None
     arguments._whole("lim1", True)
 
 
+def test_a_whole_number_is_known_by_its_class_itself(monkeypatch) -> None:
+    """Review of #375: three-argument `type()` sets a class's module as well as
+    its name, so `("sage.rings.integer", "Integer")` was a forgeable pair."""
+    forged = type("Integer", (int,), {"__module__": "sage.rings.integer"})
+    with pytest.raises(SecurityViolation, match="whole number"):
+        arguments._whole("lim1", forged(2))
+    integer = type("Integer", (int,), {})
+    _bind(monkeypatch, integer, "sage.rings.integer")
+    arguments._whole("lim1", integer(2))  # Sage's own, by identity
+    with pytest.raises(SecurityViolation, match="whole number"):
+        arguments._whole("lim1", forged(2))  # still not that class
+
+
 class _Listed(list):
     """A list caller code derived, whose text is its own (`__module__` is set
     below, as caller code's classes have it)."""
@@ -211,6 +224,16 @@ def test_the_functions_that_call_a_guarded_method_check_too() -> None:
     assert {"taylor", "factor", "desolve"} <= arguments.NAMESPACE_GUARDED
 
 
+class _Unpacked(tuple):
+    """A tuple caller code derived, whose items depend on how they are read."""
+
+    def __iter__(self):  # type: ignore[override]
+        return iter(("tau(k)", 1, None, "tau(n)=1", 0, 40))
+
+
+_Unpacked.__module__ = "__main__"
+
+
 class _Dokchitser:
     pass
 
@@ -244,6 +267,10 @@ def test_methods_read_by_caller_code_check_their_arguments() -> None:
     with pytest.raises(SecurityViolation):
         init(("tau(k);b", 1))
     assert init(((1, 2), 1)) == "ran"  # a tuple of coefficients inside: not unpacked again
+    # read here by index, by Sage by iterating: a tuple of a class caller code
+    # defined is refused before either (review of #374)
+    with pytest.raises(SecurityViolation, match="The arguments init_coeffs unpacks"):
+        init(_Unpacked(("tau(k)", 1, None, "", 0, 40)))
     assert init((1, 2), 1, [3, 4]) == "ran"  # with w: coefficients, as Sage reads them
     # each coefficient of a list is written into gp (final review of #372)
     with pytest.raises(SecurityViolation, match="An L-series coefficient"):
@@ -319,6 +346,31 @@ def _fake_module(name: str, **attributes: Any) -> types.ModuleType:
     return module
 
 
+def _bind(monkeypatch: pytest.MonkeyPatch, cls: type, module: str) -> None:
+    """Make a stand-in one of Sage's classes by identity: its module binds it
+    under its name, as Sage's own modules bind theirs (review of #374)."""
+    cls.__module__ = module
+    monkeypatch.setitem(sys.modules, module, _fake_module(module, **{cls.__qualname__: cls}))
+
+
+def test_a_class_is_judged_by_identity_not_by_the_module_it_names(monkeypatch) -> None:
+    """Review of #374: three-argument `type()` takes `__module__` from a dict,
+    so a class naming one of Sage's modules passed for one of Sage's."""
+    forged = type("P", (list,), {"__module__": "sage.structure.sequence",
+                                 "__repr__": lambda self: "[0];b"})
+    with pytest.raises(SecurityViolation, match="class defined here"):
+        arguments.check_numbers("An initial condition", forged([0, 1]))
+    meta = type("Meta", (type,), {"__module__": "sage.misc.classcall_metaclass"})
+    with pytest.raises(SecurityViolation, match="class defined here"):  # by its metaclass
+        arguments.check_text("A number", meta("N", (float,), {})(1.0), arguments.NUMBER)
+    nested = type("Outer", (), {})
+    nested.Inner = type("Inner", (float,), {"__qualname__": "Outer.Inner"})  # type: ignore[attr-defined]
+    _bind(monkeypatch, nested, "sage.rings.stand_in")
+    nested.Inner.__module__ = "sage.rings.stand_in"  # type: ignore[attr-defined]
+    arguments.check_text("A number", nested.Inner(1.0), arguments.NUMBER)  # type: ignore[attr-defined]
+    arguments.check_numbers("A bound", [1.0, (2, 3)])  # Python's own pass
+
+
 def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     seen: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
 
@@ -340,6 +392,7 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     dok = type("Dokchitser", (), {name: recording(name) for name in
                                   ("__call__", "derivative", "taylor_series",
                                    "check_functional_equation", "init_coeffs", "gp")})
+    dok.__module__ = "sage.lfunctions.dokchitser"  # bound there below, as Sage binds it
     modules = {
         "sage.groups.perm_gps.permgroup": _fake_module("p", PermutationGroup_generic=group),
         "sage.rings.universal_cyclotomic_field": _fake_module("u", UniversalCyclotomicField=ucf),
@@ -370,7 +423,7 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     # unchecked, each automorphism's images go to GAP: Sage's permutations only
     # (review of #372)
     image = type("PermutationGroupElement", (), {"__str__": lambda self: "(1,3,2)"})
-    image.__module__ = "sage.groups.perm_gps.permgroup_element"
+    _bind(monkeypatch, image, "sage.groups.perm_gps.permgroup_element")
     N = types.SimpleNamespace(gens=lambda: ["g"])
     assert group.semidirect_product(g, N, ["[(1,2)]", [lambda gen: image()]],
                                     check=False) == "semidirect"
@@ -404,7 +457,7 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     # only strings; the point itself becomes a complex number first, so a
     # symbolic point (`L(zeta(3))`) stays offered (review of #373)
     symbolic = type("Expression", (), {"__str__": lambda self: "f(2)"})
-    symbolic.__module__ = "sage.symbolic.expression"
+    _bind(monkeypatch, symbolic, "sage.symbolic.expression")
     with pytest.raises(SecurityViolation, match="An L-series argument written as 'f\\(2\\)'"):
         dok.check_functional_equation(L, symbolic())
     with pytest.raises(SecurityViolation, match="An L-series argument"):
@@ -425,6 +478,8 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
         dok.init_coeffs(L, [1, 2], max_imaginary_part="0;b")
     with pytest.raises(SecurityViolation, match="An L-series limit written as '40;b'"):
         dok.init_coeffs(L, ([1, 2], 1, None, "", 0, "40;b"))
+    with pytest.raises(SecurityViolation, match="The arguments init_coeffs unpacks"):
+        dok.init_coeffs(L, _Unpacked(([1, 2], 1, None, "", 0, 40)))  # review of #374
     # a keyword beside the tuple, which Sage's unpacking overwrites (review of #373)
     with pytest.raises(SecurityViolation, match="An L-series limit written as '0;b'"):
         dok.init_coeffs(L, ([1, 2], 1, None, "", "0;b", 40), max_imaginary_part=0)
@@ -448,6 +503,61 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     derived = type("M", (dok,), {"__module__": "__main__"})
     with pytest.raises(SecurityViolation, match="An L-series of a class defined here"):
         dok.gp(derived())
+
+
+class _Methods:
+    """A class of methods of this runtime's own, bound where it says."""
+
+    def answer(self) -> int:
+        return 42
+
+
+def test_classes_sage_builds_at_run_time_are_its_own(monkeypatch) -> None:
+    """Review of #375: the category framework names classes at run time
+    (`Fields.element_class`), which no module binds, so Sage's own numbers
+    were refused. A class `dynamic_class_internal` makes from a class of
+    methods of Sage's own is recorded as Sage's; one caller code makes with
+    the same metaclass, or from methods of its own, is not."""
+
+    class DynamicMetaclass(type):
+        pass
+
+    def dynamic_class_internal(name: str, bases: tuple[type, ...], cls: Any = None) -> type:
+        return DynamicMetaclass(name, bases, dict(cls.__dict__) if cls is not None else {})
+
+    DynamicMetaclass.__module__ = "sage.structure.dynamic_class"  # bound there, as Sage's is
+    DynamicMetaclass.__qualname__ = "DynamicMetaclass"
+    module = _fake_module("sage.structure.dynamic_class", DynamicMetaclass=DynamicMetaclass,
+                          dynamic_class_internal=dynamic_class_internal)
+    monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", module)
+    before = DynamicMetaclass("Before", (float,), {})  # made before caller code ran
+    arguments._guard_dynamic_classes()
+    arguments._guard_dynamic_classes()  # installed once
+    built = dynamic_class_internal("X_with_category.element_class", (float,), _Methods)
+    plain = dynamic_class_internal("Y_with_category", (float,))
+    called = DynamicMetaclass("Called", (float,), {"__repr__": lambda self: "[0];b"})
+    theirs = type("Theirs", (), {"__module__": "__main__", "answer": lambda self: 1})
+    copied = dynamic_class_internal("Z", (float,), theirs)
+    for cls in (before, built, plain):
+        assert not arguments.defined_here(cls)
+        arguments.check_text("A number", cls(1.0), arguments.NUMBER)
+    assert built(1.0).answer() == 42
+    for cls in (called, copied):
+        assert arguments.defined_here(cls)
+        with pytest.raises(SecurityViolation, match="class defined here"):
+            arguments.check_text("A number", cls(1.0), arguments.NUMBER)
+    sub = type("Sub", (built,), {})  # a subclass caller code makes: judged as its own
+    assert arguments.defined_here(sub)
+
+
+def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", None)
+    arguments._guard_dynamic_classes()
+    metaclass = type("DynamicMetaclass", (type,), {"__init__": lambda *a: None})
+    monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", _fake_module(
+        "d", DynamicMetaclass=metaclass, dynamic_class_internal=lambda: None))
+    arguments._guard_dynamic_classes()  # already has an __init__ of its own: not replaced
+    assert metaclass.__dict__["__init__"].__name__ == "<lambda>"
 
 
 def test_install_skips_what_this_runtime_lacks(monkeypatch) -> None:

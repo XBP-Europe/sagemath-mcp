@@ -552,9 +552,13 @@ def test_update_wrapper_copies_nothing_from_or_onto_a_module(monkeypatch):
     """Every copy by name goes through `update_wrapper`: `functools.wraps`,
     Sage's `sage_wraps` and the decorators built on it. The guard refuses a
     module on either side and any merge but `__dict__` (first review of #364)."""
+    import copy
     import functools
 
     from sagemath_mcp import _sage_worker
+
+    # the installer guards `copy` too; restored after the test (review of #375)
+    monkeypatch.setattr(copy, "_reconstruct", copy._reconstruct)
 
     guard = _sage_worker._guarded_update_wrapper
     module = types.ModuleType("sage.geometry.lattice_polytope")
@@ -578,6 +582,9 @@ def test_update_wrapper_copies_nothing_from_or_onto_a_module(monkeypatch):
     for wrapper, wrapped in ((withheld, source), (target, withheld)):
         with pytest.raises(SecurityViolation, match=r"Dokchitser\.__dict__ is not offered"):
             guard(wrapper, wrapped)
+    # nor onto one of Python's or Sage's classes, which it would rename (review of #375)
+    with pytest.raises(SecurityViolation, match="cannot copy attributes onto int"):
+        guard(int, source)
 
     # Installed over functools' own and over each loaded module's copy of it.
     monkeypatch.setattr(functools, "update_wrapper", functools.update_wrapper)
@@ -590,6 +597,44 @@ def test_update_wrapper_copies_nothing_from_or_onto_a_module(monkeypatch):
     assert other.update_wrapper is len
     with pytest.raises(SecurityViolation, match="module"):
         functools.wraps(module)(target)
+
+
+def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
+    """Review of #374: `copy` applies what `__reduce__` returned as state to
+    whatever its callable built, `y.__dict__.update(state)`, past every check
+    on a store; caller code writes its own class's `__reduce__`."""
+    import copy
+    import functools
+
+    from sagemath_mcp import _sage_worker
+
+    monkeypatch.setattr(copy, "_reconstruct", copy._reconstruct)
+    monkeypatch.setattr(functools, "update_wrapper", functools.update_wrapper)
+    _sage_worker._guard_attribute_copiers([])
+    assert copy._reconstruct is _sage_worker._guarded_reconstruct
+
+    target = types.ModuleType("sage.coding.decoders_catalog")
+
+    class Planting:
+        def __reduce__(self):
+            return (lambda: target, (), {"planted": 1})
+
+    for copier in (copy.copy, copy.deepcopy):
+        with pytest.raises(SecurityViolation, match="only to an object of its own class"):
+            copier(Planting())
+    assert not hasattr(target, "planted")
+
+    class Own:
+        def __init__(self):
+            self.items = [1]
+
+    mine = Own()
+    assert copy.copy(mine).items == [1] and copy.deepcopy(mine).items == [1]
+    class Stateless:
+        def __reduce__(self):
+            return (Stateless, ())
+
+    assert type(copy.copy(Stateless())) is Stateless  # no state to apply
 
 
 def test_main_returns_zero_on_exhausted_input(monkeypatch):

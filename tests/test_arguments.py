@@ -6,7 +6,6 @@ With stand-ins: the real routes are the integration tests'
 
 from __future__ import annotations
 
-import builtins
 import sys
 import types
 from typing import Any
@@ -715,16 +714,36 @@ def test_what_may_take_attributes_must_be_shown_caller_codes() -> None:
     sages = _factory()
     assert arguments.caller_made(sages()) and not arguments.made_here(sages())
     assert not arguments.made_here(sages) and not arguments.made_here(_Methods().answer)
-    space: dict[str, Any] = {"__name__": "__main__", "__builtins__": {
-        **vars(builtins), "__build_class__": arguments.build_class}}  # as the worker's
-    exec(compile("class C:\n    def m(self):\n        pass\ndef f():\n    pass\nc = C()",
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("class C:\n    def m(self):\n        pass\n    s = staticmethod(m)\n"
+                 "    p = property(m)\ndef f():\n    pass\nc = C()\nT = type('T', (), {})",
                  "<sagecell>", "exec"), space)
-    for mine in (space["C"], space["c"], space["f"], space["c"].m):
+    for mine in (space["C"], space["c"], space["f"], space["c"].m, space["T"], space["T"]()):
         assert arguments.made_here(mine)
-    # the worker's own classes say `__main__` too, run as `-m` (review of ec9e1aa)
-    worker_like = type("BoundedAttrCall", (), {"__module__": "__main__"})
+    # a class Sage derives from one of caller code's (a category class)
+    derived = type("C_with_category", (space["C"],), {"__module__": "sage.categories.x"})
+    assert arguments.made_here(derived())
+    # the worker's own classes say `__main__` too, run as `-m` (review of
+    # ec9e1aa); one defined in a function has functions of the worker's own
+    # (review of 6354be4), as does any class whose methods are not caller code's
+    def call(self):
+        return 1
+
+    worker_like = type("BoundedAttrCall", (), {"__module__": "__main__", "__call__": call})
     assert not arguments.made_here(worker_like) and not arguments.made_here(worker_like())
-    assert arguments.build_class(lambda: None, "Odd", metaclass=lambda *a: 1) == 1  # not a class
+    for wrapped in (staticmethod(call), classmethod(call), property(call)):
+        assert not arguments.made_here(type("W", (), {"__module__": "__main__", "w": wrapped}))
+    assert not arguments.made_here(type("Imm", (), {}).__class__)  # `type` itself
+    # a builtin under staticmethod is no function of anyone's: the class stays caller code's
+    assert arguments.made_here(type("S", (), {"__module__": "__main__", "s": staticmethod(len)}))
+
+
+def test_the_workers_own_module_classes_are_not_caller_codes(monkeypatch) -> None:
+    """Run as `-m`, the worker's module is `__main__` and binds its classes;
+    caller code's namespace is no module's."""
+    bound = type("Bound", (), {"__module__": "__main__"})
+    monkeypatch.setattr(sys.modules["__main__"], "Bound", bound, raising=False)
+    assert not arguments.made_here(bound) and not arguments.made_here(bound())
 
 
 class _Sequence(list):

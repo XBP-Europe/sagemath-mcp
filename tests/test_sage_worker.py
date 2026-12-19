@@ -680,6 +680,27 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
 
     assert (copy.copy(Paired(3, 4)).b, copy.deepcopy([Paired(5, 6)])[0].a) == (4, 5)
 
+    # a `__setstate__` copy may not find after all: a property can hide it, and
+    # a `__getattribute__` of caller code's can answer otherwise (review of
+    # 6354be4); then the pair is read as slots, and judged as such
+    class Hidden:
+        __setstate__ = property(lambda self: 1 / 0)
+
+        def __reduce__(self):
+            return (Hidden, (), ({}, {"__weakref__": 1}))
+
+    space: dict[str, object] = {"__name__": "__main__"}  # caller code's own class
+    exec(compile(
+        "class Answering:\n"
+        "    def __reduce__(self):\n        return (Answering, (), ({}, {'__weakref__': 1}))\n"
+        "    def __setstate__(self, state):\n        pass\n"
+        "    def __getattribute__(self, name):\n"
+        "        return object.__getattribute__(self, name)\n",
+        "<sagecell>", "exec"), space)
+    for odd in (Hidden, space["Answering"]):
+        with pytest.raises(SecurityViolation, match="sets no special attribute"):
+            copy.copy(odd())
+
     class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
         def __reduce__(self):
             return (Inheriting, (), {"__class__": Other})

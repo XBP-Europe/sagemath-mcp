@@ -48,7 +48,6 @@ import types
 from collections.abc import Callable
 from typing import Any
 
-from .arguments import caller_made
 from .policy import SecurityViolation
 from .security import attrcall_attribute_violation
 
@@ -155,10 +154,12 @@ def guarded_function_factory(original: Callable[..., Any]) -> Callable[..., Any]
                           args[2] if len(args) > 2 else None)
         # print_func, the fifteenth, prints every expression of the function:
         # caller code's would choose, call by call, the text SageMath writes
-        # into Maxima, GAP or gp (review of ec9e1aa)
+        # into Maxima, GAP or gp (review of ec9e1aa), and wrapped in a callable
+        # of Python's or Sage's (`staticmethod`) it is still caller code's
+        # (review of 6354be4): none is taken
         printer = kwds["print_func"] if "print_func" in kwds else (
             args[_PRINT_FUNC] if len(args) > _PRINT_FUNC else None)
-        if printer is not None and caller_made(printer):
+        if printer is not None:
             raise SecurityViolation(
                 "function()'s print_func is not offered from code here: SageMath writes "
                 "an expression's printed text into the source another interpreter runs. "

@@ -8757,11 +8757,25 @@ class has no `__setstate__`, and on either route no dict in a state may name
 `__class__` or use anything but a plain name as a key, since an inherited
 `__setstate__` may set each key. The worker runs as `python -m`, so its own
 classes have `__main__` as their module too, and `attrcall`'s object, which
-is the worker's, took `a.name = ...`: what caller code made is now recorded
-as its class statements make it (its builtins' `__build_class__`), never
-read off `__module__`, and `attrcall` screens its name again as it reads it.
-And `function('g', print_func=p)` printed every expression of `g` through
-caller code's `p`: a `print_func` caller code made is refused.
+is the worker's, took `a.name = ...`; `attrcall` now screens its name again
+as it reads it. And `function('g', print_func=p)` printed every expression
+of `g` through caller code's `p`.
+
+The fix for those was reviewed in turn. Recording each class caller code's
+class statements made was the wrong test: a statement's metaclass can hand
+back a class already alive, Sage's among them, and a class is not recorded
+while its own `__init_subclass__` runs, nor when `type()` makes it, nor when
+Sage swaps a caller's `Parent` for a category class derived from it. What
+caller code made is now judged by what the class is: a mutable class whose
+module is `__main__`, that no module binds (the worker binds its own), that
+Sage did not build, and every function of which caller code compiled (the
+worker's `attrcall` class, made in a function, has the worker's); an object
+is caller code's if any class in its MRO is. No `print_func` is taken at
+all, since one wrapped in a callable of Python's (`staticmethod`) is still
+caller code's. And copy's slot rule now applies unless copy certainly hands
+the state to the object's own `__setstate__`: a method C made, not a
+property that can hide it, with no `__getattribute__` of caller code's to
+answer otherwise.
 
 ### How to verify
 
@@ -8775,14 +8789,17 @@ with a caller's string, a falsy-then-truthy `pari_precode`, a caller's
 a class whose metaclasses fake `__flags__`, a plain list or a `Sequence`
 holding a caller's object, `_maxima_init_` on `function('f')`, a ring's
 `_names`, a caller's string as an option's value, a renamed `attrcall` and a
-caller's `print_func`, each accepted on main (or failing past the check);
-three earlier cases are now
+caller's `print_func` (also under `staticmethod`) and a class statement whose
+metaclass returns Sage's class, each accepted on main (or failing past the
+check); three earlier cases are now
 refused at the store, before the checks that also stop them. The
 counterweights set attributes on caller code's own objects, functions and
 classes, set `Partitions` and `Tableaux` options and a numpy array's shape,
 rename a Sage object with a plain string, decorate with `sage_wraps`, and
 check that a refused deep copy leaves nothing built in its memo and that an
-object whose `__setstate__` takes a pair still copies.
+object whose `__setstate__` takes a pair still copies; classes of caller
+code's take attributes in `__init_subclass__`, when `type()` made them, and
+as a `Parent` whose class Sage swapped.
 
 ### Status
 

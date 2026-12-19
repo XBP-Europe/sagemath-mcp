@@ -1976,6 +1976,11 @@ _PASTED_ARGUMENTS = {
     # as `-m`), and a function's printer chose its expressions' text
     "a = attrcall('n'); a.name = 'numerator'": "on an object of",
     "g = function('g', print_func=lambda self, *args: 'g')": "print_func is not offered",
+    # the review of 6354be4: a class statement whose metaclass hands back a
+    # class already alive, and a printer wrapped in a callable of Python's
+    "class X(metaclass=lambda *a: type(QQbar(2))):\n    pass\n"
+    "QQbar(2)._repr_ = lambda: '2'": "on an object of AlgebraicNumber",
+    "g = function('g', print_func=staticmethod(lambda *args: 'g'))": "print_func is not offered",
 }
 
 
@@ -2116,6 +2121,14 @@ async def test_arguments_written_as_source_still_work():
         "    def __reduce__(self):\n        return (P, (), (self.a, self.b))\n"
         "    def __setstate__(self, state):\n        self.a, self.b = state\n"
         "(copy(P(3, 4)).b, deepcopy([P(5, 6)])[0].a)": "(4, 5)",
+        # your classes take attributes however they were made: in
+        # `__init_subclass__`, by `type()`, and a Parent of yours, whose class
+        # Sage swaps for a category class derived from it (review of 6354be4)
+        "class Base:\n    def __init_subclass__(cls):\n        cls.tag = 1\n"
+        "class Sub(Base):\n    pass\nSub.tag": "1",
+        "T = type('T', (), {})\nT.v = 3\nt = T(); t.w = 4\n(T.v, t.w)": "(3, 4)",
+        "class MyParent(Parent):\n    pass\nP = MyParent(category=Sets())\nP._n = 5\n"
+        "(P._n, type(P) is MyParent)": "(5, False)",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

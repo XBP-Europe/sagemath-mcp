@@ -273,6 +273,26 @@ _RECONSTRUCT = copy._reconstruct  # type: ignore[attr-defined]
 # code's can answer them otherwise.
 _CLASS_MRO = type.__dict__["__mro__"].__get__
 _CLASS_DICT = type.__dict__["__dict__"].__get__
+_IMMUTABLE_TYPE = 1 << 8
+
+
+def _sets_state_itself(cls: type) -> bool:
+    """Will `copy` certainly hand an object of *cls* its state through the
+    object's own `__setstate__` (`hasattr(y, '__setstate__')`), and never
+    read it as slots? Only when the class defines it as a method C made (a
+    function, a builtin or Cython method: not a property, which can hide it),
+    and no `__getattribute__` of caller code's can answer otherwise (review
+    of 6354be4)."""
+    mro = _CLASS_MRO(cls)
+    if any("__getattribute__" in _CLASS_DICT(klass) and arguments.made_here(klass)
+           for klass in mro):
+        return False
+    for klass in mro:
+        found = _CLASS_DICT(klass).get("__setstate__")
+        if found is not None:
+            kind = type(found)
+            return bool(kind.__flags__ & _IMMUTABLE_TYPE) and not hasattr(kind, "__set__")
+    return False
 
 
 def _guarded_reconstruct(
@@ -305,8 +325,7 @@ def _guarded_reconstruct(
     # an exact tuple whose slots are None or an exact dict of plain names
     # passes (review of #376). With one, the state is that method's.
     slots = state[1] if paired else None
-    has_setstate = any("__setstate__" in _CLASS_DICT(klass) for klass in _CLASS_MRO(type(x)))
-    if paired and not has_setstate and not (
+    if paired and not _sets_state_itself(type(x)) and not (
         type(state) is tuple
         and (slots is None or (type(slots) is dict and all(
             type(key) is str and not key.startswith("__") for key in slots)))
@@ -975,9 +994,6 @@ def _restricted_builtins() -> dict[str, Any]:
     # `hasattr` reads an attribute by a runtime string, and a GAP object
     # evaluates that string as GAP code (item 112).
     offered["hasattr"] = boundary.guarded_hasattr
-    # Records each class caller code's class statements make: what may take
-    # attributes is what caller code is shown to have made (item 131).
-    offered["__build_class__"] = arguments.build_class
     # The runtime boundary's guards, under names no caller can spell. Every tree
     # this worker compiles calls them -- the session namespace's code, and a tool
     # fragment through `_guarded_sage_eval` -- and both run with these builtins.

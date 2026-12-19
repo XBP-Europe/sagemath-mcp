@@ -407,5 +407,8 @@ def test_a_functions_printer_is_not_caller_codes() -> None:
         made("g", print_func=space["p"])
     with pytest.raises(SecurityViolation, match="print_func is not offered"):
         made("g", *([None] * 13), space["p"])  # by position too
-    assert made("g", print_func=repr)[2] == {"print_func": repr}  # not caller code's
-    assert made("g", 1)[1] == (1,)
+    with pytest.raises(SecurityViolation, match="print_func is not offered"):
+        made("g", print_func=staticmethod(space["p"]))  # wrapped: still caller code's
+    with pytest.raises(SecurityViolation, match="print_func is not offered"):
+        made("g", print_func=repr)  # none is taken (review of 6354be4)
+    assert made("g", 1)[1] == (1,) and made("g", print_func=None)[2] == {"print_func": None}

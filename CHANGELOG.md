@@ -19,7 +19,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   object's own dict (your own objects and functions still take attributes,
   and Sage's option objects and numpy's own setters still take values:
   `Partitions.options.display = 'exp'`), `sage_wraps` decorates only your own
-  functions, `function()` takes no `print_func` of yours, and an argument
+  functions, `function()` takes no `print_func`, and an argument
   whose attributes hold an object you made is refused. The checks no longer
   ask a value about itself (its truthiness, its
   `==`, its metaclass's `==`): they compare exact types and identities, and

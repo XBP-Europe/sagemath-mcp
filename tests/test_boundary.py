@@ -19,7 +19,7 @@ import types
 
 import pytest
 
-from sagemath_mcp import arguments, boundary
+from sagemath_mcp import boundary
 from sagemath_mcp.policy import SecurityViolation
 
 
@@ -51,8 +51,9 @@ class Curve:
 
 
 def _made_here(cls: type) -> type:
-    """A stand-in for a class caller code's class statement made."""
-    arguments._CALLER_CLASSES[id(cls)] = cls
+    """A stand-in for a class caller code made: its module is the caller's
+    namespace, and no module binds it."""
+    cls.__module__ = "__main__"
     return cls
 
 
@@ -64,7 +65,6 @@ def _run(code: str, **names):
     ) else {"__builtins__": {**vars(__builtins__), **boundary.GUARDS}}
     namespace["__builtins__"]["hasattr"] = boundary.guarded_hasattr
     namespace["__name__"] = "__main__"  # as the worker stamps caller code's namespace
-    namespace["__builtins__"]["__build_class__"] = arguments.build_class  # as the worker's
     namespace.update(names)
     exec(compile(tree, "<sagecell>", "exec"), namespace)  # as the worker compiles caller code
     return namespace
@@ -428,6 +428,29 @@ class Settable:
     @shape.setter
     def shape(self, value: int) -> None:
         self._shape = value
+
+
+def test_caller_codes_classes_take_attributes_however_they_were_made() -> None:
+    """Review of 6354be4: a class's `__init_subclass__` and its metaclass's
+    `__init__` set attributes while the class statement is still building
+    it; `type()` makes a class as a statement does; and Sage swaps a caller's
+    `Parent` to a category class derived from it. All are caller code's. A
+    statement whose metaclass hands back a class already alive is not."""
+    namespace = _run(
+        "class Base:\n    def __init_subclass__(cls):\n        cls.tag = 1\n"
+        "class Sub(Base):\n    pass\n"
+        "class Meta(type):\n    def __init__(cls, name, bases, ns):\n        cls.mark = 2\n"
+        "class Marked(metaclass=Meta):\n    pass\n"
+        "T = type('T', (), {})\nT.v = 3\nt = T(); t.w = 4"
+    )
+    assert (namespace["Sub"].tag, namespace["Marked"].mark, namespace["t"].w) == (1, 2, 4)
+    derived = _run("class P:\n    pass\n")["P"]
+    category = type("P_with_category", (derived,), {"__module__": "sage.categories.sets"})
+    assert _run("p.n = 5", p=category())["p"].n == 5
+    with pytest.raises(SecurityViolation, match="on Rational is not offered"):
+        _run("class X(metaclass=lambda *a: R):\n    pass\nX.v = 1", R=Rational)
+    with pytest.raises(SecurityViolation, match="on an object of Rational"):
+        _run("class X(metaclass=lambda *a: R):\n    pass\nx = X(); x.v = 1", R=Rational)
 
 
 def test_a_store_the_class_decides_is_left_to_it(monkeypatch) -> None:

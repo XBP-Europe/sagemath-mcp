@@ -237,6 +237,13 @@ def _guarded_update_wrapper(
         )
     arguments.refuse_private(wrapper, "__dict__")
     arguments.refuse_private(wrapped, "__dict__")
+    if isinstance(wrapper, type) and not arguments.defined_here(wrapper):
+        # it would rename one of Sage's classes, which its module binds by
+        # that name (review of #375)
+        raise SecurityViolation(
+            f"A wrapper cannot copy attributes onto {wrapper.__qualname__}: it is one of "
+            "SageMath's or Python's classes. Wrap the function you are decorating."
+        )
     updated = tuple(updated)
     if any(name != "__dict__" for name in updated):
         raise SecurityViolation(

@@ -348,6 +348,25 @@ class Dokchitser:
 Dokchitser.__module__ = "sage.lfunctions.dokchitser"
 
 
+class Rational:
+    """One of Sage's classes, as the identity check knows it: bound in its module."""
+
+
+Rational.__module__ = "tests.test_boundary"
+
+
+def test_no_attribute_is_set_on_a_class_python_or_sage_owns() -> None:
+    """Review of #375: a forged class bound inside one of Sage's classes passed
+    the identity check, which follows a qualified name through class dicts;
+    and a name set on such a class changes every object of it."""
+    for owner in (Rational, int, LazyImport(Rational)):
+        for code in ("C.v = 1", "del C.v", "C.v += 1"):
+            with pytest.raises(SecurityViolation, match="is not offered: it is one of"):
+                _run(code, C=owner)
+    namespace = _run("class Mine:\n    pass\nMine.v = 1\nMine.v += 1")
+    assert namespace["Mine"].v == 2  # a class of your own takes attributes
+
+
 def test_a_private_attribute_of_a_withheld_class_is_neither_written_nor_deleted() -> None:
     """Review of #373: a copy of an L-series replays the arguments stored in
     `_Dokchitser__init`, `pari_precode` among them."""

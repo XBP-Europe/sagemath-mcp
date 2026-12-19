@@ -24,8 +24,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checked and another when Sage unpacks it, a `copy()` whose `__reduce__` sets
   another object's attributes (`copy` now applies state only to an object of
   the copied object's own class), and a class built with `type()` that names
-  one of Sage's modules (classes are now known by identity). Setting or
-  deleting an attribute of a module is refused. Present since item 129.
+  one of Sage's modules (classes are now known by identity, Sage's run-time
+  category classes included). Setting or deleting an attribute of a module,
+  or of one of Python's or Sage's classes, is refused: subclass the class
+  instead. Present since item 129.
   `REVIEW_ACTIONS.md` item 130 (critical).
 - **Sage pasted caller strings into the source it sends Maxima, GAP, PARI,
   Singular and gp.** `desolve` evaluated a string initial condition as Maxima;

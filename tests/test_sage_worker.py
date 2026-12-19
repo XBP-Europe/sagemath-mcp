@@ -578,6 +578,9 @@ def test_update_wrapper_copies_nothing_from_or_onto_a_module(monkeypatch):
     for wrapper, wrapped in ((withheld, source), (target, withheld)):
         with pytest.raises(SecurityViolation, match=r"Dokchitser\.__dict__ is not offered"):
             guard(wrapper, wrapped)
+    # nor onto one of Python's or Sage's classes, which it would rename (review of #375)
+    with pytest.raises(SecurityViolation, match="cannot copy attributes onto int"):
+        guard(int, source)
 
     # Installed over functools' own and over each loaded module's copy of it.
     monkeypatch.setattr(functools, "update_wrapper", functools.update_wrapper)

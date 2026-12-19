@@ -492,6 +492,61 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
         dok.gp(derived())
 
 
+class _Methods:
+    """A class of methods of this runtime's own, bound where it says."""
+
+    def answer(self) -> int:
+        return 42
+
+
+def test_classes_sage_builds_at_run_time_are_its_own(monkeypatch) -> None:
+    """Review of #375: the category framework names classes at run time
+    (`Fields.element_class`), which no module binds, so Sage's own numbers
+    were refused. A class `dynamic_class_internal` makes from a class of
+    methods of Sage's own is recorded as Sage's; one caller code makes with
+    the same metaclass, or from methods of its own, is not."""
+
+    class DynamicMetaclass(type):
+        pass
+
+    def dynamic_class_internal(name: str, bases: tuple[type, ...], cls: Any = None) -> type:
+        return DynamicMetaclass(name, bases, dict(cls.__dict__) if cls is not None else {})
+
+    DynamicMetaclass.__module__ = "sage.structure.dynamic_class"  # bound there, as Sage's is
+    DynamicMetaclass.__qualname__ = "DynamicMetaclass"
+    module = _fake_module("sage.structure.dynamic_class", DynamicMetaclass=DynamicMetaclass,
+                          dynamic_class_internal=dynamic_class_internal)
+    monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", module)
+    before = DynamicMetaclass("Before", (float,), {})  # made before caller code ran
+    arguments._guard_dynamic_classes()
+    arguments._guard_dynamic_classes()  # installed once
+    built = dynamic_class_internal("X_with_category.element_class", (float,), _Methods)
+    plain = dynamic_class_internal("Y_with_category", (float,))
+    called = DynamicMetaclass("Called", (float,), {"__repr__": lambda self: "[0];b"})
+    theirs = type("Theirs", (), {"__module__": "__main__", "answer": lambda self: 1})
+    copied = dynamic_class_internal("Z", (float,), theirs)
+    for cls in (before, built, plain):
+        assert not arguments.defined_here(cls)
+        arguments.check_text("A number", cls(1.0), arguments.NUMBER)
+    assert built(1.0).answer() == 42
+    for cls in (called, copied):
+        assert arguments.defined_here(cls)
+        with pytest.raises(SecurityViolation, match="class defined here"):
+            arguments.check_text("A number", cls(1.0), arguments.NUMBER)
+    sub = type("Sub", (built,), {})  # a subclass caller code makes: judged as its own
+    assert arguments.defined_here(sub)
+
+
+def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", None)
+    arguments._guard_dynamic_classes()
+    metaclass = type("DynamicMetaclass", (type,), {"__init__": lambda *a: None})
+    monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", _fake_module(
+        "d", DynamicMetaclass=metaclass, dynamic_class_internal=lambda: None))
+    arguments._guard_dynamic_classes()  # already has an __init__ of its own: not replaced
+    assert metaclass.__dict__["__init__"].__name__ == "<lambda>"
+
+
 def test_install_skips_what_this_runtime_lacks(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "sage.groups.perm_gps.permgroup", None)
     monkeypatch.setitem(sys.modules, "sage.rings.universal_cyclotomic_field",

@@ -68,7 +68,7 @@ import types
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
-from .arguments import behind_super, guard_method, refuse_private
+from .arguments import behind_super, defined_here, guard_method, refuse_private
 from .conversions import check_name
 from .policy import SecurityViolation
 from .scrub_catalog import DANGEROUS_SAGE_MODULES
@@ -678,11 +678,20 @@ def store(value: Any, attribute: str) -> Any:
     """An object whose attribute caller code writes or deletes. Never a module:
     its functions read their globals off it, and the checks that know a class
     by identity look it up there, so a name set on one would forge a class
-    (review of #374). Otherwise as `reach`."""
+    (review of #374). Nor one of Python's or Sage's classes, for the same
+    lookup, and because it changes every object of the class (review of
+    #375). Otherwise as `reach`."""
     if is_module(value):
         raise SecurityViolation(
             f"Setting or deleting '{attribute}' on a module is not offered: the module's "
             "own functions read it. Keep the value in a variable of your own"
+        )
+    target = _resolved(value) if _verdict(value) is _LAZY else value
+    if isinstance(target, type) and not defined_here(target):
+        raise SecurityViolation(
+            f"Setting or deleting '{attribute}' on {target.__qualname__} is not offered: it is "
+            "one of SageMath's or Python's classes, and every object of it would change. "
+            "Subclass it, or keep the value in a variable of your own"
         )
     return reach(value, attribute)
 

@@ -1056,8 +1056,9 @@ and symbols, as you would anyway; a string holding `;`, quotes or a call to
 expression in `k`, not a `pari_precode` program; its private attributes can be
 neither read nor written, and a class derived from it starts no gp. A list passed
 as such an argument must be a plain list or tuple (or one of Sage's), not one of a
-class you define. Names cannot be set on modules, and `copy()` applies an object's
-state only to an object of its own class. See REVIEW_ACTIONS.md items 129 and 130.
+class you define. Names cannot be set on modules or on SageMath's and Python's
+classes (subclass one instead), and `copy()` applies an object's state only to an
+object of its own class. See REVIEW_ACTIONS.md items 129 and 130.
 
 **The worker does not inherit the server's environment.** It is started with the
 variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary

@@ -138,18 +138,78 @@ def _bound_where_it_says(cls: Any) -> bool:
     return home is cls
 
 
+# Classes Sage's `dynamic_class` built, by id (a weak value, checked by
+# identity: a class's hash and equality are its metaclass's to define).
+_SAGE_BUILT: weakref.WeakValueDictionary[int, type] = weakref.WeakValueDictionary()
+
+
+def _built_by_sage(cls: Any) -> bool:
+    """Is *cls* a class Sage's `dynamic_class` built, with methods of Sage's own?
+
+    The category framework names its classes at run time
+    (`PolynomialQuotientRing_field_with_category.element_class`,
+    `Fields.element_class`), so no module binds them (review of #375). They
+    are recorded as they are made (`_guard_dynamic_classes`)."""
+    return _SAGE_BUILT.get(id(cls)) is cls
+
+
+def _guard_dynamic_classes() -> None:
+    """Record every class Sage's `dynamic_class` makes: those it made before
+    caller code ran, and from now on each one `dynamic_class_internal` makes
+    itself, from a class of methods that is Sage's own (it copies that
+    class's dict). A class caller code makes with the same metaclass, by
+    calling it or by subclassing, is not recorded, so it is judged like any
+    other."""
+    module = sys.modules.get("sage.structure.dynamic_class")
+    found = getattr(module, "DynamicMetaclass", None)
+    internal = getattr(module, "dynamic_class_internal", None)
+    code = getattr(getattr(internal, "f", internal), "__code__", None)
+    if not isinstance(found, type) or code is None or "__init__" in found.__dict__:
+        return
+    base: type = found
+    pending: list[type] = [object]
+    seen: set[int] = set()
+    while pending:
+        sub: type
+        for sub in type.__subclasses__(pending.pop()):
+            if id(sub) not in seen:
+                seen.add(id(sub))
+                pending.append(sub)
+                if isinstance(sub, base):
+                    _SAGE_BUILT[id(sub)] = sub
+
+    def __init__(cls: type, *args: Any, **kwds: Any) -> None:
+        maker = sys._getframe(1)
+        if maker.f_code is code:
+            provider = maker.f_locals.get("cls")
+            if provider is None or not _defined_here(provider):
+                _SAGE_BUILT[id(cls)] = cls
+        following: Any = super(base, cls)  # the next metaclass's, as a class statement calls it
+        following.__init__(*args, **kwds)
+
+    base.__init__ = __init__  # type: ignore[misc]
+
+
 def _defined_here(cls: type) -> bool:
     """Is *cls* a class caller code defined or derived, by any route?
 
     By identity, never by name: `__module__` is a string, and three-argument
     `type()` takes it from a dict (review of #374). Every class in the MRO,
     and in the metaclass's, must be the object its module binds under its
-    qualified name; caller code's own namespace is no module's."""
+    qualified name, or one Sage built at run time (`_built_by_sage`); caller
+    code's own namespace is no module's, and it cannot write a name into
+    Sage's modules or classes (`boundary.store`)."""
     meta: type = type(cls)
     return any(
-        getattr(each, "__module__", "") == "__main__" or not _bound_where_it_says(each)
+        getattr(each, "__module__", "") == "__main__"
+        or not (_bound_where_it_says(each) or _built_by_sage(each))
         for each in (*cls.__mro__, *meta.__mro__)
     )
+
+
+def defined_here(cls: type) -> bool:
+    """Public: is *cls* a class caller code made, rather than Python's or Sage's?"""
+    return _defined_here(cls)
 
 
 def _refuse_caller_objects(where: str, value: object) -> None:
@@ -700,6 +760,7 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
 def install(ns: dict[str, Any]) -> None:
     """Guard the namespace's functions, `sage.all`'s and Sage's methods.
     Again, on a reset."""
+    _guard_dynamic_classes()
     guard_namespace(ns)
     try:
         import sage.all

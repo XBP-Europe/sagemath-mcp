@@ -8624,6 +8624,23 @@ arguments and refused after (2026-12-19):
   globals and that identity check looks; setting or deleting an attribute of
   a module is now refused.
 
+That follow-up's own review (#375) found that the identity check refused
+Sage's own numbers whose classes Sage builds at run time (a polynomial
+quotient ring's element is a `..._with_category.element_class`, through
+`Fields.element_class` and the other category classes, none bound by a
+module), and that a forged class could still be bound inside one of Sage's
+classes, which the check follows a qualified name through
+(`Sequence_generic.P = P`). Classes Sage's `dynamic_class` builds are now
+recorded as they are made: those that existed before caller code ran, and
+each one `dynamic_class_internal` itself makes from a class of methods that
+is Sage's own, known by the code object of the frame that makes it; a class
+caller code makes with the same metaclass is not. And no attribute is set
+on, or deleted from, one of Python's or Sage's classes, nor copied onto one
+by `update_wrapper`. Both shown on that version with inert arguments, the
+quotient ring's element refused and the bound class accepted, and the
+reverse after.
+
 ### Status
 
-Fixed 2026-12-19; its review fixed in a follow-up 2026-12-19.
+Fixed 2026-12-19; its review fixed in a follow-up 2026-12-19, and that
+follow-up's review before its merge.

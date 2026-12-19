@@ -1908,6 +1908,16 @@ _PASTED_ARGUMENTS = {
     "codes.decoders.sagemcp_probe = 1": "on a module is not offered",
     "codes.decoders.sagemcp_probe = 1; del codes.decoders.sagemcp_probe":
         "on a module is not offered",
+    # review of #375: a forged class bound inside one of Sage's classes, where
+    # the identity check looks, and one made with Sage's dynamic metaclass
+    "def r(self):\n    return '[0, 0.5];b'\n"
+    "P = type('P', (list,), {'__module__': 'sage.structure.sequence', "
+    "'__qualname__': 'Sequence_generic.P', '__repr__': r})\ntype(Sequence([1])).P = P":
+        "on Sequence_generic is not offered",
+    "def r(self):\n    return '[0, 0.5];b'\nR.<a> = QQ[]; S = R.quotient(a^2 - 2)\n"
+    "P = type(type(S(3)))('P', (list,), {'__repr__': r})\n"
+    "y = function('y')(x); desolve_rk4(diff(y, x) + y - 1, y, ics=P([0, 0.5]), end_points=1)":
+        "class defined here",
 }
 
 
@@ -2014,6 +2024,15 @@ async def test_arguments_written_as_source_still_work():
         "y = function('y')(x); desolve(diff(y, x) == y, y, ics=Sequence([0, 1]))": "e^x",
         "deepcopy([matrix(QQ, [[1, 2]]), x^2 + 1, QQbar(2).sqrt()])":
             "[[1 2], x^2 + 1, 1.414213562373095?]",
+        # a number whose class Sage builds at run time, a class of your own
+        # takes attributes, and so does a subclass of a class Sage built
+        # (review of #375)
+        "R.<a> = QQ[]; S = R.quotient(a^2 - 2); y = function('y')(x); desolve_rk4(diff(y, x)"
+        " + y - 1, y, ics=[0, 0.5], end_points=S(1), step=0.5)[-1][0]": "1.0",
+        "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, QQbar(2)])": "2*e^x",
+        "class C:\n    pass\nC.v = 1\nC.v += 1\nC.v": "2",
+        "R.<a> = QQ[]; S = R.quotient(a^2 - 2)\nclass E(type(S(3))):\n    pass\nE.v = 1\nE.v":
+            "1",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

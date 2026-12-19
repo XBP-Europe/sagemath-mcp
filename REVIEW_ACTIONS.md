@@ -8750,6 +8750,19 @@ into too, through the base type. And `copy` takes any tuple as a slot state
 and reads its slots with `.items()`: a two-part state passes only as an
 exact tuple whose slots are None or an exact dict of plain names.
 
+And its review of that: the slot rule had also refused a pair handed to an
+object's own `__setstate__`, which copy never reads as slots (a class whose
+`__getstate__` returns a pair stopped copying); it now applies only when the
+class has no `__setstate__`, and on either route no dict in a state may name
+`__class__` or use anything but a plain name as a key, since an inherited
+`__setstate__` may set each key. The worker runs as `python -m`, so its own
+classes have `__main__` as their module too, and `attrcall`'s object, which
+is the worker's, took `a.name = ...`: what caller code made is now recorded
+as its class statements make it (its builtins' `__build_class__`), never
+read off `__module__`, and `attrcall` screens its name again as it reads it.
+And `function('g', print_func=p)` printed every expression of `g` through
+caller code's `p`: a `print_func` caller code made is refused.
+
 ### How to verify
 
 `tests/test_arguments.py` and `tests/test_boundary.py` check each rule with
@@ -8761,13 +8774,15 @@ with a caller's string, a falsy-then-truthy `pari_precode`, a caller's
 `int`, a copy whose slot state sets `__class__` (also as a tuple subclass),
 a class whose metaclasses fake `__flags__`, a plain list or a `Sequence`
 holding a caller's object, `_maxima_init_` on `function('f')`, a ring's
-`_names` and a caller's string as an option's value, each accepted on main
-(or failing past the check); three earlier cases are now
+`_names`, a caller's string as an option's value, a renamed `attrcall` and a
+caller's `print_func`, each accepted on main (or failing past the check);
+three earlier cases are now
 refused at the store, before the checks that also stop them. The
 counterweights set attributes on caller code's own objects, functions and
 classes, set `Partitions` and `Tableaux` options and a numpy array's shape,
 rename a Sage object with a plain string, decorate with `sage_wraps`, and
-check that a refused deep copy leaves nothing built in its memo.
+check that a refused deep copy leaves nothing built in its memo and that an
+object whose `__setstate__` takes a pair still copies.
 
 ### Status
 

@@ -1949,7 +1949,7 @@ _PASTED_ARGUMENTS = {
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
     "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
-    "copy(copy(C(1, [0], 1, 1)))": "sets no special attribute",
+    "copy(copy(C(1, [0], 1, 1)))": "names no class",
     # review of #376: a class whose metaclasses answer `__flags__` with a
     # property, and a plain list holding caller code's object
     "MM = type('MM', (type,), {'__flags__': property(lambda c: int(256))})\n"
@@ -1971,7 +1971,11 @@ _PASTED_ARGUMENTS = {
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass T(tuple):\n    pass\n"
     "class C(type(L)):\n    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "T(({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)})))\n"
-    "copy(C(1, [0], 1, 1))": "sets no special attribute",
+    "copy(C(1, [0], 1, 1))": "names no class",
+    # the review of ec9e1aa: the worker's own classes say `__main__` (it runs
+    # as `-m`), and a function's printer chose its expressions' text
+    "a = attrcall('n'); a.name = 'numerator'": "on an object of",
+    "g = function('g', print_func=lambda self, *args: 'g')": "print_func is not offered",
 }
 
 
@@ -2106,6 +2110,12 @@ async def test_arguments_written_as_source_still_work():
         "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
         "m = {}\ntry:\n    deepcopy(C(1, [0], 1, 1), m)\nexcept ValueError:\n    pass\n"
         "any(isinstance(v, type(L)) for v in m.values())": "False",
+        # an object whose own `__setstate__` takes a pair copies, as before
+        # (review of ec9e1aa)
+        "class P:\n    def __init__(self, a=1, b=2):\n        self.a, self.b = a, b\n"
+        "    def __reduce__(self):\n        return (P, (), (self.a, self.b))\n"
+        "    def __setstate__(self, state):\n        self.a, self.b = state\n"
+        "(copy(P(3, 4)).b, deepcopy([P(5, 6)])[0].a)": "(4, 5)",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

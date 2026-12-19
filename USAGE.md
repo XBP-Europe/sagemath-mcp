@@ -1060,9 +1060,9 @@ class you define. Names cannot be set on modules or on SageMath's and Python's
 classes (subclass one instead), nor on their objects (`a.note = 1` on an algebraic
 number); your own objects and functions take attributes, and Sage's option objects
 (`Partitions.options.display = 'exp'`) and numpy's own setters (`a.shape = ...`) take
-values as before. `copy()` applies an
-object's state only to an object of its own class. See REVIEW_ACTIONS.md items
-129 to 131.
+values as before. `copy()` applies an object's state only to an object of its own
+class, and `function()` takes no `print_func` defined in your code, since its printed
+text is written into Maxima and GAP source. See REVIEW_ACTIONS.md items 129 to 131.
 
 **The worker does not inherit the server's environment.** It is started with the
 variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary

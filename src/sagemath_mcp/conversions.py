@@ -48,6 +48,7 @@ import types
 from collections.abc import Callable
 from typing import Any
 
+from .arguments import caller_made
 from .policy import SecurityViolation
 from .security import attrcall_attribute_violation
 
@@ -137,6 +138,13 @@ def check_written_value(text: object) -> None:
         )
 
 
+# `print_func`'s position after the name in `function_factory(name, nargs,
+# latex_name, conversions, evalf_params_first, eval_func, evalf_func,
+# conjugate_func, real_part_func, imag_part_func, derivative_func,
+# tderivative_func, power_func, series_func, print_func, ...)`.
+_PRINT_FUNC = 13
+
+
 def guarded_function_factory(original: Callable[..., Any]) -> Callable[..., Any]:
     """`function_factory`, which `function()` calls for each name it is given."""
 
@@ -145,6 +153,17 @@ def guarded_function_factory(original: Callable[..., Any]) -> Callable[..., Any]
         # conversions is the fourth parameter: name, nargs, latex_name, conversions.
         check_conversions(kwds["conversions"] if "conversions" in kwds else
                           args[2] if len(args) > 2 else None)
+        # print_func, the fifteenth, prints every expression of the function:
+        # caller code's would choose, call by call, the text SageMath writes
+        # into Maxima, GAP or gp (review of ec9e1aa)
+        printer = kwds["print_func"] if "print_func" in kwds else (
+            args[_PRINT_FUNC] if len(args) > _PRINT_FUNC else None)
+        if printer is not None and caller_made(printer):
+            raise SecurityViolation(
+                "function()'s print_func is not offered from code here: SageMath writes "
+                "an expression's printed text into the source another interpreter runs. "
+                "Name the function instead, and give latex_name for its LaTeX form"
+            )
         return original(name, *args, **kwds)
 
     function_factory.sagemcp_guarded = True  # type: ignore[attr-defined]

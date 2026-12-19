@@ -19,7 +19,7 @@ import types
 
 import pytest
 
-from sagemath_mcp import boundary
+from sagemath_mcp import arguments, boundary
 from sagemath_mcp.policy import SecurityViolation
 
 
@@ -50,6 +50,12 @@ class Curve:
         return 6
 
 
+def _made_here(cls: type) -> type:
+    """A stand-in for a class caller code's class statement made."""
+    arguments._CALLER_CLASSES[id(cls)] = cls
+    return cls
+
+
 def _run(code: str, **names):
     """Validate nothing; guard and run *code*, as the worker does after validation."""
     tree = boundary.guard_tree(ast.parse(code), code)
@@ -58,6 +64,7 @@ def _run(code: str, **names):
     ) else {"__builtins__": {**vars(__builtins__), **boundary.GUARDS}}
     namespace["__builtins__"]["hasattr"] = boundary.guarded_hasattr
     namespace["__name__"] = "__main__"  # as the worker stamps caller code's namespace
+    namespace["__builtins__"]["__build_class__"] = arguments.build_class  # as the worker's
     namespace.update(names)
     exec(compile(tree, "<sagecell>", "exec"), namespace)  # as the worker compiles caller code
     return namespace
@@ -331,7 +338,7 @@ def test_stores_and_deletes_reach_but_do_not_hold() -> None:
     class Box:
         pass
 
-    Box.__module__ = "__main__"  # caller code's own, which takes attributes
+    _made_here(Box)  # caller code's own, which takes attributes
 
     namespace = _run("b.v = 1\nb.v += 1\nd = {}\nd['k'] = 2\ndel d['k']", b=Box())
     assert namespace["b"].v == 2
@@ -1104,7 +1111,7 @@ class Items:
 def test_augmented_assignment_reads_like_any_read() -> None:
     """`t.name += x` loads `t.name` with no guard and hands it to `x.__radd__`
     (third review of #363), so the load is judged like a read."""
-    holder = type("Holder", (), {"__module__": "__main__"})()  # caller code's own
+    holder = _made_here(type("Holder", (), {}))()  # caller code's own
     holder.gen = Gen()  # type: ignore[attr-defined]
     # a module's name is not set at all now, before it is loaded (review of #374)
     with pytest.raises(SecurityViolation, match="on a module is not offered"):

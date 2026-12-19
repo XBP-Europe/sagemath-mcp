@@ -6,6 +6,7 @@ With stand-ins: the real routes are the integration tests'
 
 from __future__ import annotations
 
+import builtins
 import sys
 import types
 from typing import Any
@@ -714,11 +715,16 @@ def test_what_may_take_attributes_must_be_shown_caller_codes() -> None:
     sages = _factory()
     assert arguments.caller_made(sages()) and not arguments.made_here(sages())
     assert not arguments.made_here(sages) and not arguments.made_here(_Methods().answer)
-    space: dict[str, Any] = {"__name__": "__main__"}
+    space: dict[str, Any] = {"__name__": "__main__", "__builtins__": {
+        **vars(builtins), "__build_class__": arguments.build_class}}  # as the worker's
     exec(compile("class C:\n    def m(self):\n        pass\ndef f():\n    pass\nc = C()",
                  "<sagecell>", "exec"), space)
     for mine in (space["C"], space["c"], space["f"], space["c"].m):
         assert arguments.made_here(mine)
+    # the worker's own classes say `__main__` too, run as `-m` (review of ec9e1aa)
+    worker_like = type("BoundedAttrCall", (), {"__module__": "__main__"})
+    assert not arguments.made_here(worker_like) and not arguments.made_here(worker_like())
+    assert arguments.build_class(lambda: None, "Odd", metaclass=lambda *a: 1) == 1  # not a class
 
 
 class _Sequence(list):

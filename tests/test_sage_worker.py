@@ -644,7 +644,7 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
             return (Swapping, (), ({"planted": 1}, {"__class__": Other}))
 
     for copier in (copy.copy, copy.deepcopy):
-        with pytest.raises(SecurityViolation, match="sets no special attribute"):
+        with pytest.raises(SecurityViolation, match="names no class"):
             copier(Swapping())  # refused before anything is built (review of #376)
 
     class Pair(tuple):
@@ -667,6 +667,30 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
     slotted = Slotted()
     slotted.z = 1
     assert copy.copy(slotted).z == 1  # Python's own slot state passes
+
+    class Paired:  # a pair for its own `__setstate__`, which copy never reads as slots
+        def __init__(self, a=1, b=2):
+            self.a, self.b = a, b
+
+        def __reduce__(self):
+            return (Paired, (), (self.a, self.b))
+
+        def __setstate__(self, state):
+            self.a, self.b = state
+
+    assert (copy.copy(Paired(3, 4)).b, copy.deepcopy([Paired(5, 6)])[0].a) == (4, 5)
+
+    class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
+        def __reduce__(self):
+            return (Inheriting, (), {"__class__": Other})
+
+        def __setstate__(self, state):
+            pass
+
+    for state_key in ("__class__", 1):
+        Inheriting.__reduce__ = lambda self, k=state_key: (Inheriting, (), {k: Other})
+        with pytest.raises(SecurityViolation, match="names no class"):
+            copy.copy(Inheriting())
 
     class Turning:
         def __reduce__(self):
@@ -2479,6 +2503,12 @@ def test_attrcall_on_sage_holds_and_reaches(monkeypatch) -> None:
     from tests.test_boundary import _lattice_polytope
 
     assert worker._guarded_attrcall("LatticePolytope")(_lattice_polytope()) == 3
+    # the name is screened again as it is read, not only when it is given
+    # (review of ec9e1aa: a store renamed it to a dunder)
+    renamed = worker._guarded_attrcall("order")
+    renamed.name = "__subclasses__"
+    with pytest.raises(ValueError, match="Blocked attrcall"):
+        renamed(Curve())
     with pytest.raises(SecurityViolation, match="imported"):
         worker._guarded_attrcall("Popen", ["true"])(_lattice_polytope())
     worker._bounded_attrcall_class.cache_clear()

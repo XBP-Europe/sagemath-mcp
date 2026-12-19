@@ -394,3 +394,18 @@ def test_on_import_runs_a_guard_now_or_as_the_module_loads(
     conversions.on_import("sagemcp_imported", guard)  # a reset
     assert seen == ["sagemcp_imported", "sagemcp_imported"]
     assert conversions._ON_IMPORT["sagemcp_imported"] == [guard]
+
+
+def test_a_functions_printer_is_not_caller_codes() -> None:
+    """Review of ec9e1aa: `function('g', print_func=p)` printed every
+    expression of g through caller code's `p`, which chose the text SageMath
+    writes into Maxima, GAP or gp call by call."""
+    made = conversions.guarded_function_factory(lambda name, *a, **k: (name, a, k))
+    space: dict[str, object] = {"__name__": "__main__"}
+    exec(compile("def p(self, *args):\n    return 'g'", "<sagecell>", "exec"), space)
+    with pytest.raises(SecurityViolation, match="print_func is not offered"):
+        made("g", print_func=space["p"])
+    with pytest.raises(SecurityViolation, match="print_func is not offered"):
+        made("g", *([None] * 13), space["p"])  # by position too
+    assert made("g", print_func=repr)[2] == {"print_func": repr}  # not caller code's
+    assert made("g", 1)[1] == (1,)

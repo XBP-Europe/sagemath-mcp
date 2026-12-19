@@ -23,6 +23,7 @@ admits what Sage sends.
 
 from __future__ import annotations
 
+import builtins
 import importlib
 import re
 import sys
@@ -259,24 +260,39 @@ def caller_made(value: object) -> bool:
     return _defined_here(kind)
 
 
+# Classes caller code's own class statements made, by id (as `_SAGE_BUILT`).
+_CALLER_CLASSES: weakref.WeakValueDictionary[int, type] = weakref.WeakValueDictionary()
+_BUILD_CLASS = builtins.__build_class__
+
+
+def build_class(func: Any, name: Any, /, *bases: Any, **kwds: Any) -> Any:
+    """`__build_class__` in caller code's builtins: every class statement
+    there comes here, and the class it makes is recorded as caller code's.
+    Not by `__module__`: the worker runs as `__main__` too (`-m`), so its own
+    classes said what caller code's say (review of ec9e1aa)."""
+    made = _BUILD_CLASS(func, name, *bases, **kwds)
+    if issubclass(type(made), type):
+        _CALLER_CLASSES[id(made)] = made
+    return made
+
+
 def made_here(value: object) -> bool:
-    """Did caller code certainly make *value*: a class whose module is the
-    caller's namespace (`__main__`, read through `type`), an object of one,
-    or a function it compiled? What may take attributes (`boundary.store`)
-    or another's names (`sage_wraps`) must be shown to be caller code's;
-    `caller_made` errs the other way, for refusals: Sage defines some classes
-    inside functions (`function()`'s), where no module binds them, and those
-    are Sage's (review of #376)."""
+    """Did caller code certainly make *value*: a class its class statements
+    made, an object of one, or a function it compiled? What may take
+    attributes (`boundary.store`) or another's names (`sage_wraps`) must be
+    shown to be caller code's; `caller_made` errs the other way, for
+    refusals: Sage defines some classes inside functions (`function()`'s),
+    where no module binds them, and those are Sage's (review of #376)."""
     kind = type(value)
     if issubclass(kind, type):
-        return _module_of(value) == "__main__"  # type: ignore[arg-type]
+        return _CALLER_CLASSES.get(id(value)) is value
     if kind is types.MethodType:
         method: Any = value
         return made_here(method.__func__)
     if kind is types.FunctionType:
         function: Any = value
         return function.__code__.co_filename in CALLER_FILENAMES
-    return _module_of(kind) == "__main__"
+    return _CALLER_CLASSES.get(id(kind)) is kind
 
 
 def _planted(held: object) -> bool:

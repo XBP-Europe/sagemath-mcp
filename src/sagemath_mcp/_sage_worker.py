@@ -129,6 +129,12 @@ def _bounded_attrcall_class() -> type:
 
     class BoundedAttrCall(AttrCallObject):
         def __call__(self, x: Any, *args: Any) -> Any:
+            # screened again as it is read: the name is an attribute of the
+            # object, and screened once is not screened for good (review of
+            # ec9e1aa)
+            reason = attrcall_attribute_violation(self.name)
+            if reason is not None:
+                raise ValueError(f"Blocked attrcall: {reason}")
             method = boundary.read(x, self.name)
             return boundary.hold(
                 method(*(self.args + args), **self.kwds), f"attrcall({self.name!r})"
@@ -263,6 +269,10 @@ def _guarded_update_wrapper(
 # `copy`'s own rebuilding of an object from its `__reduce__`, for the guarded
 # one to call.
 _RECONSTRUCT = copy._reconstruct  # type: ignore[attr-defined]
+# A class's own MRO and namespace, read through `type`: a metaclass of caller
+# code's can answer them otherwise.
+_CLASS_MRO = type.__dict__["__mro__"].__get__
+_CLASS_DICT = type.__dict__["__dict__"].__get__
 
 
 def _guarded_reconstruct(
@@ -279,11 +289,24 @@ def _guarded_reconstruct(
     """
     if state is None:
         return _RECONSTRUCT(x, memo, func, args, state, *rest, **kwds)
-    # copy's own test for a slot state is `isinstance(state, tuple)`, and it
-    # reads the slots with `.items()`: so only an exact tuple whose slots are
-    # None or an exact dict of plain names passes (review of #376)
-    slots = state[1] if isinstance(state, tuple) and len(state) == 2 else None
-    if isinstance(state, tuple) and len(state) == 2 and not (
+    paired = isinstance(state, tuple) and len(state) == 2
+    # No dict in a state names `__class__`, or anything but a plain name: an
+    # inherited `__setstate__` may set each key as an attribute (review of
+    # ec9e1aa).
+    for part in (state if paired else (state,)):
+        if isinstance(part, dict) and any(type(key) is not str or key == "__class__"
+                                          for key in dict.keys(part)):
+            raise SecurityViolation(
+                "A copy's state names no class: it would change what the object is."
+            )
+    # Without `__setstate__` (looked up as copy does, on the object's class),
+    # copy reads a pair as `(dict, slots)` and sets each slot: its own test is
+    # `isinstance(state, tuple)` and it reads the slots with `.items()`, so only
+    # an exact tuple whose slots are None or an exact dict of plain names
+    # passes (review of #376). With one, the state is that method's.
+    slots = state[1] if paired else None
+    has_setstate = any("__setstate__" in _CLASS_DICT(klass) for klass in _CLASS_MRO(type(x)))
+    if paired and not has_setstate and not (
         type(state) is tuple
         and (slots is None or (type(slots) is dict and all(
             type(key) is str and not key.startswith("__") for key in slots)))
@@ -952,6 +975,9 @@ def _restricted_builtins() -> dict[str, Any]:
     # `hasattr` reads an attribute by a runtime string, and a GAP object
     # evaluates that string as GAP code (item 112).
     offered["hasattr"] = boundary.guarded_hasattr
+    # Records each class caller code's class statements make: what may take
+    # attributes is what caller code is shown to have made (item 131).
+    offered["__build_class__"] = arguments.build_class
     # The runtime boundary's guards, under names no caller can spell. Every tree
     # this worker compiles calls them -- the session namespace's code, and a tool
     # fragment through `_guarded_sage_eval` -- and both run with these builtins.

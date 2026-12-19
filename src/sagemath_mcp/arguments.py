@@ -129,12 +129,17 @@ CYCLOTOMIC = Grammar(
 NUMBER_LIST = Grammar("a list of numbers", re.compile(r"[0-9,\[\] \-/]*"), names=frozenset())
 
 
+def _defined_here(cls: type) -> bool:
+    """Is *cls* a class caller code defined, or derived from one of Sage's?"""
+    return any(getattr(each, "__module__", "") == "__main__" for each in cls.__mro__)
+
+
 def _refuse_caller_objects(where: str, value: object) -> None:
     """A value of a class caller code defined (or derived) chooses its text
     each time it is asked: once for the check, again when Sage writes it into
     the interpreter's source (review of #372). Its text is judged only for
     the values of Python's and Sage's own classes."""
-    if any(getattr(each, "__module__", "") == "__main__" for each in type(value).__mro__):
+    if _defined_here(type(value)):
         raise SecurityViolation(
             f"{where} is not offered as an object of a class defined here: SageMath writes "
             "its text into the source another interpreter runs. Give a number, a string or "
@@ -177,16 +182,21 @@ def check_variable_or_function(where: str, value: object) -> None:
         check_identifier(where, value)
 
 
-def _each(value: object) -> Iterable[object]:
+def _each(where: str, value: object) -> Iterable[object]:
+    """The items of a list or tuple, nested ones flattened. Each item is
+    judged, but Sage may write `str()` of the list itself, so a list of a
+    class caller code derived, whose `__repr__` is its own, is refused
+    before its items are read (review of #373)."""
     if isinstance(value, (list, tuple)):
+        _refuse_caller_objects(where, value)
         for item in value:
-            yield from _each(item)
+            yield from _each(where, item)
     else:
         yield value
 
 
 def check_numbers(where: str, value: object) -> None:
-    for item in _each(value):
+    for item in _each(where, value):
         check_text(where, item, NUMBER)
 
 
@@ -212,7 +222,7 @@ def _desolve(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
 def _desolve_laplace(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
     # desolve_laplace(de, dvar, ics=None, ivar=None)
     dvar = _argument(args, kwds, 1, "dvar")
-    for item in _each(dvar):
+    for item in _each("The dependent variable", dvar):
         check_variable_or_function("The dependent variable", item)
     _desolve(args, kwds)
 
@@ -337,7 +347,7 @@ def _dokchitser_coefficients(
         if isinstance(value, str):
             check_text("An L-series coefficient", value, EXPRESSION)
         elif isinstance(value, (list, tuple)):  # each written into gp (final review of #372)
-            for item in _each(value):
+            for item in _each("An L-series coefficient", value):
                 check_text("An L-series coefficient", item, NUMBER)
 
 
@@ -360,7 +370,8 @@ def _expression_variable(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
 
 
 def _expression_dontfactor(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
-    for item in _each(_argument(args, kwds, 0, "dontfactor") or []):
+    for item in _each("A variable not to factor over",
+                      _argument(args, kwds, 0, "dontfactor") or []):
         check_identifier("A variable not to factor over", item)
 
 
@@ -378,7 +389,7 @@ def _expression_arguments(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
     # taylor(*args), nintegral(x, a, b, ...): a string argument goes to Maxima as
     # text, and there it is a variable or a number (review of #372)
     for value in (*args, *kwds.values()):
-        for item in _each(value):
+        for item in _each("An argument", value):
             if isinstance(item, str):
                 check_text("An argument", item, NUMBER)
 
@@ -409,17 +420,30 @@ _METHOD_RULES: dict[tuple[str, str], dict[str, _Rule]] = {
 _GUARDED_METHODS = frozenset(name for rules in _METHOD_RULES.values() for name in rules)
 
 
-# Classes whose private attributes caller code may not read: a Dokchitser
-# L-series' `_gp_eval` runs its argument as a gp program, and its
-# `_gp_call_inst` and `_gp_set_inst` paste theirs into one (review of #372).
+# Classes whose private attributes caller code may neither read nor write: a
+# Dokchitser L-series' `_gp_eval` runs its argument as a gp program, its
+# `_gp_call_inst` and `_gp_set_inst` paste theirs into one (review of #372),
+# and a copy replays the arguments `init_coeffs` stored in
+# `_Dokchitser__init`, `pari_precode` among them (review of #373).
 _PRIVATE_WITHHELD = frozenset({("sage.lfunctions.dokchitser", "Dokchitser")})
+
+
+def behind_super(value: Any) -> Any:
+    """What a read through `super()` is a read of: the object the proxy is
+    bound to, or its class. `super(E, e).factor` was Sage's own method, past
+    the rules looked up by `type(super(...))` (review of #373)."""
+    if isinstance(value, super):
+        proxy: Any = value  # typeshed's `super` declares neither attribute
+        return proxy.__thisclass__ if proxy.__self__ is None else proxy.__self__
+    return value
 
 
 def guard_method(value: Any, name: str, method: Any) -> Any:
     """*method*, read as `value.name` by caller code, guarded if it writes its
     arguments into another interpreter's source."""
+    value = behind_super(value)
     if name.startswith("_"):
-        _refuse_private(value, name)
+        refuse_private(value, name)
         return method
     if name not in _GUARDED_METHODS:
         return method
@@ -432,14 +456,18 @@ def guard_method(value: Any, name: str, method: Any) -> Any:
     return method
 
 
-def _refuse_private(value: Any, name: str) -> None:
+def refuse_private(value: Any, name: str) -> None:
+    """Refuse `value.name`, read or written, if *name* is private to a class
+    in `_PRIVATE_WITHHELD`."""
+    value = behind_super(value)
     cls = value if isinstance(value, type) else type(value)
     for each in cls.__mro__:
         if (getattr(each, "__module__", ""), getattr(each, "__qualname__", "")) in \
                 _PRIVATE_WITHHELD:
             raise SecurityViolation(
-                f"{each.__qualname__}.{name} is not offered: its private methods send text "
-                "to another interpreter as it is. Its public methods are offered"
+                f"{each.__qualname__}.{name} is not offered: its private attributes hold "
+                "and send text to another interpreter as it is. Its public methods are "
+                "offered"
             )
 
 
@@ -554,13 +582,16 @@ def _dokchitser_number(*raw: tuple[int, str]) -> _Wrap:
 
     def wrap(original: Callable[..., Any]) -> Callable[..., Any]:
         def method(self: Any, *args: Any, **kwds: Any) -> Any:
+            # every string, a bare name too: gp calls `quit` or `input` with no
+            # parentheses (review of #373); a name the grammar admits passes,
+            # `taylor_series`' `var='z'` among them
             for value in (*args, *kwds.values()):
-                if isinstance(value, str) and not value.isidentifier():
+                if isinstance(value, str):
                     check_text("An L-series argument", value, NUMBER)
             for index, name in raw:
                 value = _argument(args, kwds, index, name)
                 if value is not None and not isinstance(value, str):
-                    for item in _each(value):
+                    for item in _each("An L-series argument", value):
                         check_text("An L-series argument", item, NUMBER)
             return original(self, *args, **kwds)
 
@@ -598,11 +629,19 @@ def _dokchitser_gp(original: Callable[..., Any]) -> Callable[..., Any]:
     """Caller code may assign an L-series' public attributes, and a copy
     starts a gp of its own from them (final review of #372): they are checked
     where gp is given them. Sage's own are numbers, lists of numbers and
-    `'automatic'`."""
+    `'automatic'`. Every gp call an L-series makes goes through gp(), so an
+    L-series of a class caller code derived is refused here too."""
 
     def gp(self: Any) -> Any:
+        if _defined_here(type(self)):
+            # its methods and properties are the caller's, and read twice: once
+            # here, again when gp() writes them (review of #373)
+            raise SecurityViolation(
+                "An L-series of a class defined here is not offered: its gp process "
+                "would run what that class's attributes say. Use SageMath's own L-series"
+            )
         for name in _DOKCHITSER_PARAMETERS:
-            for item in _each(getattr(self, name, None)):
+            for item in _each("An L-series parameter", getattr(self, name, None)):
                 if item is not None:
                     check_text("An L-series parameter", item, NUMBER)
         return original(self)

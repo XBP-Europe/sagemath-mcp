@@ -225,13 +225,17 @@ def _guarded_update_wrapper(
     Sage's own. A module as *wrapped* put the module's namespace on an object
     the caller owns, and `updated=('__globals__',)` merged a Sage module's
     globals, real `__builtins__` included, into the session namespace (first
-    review of #364).
+    review of #364). Nor onto or from an object whose private attributes are
+    withheld: merging `__dict__` set what a Dokchitser copy replays, past the
+    refusal of a store (review of #373).
     """
     if boundary.is_module(wrapped) or boundary.is_module(wrapper):
         raise SecurityViolation(
             "A wrapper cannot copy attributes from or onto a module: that copies the "
             "module's names. Wrap the function you are decorating."
         )
+    arguments.refuse_private(wrapper, "__dict__")
+    arguments.refuse_private(wrapped, "__dict__")
     updated = tuple(updated)
     if any(name != "__dict__" for name in updated):
         raise SecurityViolation(

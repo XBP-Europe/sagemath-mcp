@@ -335,6 +335,51 @@ def test_stores_and_deletes_reach_but_do_not_hold() -> None:
         _run("h.v = 1", h=Gen())
 
 
+class Dokchitser:
+    """Sage's Dokchitser L-series, as the boundary matches it: by module and name."""
+
+    def set_coeff_growth(self, coefgrow: object) -> str:
+        return f"growth {coefgrow}"
+
+    def _gp_eval(self, s: object) -> str:
+        raise AssertionError("ran")
+
+
+Dokchitser.__module__ = "sage.lfunctions.dokchitser"
+
+
+def test_a_private_attribute_of_a_withheld_class_is_neither_written_nor_deleted() -> None:
+    """Review of #373: a copy of an L-series replays the arguments stored in
+    `_Dokchitser__init`, `pari_precode` among them."""
+    for code in ("L._Dokchitser__init = ('1', 1)", "del L._x", "L._gp_eval += 1",
+                 "hasattr(L, '_Dokchitser__init')", "type(L)._template = 'path'"):
+        with pytest.raises(SecurityViolation, match="private attributes"):
+            _run(code, L=Dokchitser())
+    assert _run("L.conductor = 1", L=Dokchitser())["L"].conductor == 1  # public: checked by gp()
+
+
+def test_a_read_through_super_is_judged_on_its_object() -> None:
+    """Review of #373: `super(E, e).factor` was Sage's own method, unguarded,
+    because the rules were looked up on `type(super(...))`."""
+    derived = type("Derived", (Dokchitser,), {})
+    instance = derived()
+    behind = super(derived, instance)
+    with pytest.raises(SecurityViolation, match="A coefficient growth"):
+        boundary.attribute(behind, "set_coeff_growth")("2;b")
+    assert boundary.attribute(behind, "set_coeff_growth")("2*n") == "growth 2*n"
+    with pytest.raises(SecurityViolation, match="private attributes"):
+        boundary.read(behind, "_gp_eval")
+    # and the symbolic ring's own rules through it, and format fields
+    ring = type("Ring", (SymbolicRing,), {})
+    with pytest.raises(SecurityViolation, match="must be an identifier"):
+        boundary.attribute(super(ring, ring()), "symbol")("a;b")
+    with pytest.raises(SecurityViolation, match="must be an identifier"):
+        boundary.attribute(super(ring, ring), "symbol")(ring(), "a;b")
+    text = type("Text", (str,), {})
+    with pytest.raises(SecurityViolation):
+        boundary.attribute(super(text, text("{0.real}")), "format")(1)
+
+
 def test_format_is_checked_where_it_is_read() -> None:
     assert _run("s = '{0}-{1[0]}'.format(1, [2])")["s"] == "1-2"
     with pytest.raises(SecurityViolation):

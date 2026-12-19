@@ -1858,6 +1858,31 @@ _PASTED_ARGUMENTS = {
         "An L-series parameter written as '1;b'",
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.check_functional_equation(function('f')(2))":
         "An L-series argument written as 'f(2)'",
+    # review of #373: the arguments a copy replays, stored or merged into an
+    # L-series' private attributes; a list whose text its class chooses; a bare
+    # name gp would call; and the methods a read through super() returned
+    "L = ModularForms(1, 12).0.symsquare_lseries(); "
+    "L._Dokchitser__init = ('1', 1, None, '1', 0, 40); copy(L)":
+        "Dokchitser._Dokchitser__init is not offered",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass O:\n    pass\n"
+    "o = O(); o._Dokchitser__init = ('1', 1, None, '1', 0, 40); sage_wraps(o)(L); copy(L)":
+        "Dokchitser.__dict__ is not offered",
+    "class P(list):\n    def __repr__(self):\n        return '[0, 0.5];b'\n"
+    "y = function('y')(x); desolve_rk4(diff(y, x) + y - 1, y, ics=P([0, 0.5]), end_points=1)":
+        "class defined here",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass P(list):\n"
+    "    def __repr__(self):\n        return '[0];b'\nL.gammaV = P([0, 1]); copy(L)":
+        "class defined here",
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.check_functional_equation('default')":
+        "it names `default`",
+    "class E(Expression):\n    pass\nsuper(E, E(SR, x^2 - 1)).factor(dontfactor=['x;b'])":
+        "A variable not to factor over",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass M(type(L)):\n"
+    "    def probe(self):\n        return super()._gp_eval('1')\nM(1, [0], 1, 1).probe()":
+        "Dokchitser._gp_eval is not offered",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass M(type(L)):\n    pass\n"
+    "M(1, [0], 1, 1).num_coeffs()":
+        "An L-series of a class defined here is not offered",
 }
 
 
@@ -1951,6 +1976,13 @@ async def test_arguments_written_as_source_still_work():
         # gp sees it (review of #373)
         "ModularForms(1, 12).0.symsquare_lseries()(zeta(3)).real().n(20)": "-11.266",
         "ModularForms(1, 12).0.symsquare_lseries()(AA(2).sqrt()).real().n(20)": "-10.055",
+        # a name the grammar admits still names a series' variable, a method
+        # read through super() still works, and so does decorating a function
+        # (review of #373)
+        "ModularForms(1, 12).0.symsquare_lseries().taylor_series(13, 2, var='w')"
+        ".parent().variable_name()": "'w'",
+        "class E(Expression):\n    pass\nsuper(E, E(SR, x^2 - 1)).factor()": "(x + 1)*(x - 1)",
+        "def f(a):\n    return a\n@sage_wraps(f)\ndef g(a):\n    return f(a) + 1\ng(1)": "2",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

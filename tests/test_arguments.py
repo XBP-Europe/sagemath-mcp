@@ -104,6 +104,27 @@ def test_objects_of_classes_defined_here_are_refused_before_their_text() -> None
     arguments._whole("lim1", True)
 
 
+class _Listed(list):
+    """A list caller code derived, whose text is its own (`__module__` is set
+    below, as caller code's classes have it)."""
+
+    def __repr__(self) -> str:
+        return "[0];b"
+
+
+_Listed.__module__ = "__main__"
+
+
+def test_a_list_of_a_class_defined_here_is_refused_before_its_items() -> None:
+    """Review of #373: each item was judged, and Sage wrote `str()` of the
+    list, which its class chose."""
+    with pytest.raises(SecurityViolation, match="An initial condition is not offered"):
+        arguments.check_numbers("An initial condition", _Listed([0, 1]))
+    with pytest.raises(SecurityViolation, match="class defined here"):
+        arguments.check_numbers("A bound", [0, (_Listed([1]),)])  # nested, too
+    arguments.check_numbers("An initial condition", [0, (1, 2)])  # Python's own lists pass
+
+
 def test_the_checks_name_the_argument_and_the_text() -> None:
     arguments.check_text("A bound", 1, arguments.NUMBER)
     with pytest.raises(SecurityViolation, match=r"A bound written as '0;b'.*a number\. Hint"):
@@ -244,6 +265,23 @@ def test_methods_read_by_caller_code_check_their_arguments() -> None:
         with pytest.raises(SecurityViolation):
             arguments.guard_method(_Dokchitser, name, original)
     assert arguments.guard_method(object(), "_private", original) is original
+    # read through super(), a method is judged on the object behind it: the
+    # rules were looked up by `type(super(...))` (review of #373)
+    derived = type("Derived", (_Dokchitser,), {})
+    instance = derived()
+    with pytest.raises(SecurityViolation):
+        arguments.guard_method(super(derived, instance), "set_coeff_growth", original)("2;b")
+    with pytest.raises(SecurityViolation, match=r"Dokchitser\._gp_eval is not offered"):
+        arguments.guard_method(super(derived, instance), "_gp_eval", original)
+    unbound_read = arguments.guard_method(super(derived, derived), "set_coeff_growth", original)
+    with pytest.raises(SecurityViolation):
+        unbound_read(instance, "2;b")
+    assert arguments.behind_super(super(derived)) is derived  # an unbound super: its class
+    assert arguments.behind_super(instance) is instance
+    # written, as read: a copy replays what `_Dokchitser__init` holds
+    with pytest.raises(SecurityViolation, match="private attributes"):
+        arguments.refuse_private(L, "_Dokchitser__init")
+    arguments.refuse_private(object(), "_Dokchitser__init")
     for name in ("cost", "num_coeffs"):  # `cflength(T)` in gp
         assert arguments.guard_method(L, name, original)(2) == "ran"
         assert arguments.guard_method(L, name, original)() == "ran"
@@ -356,6 +394,12 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     assert dok.__call__(L, 2) == "__call__" and dok.taylor_series(L, 0, 3, "z") == "taylor_series"
     with pytest.raises(SecurityViolation, match="An L-series argument"):
         dok.derivative(L, "1;b")
+    # a bare name too: gp calls `quit` with no parentheses (review of #373)
+    for name in ("quit", "input", "read"):
+        with pytest.raises(SecurityViolation, match=f"names `{name}`"):
+            dok.check_functional_equation(L, name)
+    with pytest.raises(SecurityViolation, match="names `quit`"):
+        dok.taylor_series(L, 0, 3, var="quit")
     # final review of #372: any value Sage writes into gp as its text, not
     # only strings; the point itself becomes a complex number first, so a
     # symbolic point (`L(zeta(3))`) stays offered (review of #373)
@@ -395,6 +439,15 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
         dok.gp(L)
     L.conductor, L.poles = 1, [None]
     assert dok.gp(L) == "gp"  # nothing given is nothing written
+    # a list whose text its class chooses (review of #373)
+    L.gammaV = _Listed([0, 1])
+    with pytest.raises(SecurityViolation, match="An L-series parameter is not offered"):
+        dok.gp(L)
+    # an L-series of a class caller code derived: its attributes are its own,
+    # read once here and again by gp() (review of #373)
+    derived = type("M", (dok,), {"__module__": "__main__"})
+    with pytest.raises(SecurityViolation, match="An L-series of a class defined here"):
+        dok.gp(derived())
 
 
 def test_install_skips_what_this_runtime_lacks(monkeypatch) -> None:

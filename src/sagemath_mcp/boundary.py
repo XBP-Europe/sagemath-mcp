@@ -68,7 +68,7 @@ import types
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
-from .arguments import guard_method
+from .arguments import behind_super, guard_method, refuse_private
 from .conversions import check_name
 from .policy import SecurityViolation
 from .scrub_catalog import DANGEROUS_SAGE_MODULES
@@ -648,7 +648,12 @@ class HeldRoutine:
 
 
 def reach(value: Any, attribute: str) -> Any:
-    """An object whose attribute caller code reads: refused if it is an interpreter's."""
+    """An object whose attribute caller code reads, writes or deletes: refused
+    if it is an interpreter's. Also every store: a private attribute of a
+    class whose private attributes are withheld is refused here, since a
+    Dokchitser copy replays what `_Dokchitser__init` holds (review of #373)."""
+    if attribute.startswith("_"):
+        refuse_private(value, attribute)
     verdict = _verdict(value)
     # A module in hand is one caller code is offered, or the server's own import.
     if verdict is _CLEAN or verdict is _CONTAINER or verdict is _ROUTINE or verdict is _MODULE:
@@ -749,36 +754,39 @@ def _named_symbol(method: Any, unbound: bool) -> Callable[..., Any]:
     return symbol
 
 
-def _symbolic_ring_read(value: Any, name: str) -> Any:
+def _symbolic_ring_read(value: Any, subject: Any, name: str) -> Any:
     if name == "_force_pyobject":
         raise SecurityViolation(
             "SR._force_pyobject is not offered: it wraps any Python object, whose text "
             "SageMath would write into the source it sends another interpreter. "
             "SR(value) converts a number or a Sage object"
         )
-    return _named_symbol(getattr(value, name), isinstance(value, type))
+    return _named_symbol(getattr(value, name), isinstance(subject, type))
 
 
 def _read(value: Any, name: str) -> Any:
-    if name in _SYMBOLIC_RING_READS and _is_symbolic_ring(value):
-        return _symbolic_ring_read(value, name)
-    verdict = _verdict_of(type(value))
+    # Read through `super()`, an attribute is judged as one read off the object
+    # the proxy is bound to (review of #373).
+    subject = behind_super(value)
+    if name in _SYMBOLIC_RING_READS and _is_symbolic_ring(subject):
+        return _symbolic_ring_read(value, subject, name)
+    verdict = _verdict_of(type(subject))
     if verdict is None:
-        verdict = _classify(type(value))
+        verdict = _classify(type(subject))
     if not (verdict is _CLEAN or verdict is _ROUTINE or verdict is _CONTAINER
             or verdict is _MODULE):
-        reach(value, name)
+        reach(subject, name)
     if name in _FORMAT_METHODS:
-        _refuse_format(value, name)
+        _refuse_format(subject, name)
     result = getattr(value, name)
     if verdict is _MODULE or verdict is _LAZY:
-        _refuse_imported(value, verdict, name, result)
+        _refuse_imported(subject, verdict, name, result)
         # read through a lazy-import proxy, a method is the target's (review
         # of #372)
-        return result if verdict is _MODULE else guard_method(_resolved(value), name, result)
+        return result if verdict is _MODULE else guard_method(_resolved(subject), name, result)
     # Item 129: a method that writes its arguments into another interpreter's
     # source, read by caller code, checks them first.
-    return guard_method(value, name, result)
+    return guard_method(subject, name, result)
 
 
 def read(value: Any, name: str) -> Any:

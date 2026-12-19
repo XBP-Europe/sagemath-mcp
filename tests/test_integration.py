@@ -1949,7 +1949,7 @@ _PASTED_ARGUMENTS = {
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
     "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
-    "copy(copy(C(1, [0], 1, 1)))": "names no class",
+    "copy(copy(C(1, [0], 1, 1)))": "sets no class",
     # review of #376: a class whose metaclasses answer `__flags__` with a
     # property, and a plain list holding caller code's object
     "MM = type('MM', (type,), {'__flags__': property(lambda c: int(256))})\n"
@@ -1971,7 +1971,7 @@ _PASTED_ARGUMENTS = {
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass T(tuple):\n    pass\n"
     "class C(type(L)):\n    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "T(({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)})))\n"
-    "copy(C(1, [0], 1, 1))": "names no class",
+    "copy(C(1, [0], 1, 1))": "is a plain tuple",
     # the review of ec9e1aa: the worker's own classes say `__main__` (it runs
     # as `-m`), and a function's printer chose its expressions' text
     "a = attrcall('n'); a.name = 'numerator'": "on an object of",
@@ -2133,6 +2133,24 @@ async def test_arguments_written_as_source_still_work():
         # attributes (review of a8ed7b6)
         "class Model:\n    solver = solve\n    def __init__(self, eqs):\n"
         "        self.eqs = eqs\nModel([x == 1]).eqs": "[x == 1]",
+        # the state a deep copy applies is its own deep copy of the state, made
+        # by the state's `__deepcopy__` after the object is built (review of
+        # bd25b3d): nothing caller code kept became a Dokchitser
+        "L = ModularForms(1, 12).0.symsquare_lseries()\nstash = []\nclass Q:\n"
+        "    def __deepcopy__(self, memo):\n        stash.extend(memo.values())\n"
+        "        return ({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, "
+        "{'__class__': type(L)})\n"
+        "class C(type(L)):\n    def __reduce__(self):\n        return (C, (1, [0], 1, 1), Q())\n"
+        "try:\n    deepcopy(C(1, [0], 1, 1))\nexcept ValueError:\n    pass\n"
+        "any(type(v) is type(L) for v in stash)": "False",
+        # and caller code that edits the state after it was checked, as copy
+        # calls the reduce function (review of 96a852c): copy applies a copy
+        "L = ModularForms(1, 12).0.symsquare_lseries()\nS = {}\nstash = []\n"
+        "class C(type(L)):\n    def __reduce__(self):\n        return (f, (), (None, S))\n"
+        "def f():\n    S['__cla' + 'ss__'] = type(L)\n    made = C(1, [0], 1, 1)\n"
+        "    stash.append(made)\n    return made\n"
+        "try:\n    copy(C(1, [0], 1, 1))\nexcept ValueError:\n    pass\n"
+        "any(type(v) is type(L) for v in stash)": "False",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

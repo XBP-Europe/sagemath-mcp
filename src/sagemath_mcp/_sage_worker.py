@@ -299,6 +299,63 @@ def _sets_state_itself(cls: type) -> bool:
     return False
 
 
+def _plain_names(part: dict[Any, Any], slots: bool = False) -> dict[str, Any]:
+    """A fresh, exact copy of a state dict (of any dict class, read through
+    `dict.items`, never a subclass's own methods) whose keys are plain names,
+    none of them `__class__` (an inherited `__setstate__` may set each key,
+    ec9e1aa) and, for slots, none special: copy sets each slot with
+    `setattr`."""
+    items = list(dict.items(part))
+    for key, _ in items:
+        if type(key) is not str or key == "__class__" or (slots and key.startswith("__")):
+            raise SecurityViolation(
+                "A copy's state sets no class or special attribute: it would change what "
+                "the object is."
+            )
+    return dict(items)
+
+
+def _settled_state(state: Any, cls: type) -> Any:
+    """The state `copy` may apply to an object of *cls*: checked, and copied,
+    so that caller code holding the original cannot change it before it is
+    applied (`func(*args)`, or a `__getattr__` that `hasattr(y,
+    '__setstate__')` reaches, runs in between: review of 96a852c).
+
+    Without an own `__setstate__`, copy reads any tuple of length two as
+    `(dict, slots)` and sets each slot: only an exact tuple of dicts (or
+    None) passes, its dicts copied, a tuple subclass (whose length is its own
+    to report) not at all. With one, the state is that method's: its dicts
+    are checked and copied the same way (review of 8942333), and a tuple
+    subclass holding a dict, which cannot be copied as its own class, is
+    refused."""
+    own = _sets_state_itself(cls)
+    if isinstance(state, tuple) and type(state) is not tuple:
+        if own and not any(isinstance(part, dict) for part in tuple(tuple.__iter__(state))):
+            return state
+        raise SecurityViolation(
+            "A copy's state is a plain tuple: copy reads one of another class by its own "
+            "answers to len() and iteration."
+        )
+    if isinstance(state, dict):
+        return _plain_names(state)
+    if type(state) is tuple and len(state) == 2:
+        first, second = state
+        if own:
+            return tuple(_plain_names(part) if isinstance(part, dict) else part
+                         for part in (first, second))
+        if not (first is None or isinstance(first, dict)) or not (
+                second is None or isinstance(second, dict)):
+            raise SecurityViolation(
+                "A copy's slot state sets no special attribute: it would change what the "
+                "object is."
+            )
+        return (None if first is None else _plain_names(first),
+                None if second is None else _plain_names(second, slots=True))
+    # anything else copy hands to `__setstate__`, or merges into the object's
+    # own dict, which changes no class
+    return state
+
+
 def _guarded_reconstruct(
     x: Any, memo: Any, func: Any, args: Any, state: Any = None, *rest: Any, **kwds: Any
 ) -> Any:
@@ -313,34 +370,18 @@ def _guarded_reconstruct(
     """
     if state is None:
         return _RECONSTRUCT(x, memo, func, args, state, *rest, **kwds)
-    paired = isinstance(state, tuple) and len(state) == 2
-    # No dict in a state names `__class__`, or anything but a plain name: an
-    # inherited `__setstate__` may set each key as an attribute (review of
-    # ec9e1aa).
-    for part in (state if paired else (state,)):
-        if isinstance(part, dict) and any(type(key) is not str or key == "__class__"
-                                          for key in dict.keys(part)):
-            raise SecurityViolation(
-                "A copy's state names no class: it would change what the object is."
-            )
-    # Without `__setstate__` (looked up as copy does, on the object's class),
-    # copy reads a pair as `(dict, slots)` and sets each slot: its own test is
-    # `isinstance(state, tuple)` and it reads the slots with `.items()`, so only
-    # an exact tuple whose slots are None or an exact dict of plain names
-    # passes (review of #376). With one, the state is that method's.
-    slots = state[1] if paired else None
-    if paired and not _sets_state_itself(type(x)) and not (
-        type(state) is tuple
-        and (slots is None or (type(slots) is dict and all(
-            type(key) is str and not key.startswith("__") for key in slots)))
-    ):
-        # `setattr(y, '__class__', ...)`, refused before anything is built: a
-        # deep copy keeps what it built in a memo the caller may own (review
-        # of #376)
-        raise SecurityViolation(
-            "A copy's slot state sets no special attribute: it would change what the "
-            "object is."
-        )
+    settled = _settled_state(state, type(x))
+    # A deep copy applies a deep copy of the state, made after the object is
+    # built, by whatever `__deepcopy__` its parts have: what it applies is
+    # settled as the state given was (review of bd25b3d), and copied again so
+    # what the deep copy left in its memo is not it (review of 96a852c).
+    copier = kwds.pop("deepcopy", copy.deepcopy)
+
+    def checked_copy(value: Any, *more: Any) -> Any:
+        copied = copier(value, *more)
+        return _settled_state(copied, type(x)) if value is settled else copied
+
+    kwds["deepcopy"] = checked_copy
 
     def build(*given: Any) -> Any:
         built = func(*given)
@@ -352,7 +393,7 @@ def _guarded_reconstruct(
             )
         return built
 
-    rebuilt = _RECONSTRUCT(x, memo, build, args, state, *rest, **kwds)
+    rebuilt = _RECONSTRUCT(x, memo, build, args, settled, *rest, **kwds)
     if type(rebuilt) is not type(x):
         # a state that changed the class all the same (review of #375); what
         # was built leaves the memo with the refusal

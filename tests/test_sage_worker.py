@@ -644,7 +644,7 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
             return (Swapping, (), ({"planted": 1}, {"__class__": Other}))
 
     for copier in (copy.copy, copy.deepcopy):
-        with pytest.raises(SecurityViolation, match="names no class"):
+        with pytest.raises(SecurityViolation, match="sets no class"):
             copier(Swapping())  # refused before anything is built (review of #376)
 
     class Pair(tuple):
@@ -653,13 +653,19 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
     class Slots(dict):
         pass
 
-    for odd in (Pair(({"planted": 1}, {"z": 1})), ({"planted": 1}, Slots(z=1))):
-        class Shaped:
-            def __reduce__(self, state=odd):  # copy's own tests are looser
-                return (Shaped, (), state)
+    class Shaped:
+        def __reduce__(self):  # copy's own test for a pair is looser
+            return (Shaped, (), Pair(({"planted": 1}, {"z": 1})))
 
-        with pytest.raises(SecurityViolation, match="sets no special attribute"):
-            copy.copy(Shaped())
+    with pytest.raises(SecurityViolation, match="is a plain tuple"):
+        copy.copy(Shaped())
+    # slots of a dict subclass are copied into an exact dict before copy reads them
+    Shaped.__reduce__ = lambda self: (Shaped, (), ({"planted": 1}, Slots(z=1)))  # type: ignore
+    assert copy.copy(Shaped()).z == 1
+    # slots that are no dict at all, which copy would read with `.items()`
+    Shaped.__reduce__ = lambda self: (Shaped, (), ({}, [("z", 1)]))  # type: ignore
+    with pytest.raises(SecurityViolation, match="sets no special attribute"):
+        copy.copy(Shaped())
 
     class Slotted:
         __slots__ = ("z",)
@@ -709,8 +715,114 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
             return (Posed, (), ({}, {"__weakref__": 1}))
 
     for odd in (Hidden, space["Answering"], Posed):
-        with pytest.raises(SecurityViolation, match="sets no special attribute"):
+        with pytest.raises(SecurityViolation, match="special attribute"):
             copy.copy(odd())
+
+    # a deep copy applies a deep copy of the state, which the state's own
+    # `__deepcopy__` makes after the object is built (review of bd25b3d)
+    stash: list[object] = []
+
+    class Q:
+        def __deepcopy__(self, memo):
+            stash.extend(memo.values())
+            return ({"planted": 1}, {"__class__": Other})
+
+    class Deep:
+        def __reduce__(self):
+            return (Deep, (), Q())
+
+    with pytest.raises(SecurityViolation, match="sets no class"):
+        copy.deepcopy(Deep())
+    assert not any(type(kept) is Other for kept in stash)  # nothing changed its class
+
+    class Plain:
+        def __init__(self):
+            self.v = [1]
+
+    assert copy.deepcopy(Plain()).v == [1]  # a state that passes is applied as before
+
+    # caller code that runs between the check and copy's use of the state
+    # (review of 96a852c): what copy applies is a copy it never held
+    kept: dict[str, object] = {}
+
+    class Editing:
+        def __reduce__(self):
+            return (Editing, (), Kept())
+
+        def __getattr__(self, name):  # reached by copy's `hasattr(y, '__setstate__')`
+            if name == "__setstate__":
+                kept["__class__"] = Other
+                stash.append(self)
+            raise AttributeError(name)
+
+    class Kept:
+        def __deepcopy__(self, memo):
+            return ({}, kept)
+
+    copy.deepcopy(Editing())
+    assert not any(type(held) is Other for held in stash)
+
+    class Lying(tuple):
+        calls = 0
+
+        def __len__(self):
+            Lying.calls += 1
+            return 3 if Lying.calls == 1 else 2
+
+    class Lied:
+        def __deepcopy__(self, memo):
+            return Lying(({}, {"__class__": Other}))
+
+    class Told:
+        def __reduce__(self):
+            return (Told, (), Lied())
+
+    with pytest.raises(SecurityViolation, match="is a plain tuple"):
+        copy.deepcopy(Told())
+
+    shared: dict[str, object] = {}
+
+    class Built:
+        pass
+
+    def making():  # copy calls it after the state was checked
+        shared["__class__"] = Other
+        made = Built()
+        stash.append(made)
+        return made
+
+    Built.__reduce__ = lambda self: (making, (), (None, shared))  # type: ignore[method-assign]
+    assert type(copy.copy(Built())) is Built
+    assert not any(type(held) is Other for held in stash)
+
+    # with an own `__setstate__`, a pair is that method's, its dicts copied
+    class Owning:
+        def __reduce__(self):
+            return (Owning, (), ({"v": 1}, [2]))
+
+        def __setstate__(self, state):
+            self.state = state
+
+    assert copy.copy(Owning()).state == ({"v": 1}, [2])
+    Owning.__reduce__ = lambda self: (Owning, (), Lying(([1], 2)))  # type: ignore
+    assert copy.copy(Owning()).state == ([1], 2)  # no dict in it: that method's as it is
+
+    # a dict of another class is checked as a dict, on either path, and a tuple
+    # subclass holding one refused for an own `__setstate__` (review of 8942333)
+    class Sub(dict):
+        def keys(self):  # copy and the check read the real items, not this
+            return []
+
+    for given in (Sub(__class__=Other), ({}, Sub(__class__=Other)),
+                  Lying(({}, Sub(v=1)))):
+        Owning.__reduce__ = lambda self, g=given: (Owning, (), g)  # type: ignore
+        with pytest.raises(SecurityViolation, match=r"sets no class|is a plain tuple"):
+            copy.copy(Owning())
+    Owning.__reduce__ = lambda self: (Owning, (), Sub(v=1))  # type: ignore
+    settled = copy.copy(Owning()).state
+    assert type(settled) is dict and settled == {"v": 1}  # an exact copy
+    Built.__reduce__ = lambda self: (Built, (), (None, Sub(z=1)))  # type: ignore
+    assert copy.copy(Built()).z == 1  # slots of a dict subclass, copied first
 
     class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
         def __reduce__(self):
@@ -721,7 +833,7 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
 
     for state_key in ("__class__", 1):
         Inheriting.__reduce__ = lambda self, k=state_key: (Inheriting, (), {k: Other})
-        with pytest.raises(SecurityViolation, match="names no class"):
+        with pytest.raises(SecurityViolation, match="sets no class"):
             copy.copy(Inheriting())
 
     class Turning:

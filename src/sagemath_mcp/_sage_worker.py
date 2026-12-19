@@ -291,12 +291,27 @@ def _sets_state_itself(cls: type) -> bool:
     for klass in mro:
         found = _CLASS_DICT(klass).get("__setstate__")
         if found is not None:
-            # read through `type`, as a metaclass of caller code's can answer
-            # `__flags__` and `__set__` otherwise (review of a8ed7b6)
-            kind = type(found)
-            return bool(_CLASS_FLAGS(kind) & _IMMUTABLE_TYPE) and not any(
-                "__set__" in _CLASS_DICT(each) for each in _CLASS_MRO(kind))
+            return _plain_method(type(found))
     return False
+
+
+# The method kinds whose binding runs no code of anyone's: a function, and
+# C's and Cython's methods. Not a `classmethod` or `staticmethod`: on Python
+# 3.12 a `classmethod` binds through what it wraps, a property of caller
+# code's among them, which can hide the method from copy (review of a8ed7b6).
+_PLAIN_METHODS = (types.FunctionType, types.BuiltinFunctionType,
+                  types.MethodDescriptorType, types.WrapperDescriptorType)
+_CYTHON_METHODS = frozenset({"cython_function_or_method", "fused_cython_function"})
+
+
+def _plain_method(kind: type) -> bool:
+    """Is *kind* a method kind copy finds as it is? By identity, and for
+    Cython's by name on an immutable class, which only C makes (its flags
+    read through `type`, as a metaclass of caller code's can answer them)."""
+    return any(kind is plain for plain in _PLAIN_METHODS) or (
+        bool(_CLASS_FLAGS(kind) & _IMMUTABLE_TYPE)
+        and type.__dict__["__qualname__"].__get__(kind) in _CYTHON_METHODS
+    )
 
 
 def _plain_names(part: dict[Any, Any], slots: bool = False) -> dict[str, Any]:
@@ -313,6 +328,18 @@ def _plain_names(part: dict[Any, Any], slots: bool = False) -> dict[str, Any]:
                 "the object is."
             )
     return dict(items)
+
+
+def _kept_dict(part: dict[Any, Any]) -> dict[Any, Any]:
+    """A state dict for an object's own `__setstate__`: its keys checked as
+    any state's are, and copied in its own class when that class is Python's
+    or Sage's (a `defaultdict`, a `Counter`, an `OrderedDict` keep what makes
+    them so, review of a2336a2); a dict class of caller code's becomes a plain
+    dict, whose methods are nobody's."""
+    plain = _plain_names(part)
+    if type(part) is dict or arguments.caller_made(part):
+        return plain
+    return copy.copy(part)
 
 
 def _settled_state(state: Any, cls: type) -> Any:
@@ -337,11 +364,11 @@ def _settled_state(state: Any, cls: type) -> Any:
             "answers to len() and iteration."
         )
     if isinstance(state, dict):
-        return _plain_names(state)
+        return _kept_dict(state) if own else _plain_names(state)
     if type(state) is tuple and len(state) == 2:
         first, second = state
         if own:
-            return tuple(_plain_names(part) if isinstance(part, dict) else part
+            return tuple(_kept_dict(part) if isinstance(part, dict) else part
                          for part in (first, second))
         if not (first is None or isinstance(first, dict)) or not (
                 second is None or isinstance(second, dict)):

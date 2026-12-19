@@ -8792,7 +8792,14 @@ caller code still holds, and a tuple subclass is refused unless the object's
 own `__setstate__` takes it. A dict of any class is checked and copied as a
 dict, read through `dict.items` rather than its own methods, on either path
 (the first version of that copy looked only at exact dicts, and let a dict
-subclass naming `__class__` through to an own `__setstate__`).
+subclass naming `__class__` through to an own `__setstate__`). For an own
+`__setstate__` a dict of Python's or Sage's own class (`defaultdict`,
+`Counter`, `OrderedDict`) is copied in that class, its keys checked, so a
+copy keeps what made it so; only caller code's dict classes become plain
+dicts. And only a function or a C or Cython method counts as an object's
+own `__setstate__`: on Python 3.12 a `classmethod` binds through what it
+wraps, a property of caller code's among them, which could hide it from
+copy (follow-up, 2026-12-19).
 
 ### How to verify
 

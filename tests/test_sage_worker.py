@@ -824,6 +824,42 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
     Built.__reduce__ = lambda self: (Built, (), (None, Sub(z=1)))  # type: ignore
     assert copy.copy(Built()).z == 1  # slots of a dict subclass, copied first
 
+    # Python's own dict classes keep what makes them so for an own
+    # `__setstate__`, their keys checked as any state's (review of a2336a2)
+    import collections
+
+    for kept in (collections.defaultdict(int, v=1), collections.Counter(v=1),
+                 collections.OrderedDict(v=1)):
+        for given in (kept, (kept, None)):
+            Owning.__reduce__ = lambda self, g=given: (Owning, (), g)  # type: ignore
+            for copier in (copy.copy, copy.deepcopy):
+                state = copier(Owning()).state
+                applied = state if isinstance(state, dict) else state[0]
+                assert type(applied) is type(kept) and applied == kept
+    Owning.__reduce__ = lambda self: (  # type: ignore
+        Owning, (), collections.defaultdict(int, {"__class__": Other}))
+    with pytest.raises(SecurityViolation, match="sets no class"):
+        copy.copy(Owning())
+
+    # a `classmethod` is no method copy finds as it is: on Python 3.12 it binds
+    # through what it wraps (review of a2336a2), so the slot rule holds
+    class Classy:
+        __setstate__ = classmethod(lambda cls, state: None)
+
+        def __reduce__(self):
+            return (Classy, (), ({}, {"__weakref__": 1}))
+
+    with pytest.raises(SecurityViolation, match="special attribute"):
+        copy.copy(Classy())
+
+    class Described:  # a C method copy finds as it is
+        __setstate__ = dict.update
+
+        def __reduce__(self):
+            return (Described, (), {"v": 1})
+
+    assert _sage_worker._sets_state_itself(Described)
+
     class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
         def __reduce__(self):
             return (Inheriting, (), {"__class__": Other})

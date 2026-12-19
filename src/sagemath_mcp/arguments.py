@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import sys
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -129,9 +130,26 @@ CYCLOTOMIC = Grammar(
 NUMBER_LIST = Grammar("a list of numbers", re.compile(r"[0-9,\[\] \-/]*"), names=frozenset())
 
 
+def _bound_where_it_says(cls: Any) -> bool:
+    """Is *cls* the object its module binds under its qualified name?"""
+    home: Any = sys.modules.get(getattr(cls, "__module__", None) or "")
+    for part in str(getattr(cls, "__qualname__", "")).split("."):
+        home = getattr(home, "__dict__", {}).get(part)
+    return home is cls
+
+
 def _defined_here(cls: type) -> bool:
-    """Is *cls* a class caller code defined, or derived from one of Sage's?"""
-    return any(getattr(each, "__module__", "") == "__main__" for each in cls.__mro__)
+    """Is *cls* a class caller code defined or derived, by any route?
+
+    By identity, never by name: `__module__` is a string, and three-argument
+    `type()` takes it from a dict (review of #374). Every class in the MRO,
+    and in the metaclass's, must be the object its module binds under its
+    qualified name; caller code's own namespace is no module's."""
+    meta: type = type(cls)
+    return any(
+        getattr(each, "__module__", "") == "__main__" or not _bound_where_it_says(each)
+        for each in (*cls.__mro__, *meta.__mro__)
+    )
 
 
 def _refuse_caller_objects(where: str, value: object) -> None:
@@ -141,9 +159,9 @@ def _refuse_caller_objects(where: str, value: object) -> None:
     the values of Python's and Sage's own classes."""
     if _defined_here(type(value)):
         raise SecurityViolation(
-            f"{where} is not offered as an object of a class defined here: SageMath writes "
-            "its text into the source another interpreter runs. Give a number, a string or "
-            "a SageMath object"
+            f"{where} is not offered as an object of a class defined here (or built at run "
+            "time): SageMath writes its text into the source another interpreter runs. Give "
+            "a number, a string, a list or a SageMath object"
         )
 
 
@@ -333,6 +351,9 @@ def _dokchitser_coefficients(
     # init_coeffs(v, cutoff=1, w=None, pari_precode='', ...); Sage unpacks a
     # tuple v with no w into all six, once (review of #372)
     v = _argument(args, kwds, 0, "v")
+    if isinstance(v, tuple):
+        # read here by index, by Sage by iterating (review of #374)
+        _refuse_caller_objects("The arguments init_coeffs unpacks", v)
     if isinstance(v, tuple) and _argument(args, kwds, 2, "w") is None and not unpacked:
         _dokchitser_coefficients(v, {}, unpacked=True)
         return
@@ -609,6 +630,9 @@ def _dokchitser_limits(original: Callable[..., Any]) -> Callable[..., Any]:
     def init_coeffs(self: Any, v: Any, *args: Any, **kwds: Any) -> Any:
         given: tuple[Any, ...] = (v, *args)
         named = kwds
+        if isinstance(v, tuple):
+            # read here by index, by Sage by iterating (review of #374)
+            _refuse_caller_objects("The arguments init_coeffs unpacks", v)
         if isinstance(v, tuple) and _argument(given, kwds, 2, "w") is None:
             # Sage unpacks it into all six, over any keyword given beside it
             given, named = v, {}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import builtins
 import contextlib
+import copy
 import functools
 import importlib
 import io
@@ -245,12 +246,47 @@ def _guarded_update_wrapper(
     return _UPDATE_WRAPPER(wrapper, wrapped, assigned, updated)
 
 
+# `copy`'s own rebuilding of an object from its `__reduce__`, for the guarded
+# one to call.
+_RECONSTRUCT = copy._reconstruct  # type: ignore[attr-defined]
+
+
+def _guarded_reconstruct(
+    x: Any, memo: Any, func: Any, args: Any, state: Any = None, *rest: Any, **kwds: Any
+) -> Any:
+    """`copy`'s rebuilding of an object from what its `__reduce__` returned,
+    applying the state only to an object of the copied object's own class.
+
+    `copy` and `deepcopy` call `func(*args)` and then apply *state* to what it
+    built (`__setstate__`, or `y.__dict__.update(state)`), past every check on
+    a store. Caller code writes its own class's `__reduce__`, so a copy of one
+    built a Dokchitser L-series with private attributes a later copy replays
+    into gp, or wrote into a module's globals (review of #374).
+    """
+    if state is None:
+        return _RECONSTRUCT(x, memo, func, args, state, *rest, **kwds)
+
+    def build(*given: Any) -> Any:
+        built = func(*given)
+        if type(built) is not type(x):
+            raise SecurityViolation(
+                "A copy applies an object's state only to an object of its own class: "
+                f"this {type(x).__name__}'s __reduce__ built a {type(built).__name__}, and "
+                "its state would set that object's attributes as they are"
+            )
+        return built
+
+    return _RECONSTRUCT(x, memo, build, args, state, *rest, **kwds)
+
+
 def _guard_attribute_copiers(modules: Iterable[Any]) -> None:
     """Route every `update_wrapper` the process calls through the guard:
     functools' own (which `functools.wraps` calls) and each loaded module's
     copy of it, such as `sage.misc.decorators`' (which `sage_wraps` calls).
-    A module imported later takes functools' attribute, which is the guard."""
+    A module imported later takes functools' attribute, which is the guard.
+    And `copy`'s state step, which sets attributes from a dict too."""
     functools.update_wrapper = _guarded_update_wrapper
+    copy._reconstruct = _guarded_reconstruct  # type: ignore[attr-defined]
     for module in modules:
         if isinstance(module, types.ModuleType):
             namespace = vars(module)

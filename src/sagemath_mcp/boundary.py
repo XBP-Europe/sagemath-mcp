@@ -257,6 +257,7 @@ HOLD = "sagemcp.hold"
 ATTRIBUTE = "sagemcp.attribute"
 ATTRIBUTE_REFERENCE = "sagemcp.attribute_reference"
 REACH = "sagemcp.reach"
+STORE = "sagemcp.store"
 ITERATE = "sagemcp.iterate"
 AUGMENT = "sagemcp.augment"
 AUGMENT_ITEM = "sagemcp.augment_item"
@@ -673,6 +674,19 @@ def reach(value: Any, attribute: str) -> Any:
     return value
 
 
+def store(value: Any, attribute: str) -> Any:
+    """An object whose attribute caller code writes or deletes. Never a module:
+    its functions read their globals off it, and the checks that know a class
+    by identity look it up there, so a name set on one would forge a class
+    (review of #374). Otherwise as `reach`."""
+    if is_module(value):
+        raise SecurityViolation(
+            f"Setting or deleting '{attribute}' on a module is not offered: the module's "
+            "own functions read it. Keep the value in a variable of your own"
+        )
+    return reach(value, attribute)
+
+
 def _field_reads_attribute(field: str) -> bool:
     """Does a replacement field's name read an attribute (`0.real`, `x[k].y`)?
 
@@ -840,7 +854,9 @@ def _settled(current: Any, where: str) -> Any:
 
 
 def augment(target: Any, name: str, operation: str, value: Any, where: str = "") -> None:
-    """`target.name op= value`: the value loaded is judged like any read."""
+    """`target.name op= value`: the value loaded is judged like any read, the
+    target like any store."""
+    store(target, name)
     current = _settled(_read(target, name), where)
     setattr(target, name, getattr(operator, operation)(current, value))
 
@@ -891,6 +907,7 @@ GUARDS: dict[str, Callable[..., Any]] = {
     ATTRIBUTE: attribute,
     ATTRIBUTE_REFERENCE: attribute_reference,
     REACH: reach,
+    STORE: store,
     ITERATE: iterate,
     AUGMENT: augment,
     AUGMENT_ITEM: augment_item,
@@ -989,7 +1006,7 @@ class _Boundary(ast.NodeTransformer):
         self._used_in_place.add(id(node.value))
         self.generic_visit(node)
         if not isinstance(node.ctx, ast.Load):
-            node.value = _guard(REACH, node.value, ast.Constant(node.attr))
+            node.value = _guard(STORE, node.value, ast.Constant(node.attr))
             return node
         guard = ATTRIBUTE if in_place else ATTRIBUTE_REFERENCE
         name = ast.Constant(_mangled(node.attr, self._classes))

@@ -19,8 +19,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bare name such as `quit` reached gp. A read through `super()` is now judged
   on the object behind it, an L-series of a class you define starts no gp,
   an L-series' private attributes can be neither written nor copied, such a
-  list is refused, and every string argument is judged. Present since item
-  129. `REVIEW_ACTIONS.md` item 130 (critical).
+  list is refused, and every string argument is judged. The follow-up closes
+  three more ways around those refusals: a tuple that reads one way when
+  checked and another when Sage unpacks it, a `copy()` whose `__reduce__` sets
+  another object's attributes (`copy` now applies state only to an object of
+  the copied object's own class), and a class built with `type()` that names
+  one of Sage's modules (classes are now known by identity). Setting or
+  deleting an attribute of a module is refused. Present since item 129.
+  `REVIEW_ACTIONS.md` item 130 (critical).
 - **Sage pasted caller strings into the source it sends Maxima, GAP, PARI,
   Singular and gp.** `desolve` evaluated a string initial condition as Maxima;
   `PermutationGroup(gap_group=...)` and `UniversalCyclotomicField()(...)` gave

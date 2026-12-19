@@ -8580,8 +8580,8 @@ without Landlock (item 128), nothing confines it.
   L-series makes goes through it.
 - A private attribute of a class whose private attributes are withheld is
   refused when stored or deleted, not only read (`boundary.reach`, which every
-  store passes), and `update_wrapper`, which every attribute copy goes
-  through, refuses such an object on either side.
+  store passes), and `update_wrapper`, which every copy of attributes by name
+  goes through, refuses such an object on either side.
 - A list or tuple of a class caller code derived is refused before its items
   are read, wherever the checks flatten one; and every string argument of the
   L-series' numeric methods is judged, a name included (a name the grammar
@@ -8597,6 +8597,33 @@ with inert arguments, each shown reaching its interpreter before the fix, and
 decorates a function with `sage_wraps`, copies and evaluates L-series and
 names a Taylor series' variable.
 
+### Review of #374
+
+Its review found three more ways around these refusals, all present before
+it, each shown reaching its interpreter on the merged version with inert
+arguments and refused after (2026-12-19):
+
+- **A tuple read two ways.** The checks read the tuple `init_coeffs` unpacks
+  by index, Sage by iterating, so a tuple of a class caller code derived
+  could show the check an empty `pari_precode` and give Sage a gp program. It
+  is refused before either reads it, on the boundary route and on the class.
+- **`copy` set attributes outside every store.** `copy` and `deepcopy` apply
+  what `__reduce__` returns as state to whatever its callable built
+  (`y.__dict__.update(state)`), and caller code writes its own class's
+  `__reduce__`: a copy built a Dokchitser L-series with a stored gp program,
+  or wrote a name into a module's globals. `update_wrapper` was not the only
+  copier of attributes after all. The worker's `copy` now applies state only
+  to an object of the copied object's own class.
+- **A class was known by the module it named.** `__module__` is a string, and
+  three-argument `type()` takes it from a dict, so a list class naming
+  `sage.structure.sequence`, or an L-series class naming Dokchitser's module,
+  passed for one of Sage's. A class is now Python's or Sage's own only if
+  every class in its MRO, and in its metaclass's, is the object its module
+  binds under its qualified name. Caller code could also set names on the
+  modules it reaches (`codes.decoders`), where a module's functions read their
+  globals and that identity check looks; setting or deleting an attribute of
+  a module is now refused.
+
 ### Status
 
-Fixed 2026-12-19.
+Fixed 2026-12-19; its review fixed in a follow-up 2026-12-19.

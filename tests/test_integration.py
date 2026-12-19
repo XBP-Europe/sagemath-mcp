@@ -1883,6 +1883,31 @@ _PASTED_ARGUMENTS = {
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass M(type(L)):\n    pass\n"
     "M(1, [0], 1, 1).num_coeffs()":
         "An L-series of a class defined here is not offered",
+    # review of #374: a tuple Sage unpacks by iterating, a copy whose
+    # __reduce__ sets another object's attributes, a class whose module is a
+    # string it chose, and a name set on a module
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass T(tuple):\n"
+    "    def __iter__(self):\n        return iter(('1', 1, None, '1', 0, 40))\n"
+    "L.init_coeffs(T(('1', 1, None, '', 0, 40)))":
+        "The arguments init_coeffs unpacks is not offered",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C:\n    def __reduce__(self):\n"
+    "        return (type(L), (1, [0], 1, 1), {'_Dokchitser__init': ('1', 1, None, '1', 0, 40)})\n"
+    "copy(copy(C()))":
+        "A copy applies an object's state only to an object of its own class",
+    "class C:\n    def __reduce__(self):\n"
+    "        return (lambda: lattice_polytope, (), {'sagemcp_probe': 1})\ncopy(C())":
+        "A copy applies an object's state only to an object of its own class",
+    "def r(self):\n    return '[0, 0.5];b'\n"
+    "P = type('P', (list,), {'__module__': 'sage.structure.sequence', '__repr__': r})\n"
+    "y = function('y')(x); desolve_rk4(diff(y, x) + y - 1, y, ics=P([0, 0.5]), end_points=1)":
+        "class defined here",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\n"
+    "M = type('M', (type(L),), {'__module__': 'sage.lfunctions.dokchitser'})\n"
+    "M(1, [0], 1, 1).num_coeffs()":
+        "An L-series of a class defined here is not offered",
+    "codes.decoders.sagemcp_probe = 1": "on a module is not offered",
+    "codes.decoders.sagemcp_probe = 1; del codes.decoders.sagemcp_probe":
+        "on a module is not offered",
 }
 
 
@@ -1983,6 +2008,12 @@ async def test_arguments_written_as_source_still_work():
         ".parent().variable_name()": "'w'",
         "class E(Expression):\n    pass\nsuper(E, E(SR, x^2 - 1)).factor()": "(x + 1)*(x - 1)",
         "def f(a):\n    return a\n@sage_wraps(f)\ndef g(a):\n    return f(a) + 1\ng(1)": "2",
+        # a copy of an object of your own class keeps its state, Sage's lists
+        # are lists, and a deep copy of Sage objects rebuilds them (review of #374)
+        "class C:\n    pass\nc = C(); c.v = 2\n(copy(c).v, deepcopy(c).v)": "(2, 2)",
+        "y = function('y')(x); desolve(diff(y, x) == y, y, ics=Sequence([0, 1]))": "e^x",
+        "deepcopy([matrix(QQ, [[1, 2]]), x^2 + 1, QQbar(2).sqrt()])":
+            "[[1 2], x^2 + 1, 1.414213562373095?]",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

@@ -291,7 +291,14 @@ def _guarded_reconstruct(
             )
         return built
 
-    return _RECONSTRUCT(x, memo, build, args, state, *rest, **kwds)
+    rebuilt = _RECONSTRUCT(x, memo, build, args, state, *rest, **kwds)
+    if type(rebuilt) is not type(x):
+        # a `(dict, slots)` state sets `__class__` like any slot (review of #375)
+        raise SecurityViolation(
+            "A copy applies an object's state only to an object of its own class: this "
+            f"{type(x).__name__}'s state made it a {type(rebuilt).__name__}"
+        )
+    return rebuilt
 
 
 def _guard_attribute_copiers(modules: Iterable[Any]) -> None:

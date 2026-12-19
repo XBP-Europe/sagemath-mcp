@@ -418,6 +418,8 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
         group.__init__(g, None, "SymmetricGroup(3);1")
     group.__init__(g, ["(1,2)"])  # not a string: GAP never reads it
     assert group.semidirect_product(g, "N", [["(1,2)"], []]) == "semidirect"  # checked by Sage
+    with pytest.raises(SecurityViolation, match="A generator list"):  # only True skips it
+        group.semidirect_product(g, "N", [["(1,2);b"], []], check=_Agreeing())
     with pytest.raises(SecurityViolation, match="A generator list"):
         group.semidirect_product(g, "N", [["(1,2);b"], []], check=False)
     # unchecked, each automorphism's images go to GAP: Sage's permutations only
@@ -601,6 +603,62 @@ def test_an_object_holding_caller_codes_object_is_refused() -> None:
 def _bind_here(cls: type) -> None:
     cls.__module__ = __name__
     globals()[cls.__qualname__] = cls
+
+
+class _Agreeing:
+    """Caller code's object that answers `==` and truthiness as it likes."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __bool__(self) -> bool:
+        self.asked += 1
+        return self.asked > 1
+
+    __hash__ = object.__hash__
+
+
+_Agreeing.__module__ = "__main__"
+
+
+class _Falsy(str):
+    def __bool__(self) -> bool:
+        return False
+
+
+_Falsy.__module__ = "__main__"
+
+
+def test_a_value_is_not_asked_about_itself(monkeypatch) -> None:
+    """The last review of #375: truthiness, `==` and `in` ask the value (or its
+    metaclass), which answers once for the check and again for Sage."""
+    _calls, original = _recorder()
+    L = _Dokchitser()
+    init = arguments.guard_method(L, "init_coeffs", original)
+    with pytest.raises(SecurityViolation, match="pari_precode is not offered"):
+        init([1], 1, None, _Falsy("tau(n)=1"))  # falsy for the check
+    assert init([1], 1, None, "") == "ran" and init([1], 1, None, None) == "ran"
+    ex = _Expression()
+    with pytest.raises(SecurityViolation, match="True or False"):
+        arguments.guard_method(ex, "expand_trig", original)(full=_Agreeing())
+    assert arguments.guard_method(ex, "expand_trig", original)(full=1, plus=0) == "ran"
+    with pytest.raises(SecurityViolation, match="class defined here"):
+        arguments.guard_method(ex, "factor", original)(dontfactor=_Falsy("x"))
+    ns: dict[str, Any] = {"number_of_tuples": original}
+    arguments.guard_namespace(ns)
+    with pytest.raises(SecurityViolation, match="The algorithm is not offered"):
+        ns["number_of_tuples"](["a;b"], 2, algorithm=_Falsy("gap"))
+    assert ns["number_of_tuples"]([1, 2], 2) == "ran"
+    agreeing_meta = type("Meta", (type,), {"__eq__": lambda a, b: True, "__hash__": None})
+    agreeing_meta.__module__ = "__main__"
+    with pytest.raises(SecurityViolation, match="whole number"):
+        arguments._whole("lim1", agreeing_meta("X", (), {})())  # says it is `int`
+    integer = type("Integer", (int,), {})
+    _bind(monkeypatch, integer, "sage.rings.integer")
+    assert arguments.guard_method(ex, "expand_trig", original)(full=integer(1)) == "ran"
 
 
 def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:

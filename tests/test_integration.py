@@ -1933,6 +1933,23 @@ _PASTED_ARGUMENTS = {
     "a = QQbar(2); a.rename(Y('2'))\n"
     "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, a])":
         "holds an object made here",
+    # the last review of #375: a value asked about itself (its truthiness, its
+    # `==`, its metaclass's `==`) answers as it likes, here and again in Sage;
+    # and a copy's slot state can set `__class__`
+    "seen = []\nclass S(str):\n    def __bool__(self):\n        seen.append(1)\n"
+    "        return len(seen) > 1\n"
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.init_coeffs([1], 1, None, S('1'))":
+        "pari_precode is not offered",
+    "class A(str):\n    pass\nnumber_of_tuples([1, 2], 2, algorithm=A('gap'))":
+        "The algorithm is not offered",
+    "class T:\n    def __eq__(self, other):\n        return True\n"
+    "sin(2*x).expand_trig(full=T())": "expand_trig's options are True or False",
+    "M = type('M', (type,), {'__eq__': lambda a, b: True, '__hash__': lambda a: int(1)})\n"
+    "EllipticCurve('11a').simon_two_descent(lim1=M('X', (), {})())": "must be a whole number",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
+    "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
+    "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
+    "copy(copy(C(1, [0], 1, 1)))": "made it a Dokchitser",
 }
 
 
@@ -2053,6 +2070,9 @@ async def test_arguments_written_as_source_still_work():
         "class C:\n    pass\nc = C(); c.v = 1\nc.v += 1\nc.v": "2",
         "def f():\n    return 1\nf.calls = 3\nf.calls": "3",
         "a = QQbar(2); a.rename('two'); str(a)": "'two'",
+        # 1 and 0 still read as flags, preparsed as Sage's Integer (review of #375)
+        "sin(2*x).expand_trig(full=1)": "2*cos(x)*sin(x)",
+        "(x^2 - 1).factor(dontfactor=[])": "(x + 1)*(x - 1)",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

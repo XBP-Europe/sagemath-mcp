@@ -246,10 +246,11 @@ def _planted(held: object) -> bool:
     or a plain container holding one?"""
     if caller_made(held):
         return True
-    if type(held) in (list, tuple, set, frozenset):
+    kind = type(held)
+    if kind is list or kind is tuple or kind is set or kind is frozenset:  # by identity
         items: Any = held
         return any(caller_made(item) for item in items)
-    if type(held) is dict:
+    if kind is dict:
         mapping: Any = held
         return any(caller_made(key) or caller_made(item) for key, item in mapping.items())
     return False
@@ -396,8 +397,13 @@ def _factor(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
 
 
 def _tuples(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
-    # number_of_tuples(S, k, algorithm='naive') and its relatives
-    if _argument(args, kwds, 2, "algorithm") == "gap":
+    # number_of_tuples(S, k, algorithm='naive') and its relatives; compared as
+    # a str of Python's own, since a caller's answers `==` as it likes, once
+    # here and again in Sage (review of #375)
+    algorithm = _argument(args, kwds, 2, "algorithm")
+    if type(algorithm) is not str:
+        _refuse_caller_objects("The algorithm", algorithm)
+    if algorithm == "gap":
         check_text("A set given to GAP", _argument(args, kwds, 0, "S"), NUMBER_LIST,
                    "algorithm='naive', the default, counts any set")
 
@@ -481,7 +487,9 @@ def _dokchitser_coefficients(
         _dokchitser_coefficients(v, {}, unpacked=True)
         return
     precode = _argument(args, kwds, 3, "pari_precode")
-    if precode:
+    # nothing but Sage's default: a caller's str answers truthiness as it
+    # likes, empty here and a program when Sage asks (review of #375)
+    if not (precode is None or (type(precode) is str and precode == "")):
         raise SecurityViolation(
             "pari_precode is not offered: it is a gp program, run as it is. Give the "
             "coefficients as a list, init_coeffs([1, -2, ...]), or as an expression in k"
@@ -514,15 +522,19 @@ def _expression_variable(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
 
 
 def _expression_dontfactor(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
-    for item in _each("A variable not to factor over",
-                      _argument(args, kwds, 0, "dontfactor") or []):
+    dontfactor = _argument(args, kwds, 0, "dontfactor")
+    if dontfactor is None:  # not `or []`: a caller's object answers falsy (review of #375)
+        return
+    for item in _each("A variable not to factor over", dontfactor):
         check_identifier("A variable not to factor over", item)
 
 
 def _expression_flags(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
     # expand_trig(full=False, half_angles=False, plus=True, times=True)
     for value in (*args, *kwds.values()):
-        if value not in (True, False):
+        # by identity: `in` asks the value's own `__eq__` (review of #375)
+        if not (value is True or value is False
+                or (_whole_number_class(type(value)) and value in (0, 1))):
             raise SecurityViolation(
                 f"expand_trig's options are True or False, not {str(value)[:40]!r}: "
                 "SageMath writes them into the Maxima command"
@@ -649,7 +661,7 @@ def _permutation_group_init(original: Callable[..., Any]) -> Callable[..., Any]:
 
 def _semidirect_product(original: Callable[..., Any]) -> Callable[..., Any]:
     def semidirect_product(self: Any, N: Any, mapping: Any, check: bool = True) -> Any:
-        if not check:
+        if check is not True:  # a caller's object answers truthiness twice (review of #375)
             # unchecked, Sage writes the generators into a GAP command and
             # hands GAP each automorphism's images (review of #372)
             check_text("A generator list", mapping[0], PERMUTATIONS)
@@ -681,13 +693,18 @@ def _cyclotomic(original: Callable[..., Any]) -> Callable[..., Any]:
     return _element_constructor_
 
 
+def _whole_number_class(kind: type) -> bool:
+    """Is *kind* `int`, `bool` or Sage's `Integer`, itself (by identity)?"""
+    integer = getattr(sys.modules.get("sage.rings.integer"), "Integer", None)
+    return kind is int or kind is bool or (integer is not None and kind is integer)
+
+
 def _whole(where: str, value: object) -> None:
     # by the class itself, not its name: a class caller code calls `Integer`
     # prints what it likes (review of #372), and three-argument `type()` sets
     # its module too (review of #375)
-    kind = type(value)
-    integer = getattr(sys.modules.get("sage.rings.integer"), "Integer", None)
-    if value is not None and not (kind in (int, bool) or (integer is not None and kind is integer)):
+    # by identity: `kind in (int, bool)` asks a caller's metaclass `__eq__`
+    if value is not None and not _whole_number_class(type(value)):
         raise SecurityViolation(
             f"{where} must be a whole number, not {str(value)[:40]!r}: SageMath writes "
             "it into the PARI command it runs"

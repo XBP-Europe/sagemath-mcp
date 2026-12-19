@@ -367,6 +367,27 @@ def test_no_attribute_is_set_on_a_class_python_or_sage_owns() -> None:
     assert namespace["Mine"].v == 2  # a class of your own takes attributes
 
 
+def test_a_class_is_cached_and_iterated_by_identity() -> None:
+    """Item 131: a class's hash and equality are its metaclass's, and caller
+    code makes metaclasses: one equal to everything, hashed as `list`, passed
+    for a plain iterable, and one hashed as a held class wrote over its
+    verdict."""
+    boundary.hold(Gen())  # Gen's verdict cached
+    for target in (list, Gen):
+        meta = type("Meta", (type,), {"__eq__": lambda a, b: True,
+                                      "__hash__": lambda a, t=target: hash(t)})
+        posing = meta("Posing", (), {"__iter__": lambda self: iter([Gen()])})
+        iterated = boundary.iterate(posing(), "p")
+        assert not isinstance(iterated, posing)  # guarded, not iterated as it is
+        assert all(isinstance(item, boundary.InterpreterView) for item in iterated)  # held
+        boundary._classify(posing)
+    assert isinstance(boundary.hold(Gen(), "g"), boundary.InterpreterView)  # still held
+    # and one whose metaclass makes it unhashable is judged, not a crash
+    unhashable = type("Meta", (type,), {"__eq__": lambda a, b: True, "__hash__": None})
+    loose = unhashable("Loose", (), {})()
+    assert boundary.hold([loose], "l") == [loose] and boundary.hold((loose,), "t")[0] is loose
+
+
 def test_no_attribute_is_set_on_an_object_python_or_sage_owns() -> None:
     """Item 131: Sage's methods read their object's attributes when they write
     its text into another interpreter's source, so `a._repr_ = ...` and

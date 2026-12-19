@@ -18,7 +18,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   SageMath's or Python's classes is now refused (your own objects and
   functions still take attributes), `sage_wraps` decorates only your own
   functions, and an argument whose attributes hold an object you made is
-  refused. Present in every release. `REVIEW_ACTIONS.md` item 131 (critical).
+  refused. The checks no longer ask a value about itself (its truthiness, its
+  `==`, its metaclass's `==`): they compare exact types and identities, and
+  so do the boundary's caches of classes; a copy's class is checked after its
+  state is applied. Present in every release. `REVIEW_ACTIONS.md` item 131
+  (critical).
 - **A subclass, `super()` or a stored private attribute went around the
   argument checks.** A method read through `super()` was Sage's own, past the
   checks item 129 added (`super(E, e).factor(dontfactor=...)`, and inside a

@@ -636,6 +636,17 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
 
     mine = Own()
     assert copy.copy(mine).items == [1] and copy.deepcopy(mine).items == [1]
+    class Other:
+        pass
+
+    class Swapping:
+        def __reduce__(self):  # a slot state sets `__class__` (review of #375)
+            return (Swapping, (), ({"planted": 1}, {"__class__": Other}))
+
+    for copier in (copy.copy, copy.deepcopy):
+        with pytest.raises(SecurityViolation, match="made it a Other"):
+            copier(Swapping())
+
     class Stateless:
         def __reduce__(self):
             return (Stateless, ())

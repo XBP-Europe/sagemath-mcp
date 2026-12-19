@@ -280,20 +280,34 @@ _VIEW = 4        # an InterpreterView
 _MODULE = 5      # a module: judged by its name, value by value
 _LAZY = 6        # a lazy-import proxy: judged by what it stands for
 
-_VERDICTS: dict[type, Any] = {}
-_verdict_of = _VERDICTS.get
+# By id, with the class kept and compared by identity: a class's hash and
+# equality are its metaclass's to define, and caller code can make the
+# metaclass, so a class keyed by itself could take another's entry, or write
+# over it (item 131).
+_VERDICTS: dict[int, tuple[type, Any]] = {}
+
+
+def _verdict_of(cls: type) -> Any:
+    """The cached verdict for values of type *cls*, or None."""
+    entry = _VERDICTS.get(id(cls))
+    return entry[1] if entry is not None and entry[0] is cls else None
+
+
 # Types whose values a container may hold without a closer look: everything
-# that is neither an interpreter object, a container nor a class.
-_HARMLESS: set[type] = set()
+# that is neither an interpreter object, a container nor a class. By id, as
+# the verdicts are, which keep each class alive (item 131).
+_HARMLESS: set[int] = set()
 
 _CONTAINER_TYPES: tuple[type, ...] = (
     list, tuple, dict, set, frozenset,
     type({}.keys()), type({}.values()), type({}.items()),
 )
-# Iterated as they are: their contents were held when they were produced.
-_PLAIN_ITERABLES: frozenset[type] = frozenset(
-    {list, tuple, dict, set, frozenset, str, bytes, bytearray, range,
-     type({}.keys()), type({}.values()), type({}.items())}
+# Iterated as they are: their contents were held when they were produced. By
+# id (built-in types live as long as the process): membership asks a class's
+# metaclass `__eq__`, so a caller's class could pass for `list` (item 131).
+_PLAIN_ITERABLES: frozenset[int] = frozenset(
+    map(id, (list, tuple, dict, set, frozenset, str, bytes, bytearray, range,
+             type({}.keys()), type({}.values()), type({}.items())))
 )
 _ROUTINE_TYPES: tuple[type, ...] = (
     types.FunctionType, types.MethodType, types.BuiltinFunctionType,
@@ -364,9 +378,10 @@ def is_module(value: Any) -> bool:
 
 def _classify(cls: type) -> Any:
     """The verdict for values of type *cls*, computed once and cached."""
-    verdict: Any = _INTERNAL_TYPES.get(cls, _CLEAN)
+    verdict: Any = next((kind for internal, kind in _INTERNAL_TYPES.items()
+                         if internal is cls), _CLEAN)
     if verdict is not _CLEAN:
-        _VERDICTS[cls] = verdict
+        _VERDICTS[id(cls)] = (cls, verdict)
         return verdict
     for base in _MRO_OF(cls):
         key = (_MODULE_OF(base), _QUALNAME_OF(base))
@@ -388,9 +403,9 @@ def _classify(cls: type) -> Any:
             verdict = _CONTAINER
         elif issubclass(cls, _ROUTINE_TYPES) or _NAME_OF(cls) in _ROUTINE_CLASS_NAMES:
             verdict = _ROUTINE
-    _VERDICTS[cls] = verdict
+    _VERDICTS[id(cls)] = (cls, verdict)
     if verdict is _CLEAN or verdict is _ROUTINE or verdict is _VIEW:
-        _HARMLESS.add(cls)
+        _HARMLESS.add(id(cls))
     return verdict
 
 
@@ -553,7 +568,7 @@ def _refuse_contents(container: Any, where: str) -> None:
     seen = {id(container)}
     while pending:
         current = pending.pop()
-        if _HARMLESS.issuperset(map(type, _contents(current))):
+        if _HARMLESS.issuperset(map(id, map(type, _contents(current)))):
             continue  # the common case, checked at C speed
         for item in _contents(current):
             verdict = _verdict(item)
@@ -600,7 +615,7 @@ def _held(value: Any, verdict: Any, where: str) -> Any:
         # A plain tuple or list of ordinary values -- what `enumerate` and
         # `zip` yield on every step -- is settled at C speed.
         cls = type(value)
-        if (cls is tuple or cls is list) and _HARMLESS.issuperset(map(type, value)):
+        if (cls is tuple or cls is list) and _HARMLESS.issuperset(map(id, map(type, value))):
             return value
         if _is_namespace(value):
             return _view(NAMESPACE_KIND, value, where)
@@ -910,7 +925,7 @@ def iterate(value: Any, where: str = "") -> Any:
     when it was produced. Anything else -- a generator, a Sage object -- yields
     through `hold`, so an interpreter object it produces is shown, not handed out.
     """
-    if type(value) in _PLAIN_ITERABLES:
+    if id(type(value)) in _PLAIN_ITERABLES:
         return value
     held = hold(value, where)
     if isinstance(held, InterpreterView):

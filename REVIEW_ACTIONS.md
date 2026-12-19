@@ -8694,13 +8694,34 @@ The text reaches Maxima, GAP, PARI or gp as source, past every grammar check
   only a class statement or `type()` makes a mutable one. Before, a built-in
   class no module binds by name counted as caller code's.
 
+The last review of #375 found the same root, a value asked about itself,
+in three more places, each present before: a check that read a value's
+truthiness or `==` (`if precode:`, `algorithm == "gap"`, `dontfactor or []`,
+`value not in (True, False)`, `if not check:`) let a caller's object answer
+one way for the check and another for Sage, and `kind in (int, bool)` asked
+a caller's metaclass `__eq__`; and a `copy` state in its `(dict, slots)`
+form set `__class__` after the class was checked, turning a caller's object
+into a real Dokchitser with a planted gp program. Those checks now compare
+exact types and identities (a flag is `True`, `False`, or 0 or 1 of `int` or
+Sage's `Integer`; `pari_precode` is `None` or `''`; an unchecked semidirect
+product is anything but `True`), and a copy's class is checked again after
+its state is applied. The same question was asked of classes by the
+boundary's own caches: its verdicts and its plain iterables were keyed by
+the class, so a caller's metaclass equal to everything and hashed as `list`
+passed for a plain iterable, iterated without holding what it yields, and
+one hashed as a held class could write over that class's verdict. They are
+keyed by identity now.
+
 ### How to verify
 
 `tests/test_arguments.py` and `tests/test_boundary.py` check each rule with
 stand-ins. On real Sage, `test_caller_strings_reach_no_interpreter_as_source`
 refuses an instance `_repr_` and `_maxima_init_`, an attribute on an
-algebraic real, `sage_wraps` onto an algebraic number and a value renamed
-with a caller's string, each accepted on main; three earlier cases are now
+algebraic real, `sage_wraps` onto an algebraic number, a value renamed
+with a caller's string, a falsy-then-truthy `pari_precode`, a caller's
+`algorithm`, a flag equal to everything, a class whose metaclass says it is
+`int` and a copy whose slot state sets `__class__`, each accepted on main
+(or failing past the check); three earlier cases are now
 refused at the store, before the checks that also stop them. The
 counterweights set attributes on caller code's own objects, functions and
 classes, rename a Sage object with a plain string and decorate with

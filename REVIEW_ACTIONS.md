@@ -8647,3 +8647,161 @@ class itself.
 
 Fixed 2026-12-19; its review fixed in a follow-up 2026-12-19, and that
 follow-up's review before its merge.
+
+## 131. Caller code could rewrite what one of Sage's own objects writes into another interpreter — critical — DONE
+
+### What was wrong
+
+Items 129 and 130 judge an argument's text and refuse one of a class caller
+code made, because such an object chooses its text each time it is asked.
+One of Sage's own objects could be made to do the same. Sage's Python-level
+objects (algebraic numbers, quotient ring elements, `oo`, permutations,
+graphs) keep their attributes in an instance dict, and Sage's methods read
+them when they write the object's text: `a = QQbar(2); a._repr_ = ...` or
+`a._maxima_init_ = ...` replaced what `str()` and the Maxima conversion
+return, so the check could read one text and Maxima receive another, or
+none of the checks see the Maxima text at all. The same attributes could be
+merged in with `sage_wraps(o)(a)`, and an object of caller code's could be
+planted where Sage's methods look: `rename()` stores `str(x)`, which for a
+caller's `str` subclass can be another caller-made object, whose own
+`__str__` answers when SageMath formats it.
+
+Found 2026-12-19 by the review of #374's follow-up. Verified on real Sage
+with inert values: an instance `_repr_` and `_maxima_init_` on `QQbar(2)`
+changed `str()` and what Maxima received, and on main every case below was
+accepted.
+
+### Why critical
+
+The text reaches Maxima, GAP, PARI or gp as source, past every grammar check
+(items 127 and 128 confine what it can do there).
+
+### The fix
+
+- No attribute is set on, deleted from or augmented on an object of one of
+  Python's or Sage's classes (`boundary.store`, which every store passes).
+  Caller code's own objects take attributes, and so do its own functions,
+  known by the filename `compile()` gave their code (`<sagecell>`,
+  `<sage_eval>`), which caller code cannot set.
+- The namespace's `sage_wraps` decorates only a function or object of caller
+  code's own.
+- Where an argument's text is judged, one of Sage's objects whose own
+  attributes hold an object caller code made, directly or in a plain
+  container, is refused, whatever put it there.
+- What counts as caller code's: a class it made, by identity (item 130), a
+  function it compiled, or a method bound to either. An immutable class
+  (built-in, C or Cython, `NoneType` and `function` among them) never is:
+  only a class statement or `type()` makes a mutable one. Before, a built-in
+  class no module binds by name counted as caller code's.
+
+The last review of #375 found the same root, a value asked about itself,
+in three more places, each present before: a check that read a value's
+truthiness or `==` (`if precode:`, `algorithm == "gap"`, `dontfactor or []`,
+`value not in (True, False)`, `if not check:`) let a caller's object answer
+one way for the check and another for Sage, and `kind in (int, bool)` asked
+a caller's metaclass `__eq__`; and a `copy` state in its `(dict, slots)`
+form set `__class__` after the class was checked, turning a caller's object
+into a real Dokchitser with a planted gp program. Those checks now compare
+exact types and identities (a flag is `True`, `False`, or 0 or 1 of `int` or
+Sage's `Integer`; `pari_precode` is `None` or `''`; an unchecked semidirect
+product is anything but `True`), and a copy's class is checked again after
+its state is applied. The same question was asked of classes by the
+boundary's own caches: its verdicts and its plain iterables were keyed by
+the class, so a caller's metaclass equal to everything and hashed as `list`
+passed for a plain iterable, iterated without holding what it yields, and
+one hashed as a held class could write over that class's verdict. They are
+keyed by identity now.
+
+The review of #376 found two things to correct and two more routes, and the
+same root in item 125's guards. The identity check read a class's
+`__flags__` and `__mro__` by plain attribute lookup, which asks the
+metaclass first: a caller's metaclass answering them with properties passed
+its class for a built-in one, or left Dokchitser's or `Expression`'s class
+out of the MRO the method rules are looked up in. They, and a class's
+module, name and namespace, are now read through `type`'s own descriptors,
+as the boundary reads them. The store rule refused Sage's documented option
+objects (`Partitions.options.display = 'exp'`) and numpy's `a.shape = ...`:
+it now refuses only a store that lands in the object's own dict, and leaves
+a data descriptor the class defines, and an option name Sage's
+`GlobalOptions` validates, to the class. A deep copy refused after its slot
+state set `__class__` left what it built in a memo dict the caller owns:
+such a state is refused before anything is built, and a later refusal takes
+the object out of the memo. A plain list passed whole (`number_of_tuples`'
+set, an unchecked semidirect product's generators) was not looked into: the
+caller-object check now walks plain containers at any depth. And item 125's
+ECL and SymPy guards knew Python's and Sage's numbers and SymPy's `Basic` by
+`(module, name)`, so a `str` subclass named `("builtins", "int")` passed
+for an integer and was handed to `EclObject`, which hands a string to ECL's
+reader; they compare the classes themselves now.
+
+Its review of that found five more routes, each present before. The test
+that fails closed for refusals had also granted stores: Sage defines
+`function()`'s class inside a function, where no module binds it, so
+`f._maxima_init_ = ...` was accepted. What may take attributes (and what
+`sage_wraps` decorates) must now be shown to be caller code's: a class whose
+module is the caller's namespace, an object of one, or a function it
+compiled. A ring's variable names are a Cython slot, a data descriptor
+too: only a public one is left to the class. Sage's option setter checks a
+value's kind, so a caller's `str` subclass was taken as a display option:
+`GlobalOptions.__setitem__`, which the attribute and the call form both
+reach, refuses an object caller code made. `Sequence([1, C()])` keeps the
+caller's object: Sage's subclasses of list, tuple, set and dict are looked
+into too, through the base type. And `copy` takes any tuple as a slot state
+and reads its slots with `.items()`: a two-part state passes only as an
+exact tuple whose slots are None or an exact dict of plain names.
+
+And its review of that: the slot rule had also refused a pair handed to an
+object's own `__setstate__`, which copy never reads as slots (a class whose
+`__getstate__` returns a pair stopped copying); it now applies only when the
+class has no `__setstate__`, and on either route no dict in a state may name
+`__class__` or use anything but a plain name as a key, since an inherited
+`__setstate__` may set each key. The worker runs as `python -m`, so its own
+classes have `__main__` as their module too, and `attrcall`'s object, which
+is the worker's, took `a.name = ...`; `attrcall` now screens its name again
+as it reads it. And `function('g', print_func=p)` printed every expression
+of `g` through caller code's `p`.
+
+The fix for those was reviewed in turn. Recording each class caller code's
+class statements made was the wrong test: a statement's metaclass can hand
+back a class already alive, Sage's among them, and a class is not recorded
+while its own `__init_subclass__` runs, nor when `type()` makes it, nor when
+Sage swaps a caller's `Parent` for a category class derived from it. What
+caller code made is now judged by what the class is: a mutable class whose
+module is `__main__`, that no module binds (the worker binds its own), that
+Sage did not build, and that defines no function of the worker's own module
+(the worker's `attrcall` class, made in a function, does; a library function
+held as a class attribute, `solver = solve`, is no sign either way); an
+object is caller code's if any class in its MRO is. No `print_func` is taken at
+all, since one wrapped in a callable of Python's (`staticmethod`) is still
+caller code's. And copy's slot rule now applies unless copy certainly hands
+the state to the object's own `__setstate__`: a method C made, not a
+property that can hide it, with no `__getattribute__` of caller code's to
+answer otherwise, its flags read through `type` as everywhere else.
+
+### How to verify
+
+`tests/test_arguments.py` and `tests/test_boundary.py` check each rule with
+stand-ins. On real Sage, `test_caller_strings_reach_no_interpreter_as_source`
+refuses an instance `_repr_` and `_maxima_init_`, an attribute on an
+algebraic real, `sage_wraps` onto an algebraic number, a value renamed
+with a caller's string, a falsy-then-truthy `pari_precode`, a caller's
+`algorithm`, a flag equal to everything, a class whose metaclass says it is
+`int`, a copy whose slot state sets `__class__` (also as a tuple subclass),
+a class whose metaclasses fake `__flags__`, a plain list or a `Sequence`
+holding a caller's object, `_maxima_init_` on `function('f')`, a ring's
+`_names`, a caller's string as an option's value, a renamed `attrcall` and a
+caller's `print_func` (also under `staticmethod`) and a class statement whose
+metaclass returns Sage's class, each accepted on main (or failing past the
+check); three earlier cases are now
+refused at the store, before the checks that also stop them. The
+counterweights set attributes on caller code's own objects, functions and
+classes, set `Partitions` and `Tableaux` options and a numpy array's shape,
+rename a Sage object with a plain string, decorate with `sage_wraps`, and
+check that a refused deep copy leaves nothing built in its memo and that an
+object whose `__setstate__` takes a pair still copies; classes of caller
+code's take attributes in `__init_subclass__`, when `type()` made them, and
+as a `Parent` whose class Sage swapped.
+
+### Status
+
+Fixed 2026-12-19.

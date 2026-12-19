@@ -129,6 +129,12 @@ def _bounded_attrcall_class() -> type:
 
     class BoundedAttrCall(AttrCallObject):
         def __call__(self, x: Any, *args: Any) -> Any:
+            # screened again as it is read: the name is an attribute of the
+            # object, and screened once is not screened for good (review of
+            # ec9e1aa)
+            reason = attrcall_attribute_violation(self.name)
+            if reason is not None:
+                raise ValueError(f"Blocked attrcall: {reason}")
             method = boundary.read(x, self.name)
             return boundary.hold(
                 method(*(self.args + args), **self.kwds), f"attrcall({self.name!r})"
@@ -201,7 +207,14 @@ def _guarded_sage_wraps(
 
     def wrap(wrapper: Any) -> Any:
         """Sage's decorator, with only the wrapper left to the caller: it also
-        takes `assigned` and `updated` (first review of #364)."""
+        takes `assigned` and `updated` (first review of #364). The wrapper is
+        caller code's own function or object: it is given another's name and
+        attributes (item 131)."""
+        if not arguments.made_here(wrapper):
+            raise SecurityViolation(
+                "sage_wraps decorates a function of your own: it would copy names and "
+                "attributes onto one of SageMath's or Python's objects."
+            )
         return decorate(wrapper)
 
     return wrap
@@ -256,6 +269,34 @@ def _guarded_update_wrapper(
 # `copy`'s own rebuilding of an object from its `__reduce__`, for the guarded
 # one to call.
 _RECONSTRUCT = copy._reconstruct  # type: ignore[attr-defined]
+# A class's own MRO and namespace, read through `type`: a metaclass of caller
+# code's can answer them otherwise.
+_CLASS_MRO = type.__dict__["__mro__"].__get__
+_CLASS_DICT = type.__dict__["__dict__"].__get__
+_CLASS_FLAGS = type.__dict__["__flags__"].__get__
+_IMMUTABLE_TYPE = 1 << 8
+
+
+def _sets_state_itself(cls: type) -> bool:
+    """Will `copy` certainly hand an object of *cls* its state through the
+    object's own `__setstate__` (`hasattr(y, '__setstate__')`), and never
+    read it as slots? Only when the class defines it as a method C made (a
+    function, a builtin or Cython method: not a property, which can hide it),
+    and no `__getattribute__` of caller code's can answer otherwise (review
+    of 6354be4)."""
+    mro = _CLASS_MRO(cls)
+    if any("__getattribute__" in _CLASS_DICT(klass) and arguments.made_here(klass)
+           for klass in mro):
+        return False
+    for klass in mro:
+        found = _CLASS_DICT(klass).get("__setstate__")
+        if found is not None:
+            # read through `type`, as a metaclass of caller code's can answer
+            # `__flags__` and `__set__` otherwise (review of a8ed7b6)
+            kind = type(found)
+            return bool(_CLASS_FLAGS(kind) & _IMMUTABLE_TYPE) and not any(
+                "__set__" in _CLASS_DICT(each) for each in _CLASS_MRO(kind))
+    return False
 
 
 def _guarded_reconstruct(
@@ -272,6 +313,34 @@ def _guarded_reconstruct(
     """
     if state is None:
         return _RECONSTRUCT(x, memo, func, args, state, *rest, **kwds)
+    paired = isinstance(state, tuple) and len(state) == 2
+    # No dict in a state names `__class__`, or anything but a plain name: an
+    # inherited `__setstate__` may set each key as an attribute (review of
+    # ec9e1aa).
+    for part in (state if paired else (state,)):
+        if isinstance(part, dict) and any(type(key) is not str or key == "__class__"
+                                          for key in dict.keys(part)):
+            raise SecurityViolation(
+                "A copy's state names no class: it would change what the object is."
+            )
+    # Without `__setstate__` (looked up as copy does, on the object's class),
+    # copy reads a pair as `(dict, slots)` and sets each slot: its own test is
+    # `isinstance(state, tuple)` and it reads the slots with `.items()`, so only
+    # an exact tuple whose slots are None or an exact dict of plain names
+    # passes (review of #376). With one, the state is that method's.
+    slots = state[1] if paired else None
+    if paired and not _sets_state_itself(type(x)) and not (
+        type(state) is tuple
+        and (slots is None or (type(slots) is dict and all(
+            type(key) is str and not key.startswith("__") for key in slots)))
+    ):
+        # `setattr(y, '__class__', ...)`, refused before anything is built: a
+        # deep copy keeps what it built in a memo the caller may own (review
+        # of #376)
+        raise SecurityViolation(
+            "A copy's slot state sets no special attribute: it would change what the "
+            "object is."
+        )
 
     def build(*given: Any) -> Any:
         built = func(*given)
@@ -283,7 +352,17 @@ def _guarded_reconstruct(
             )
         return built
 
-    return _RECONSTRUCT(x, memo, build, args, state, *rest, **kwds)
+    rebuilt = _RECONSTRUCT(x, memo, build, args, state, *rest, **kwds)
+    if type(rebuilt) is not type(x):
+        # a state that changed the class all the same (review of #375); what
+        # was built leaves the memo with the refusal
+        if type(memo) is dict:
+            memo.pop(id(x), None)
+        raise SecurityViolation(
+            "A copy applies an object's state only to an object of its own class: this "
+            f"{type(x).__name__}'s state made it a {type(rebuilt).__name__}"
+        )
+    return rebuilt
 
 
 def _guard_attribute_copiers(modules: Iterable[Any]) -> None:

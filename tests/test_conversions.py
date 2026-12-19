@@ -147,12 +147,25 @@ def test_a_converter_writes_only_identifier_symbols_and_plain_values() -> None:
         written(None, None, "'a;b'")
 
 
-def test_only_structural_numbers_reach_ecls_reader() -> None:
+def _bound(monkeypatch, module: str, qualname: str) -> type:
+    """A stand-in for one of Sage's classes, bound where its module says."""
+    cls = _sage_class(module, qualname)
+    monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(**{qualname: cls}))
+    return cls
+
+
+def test_only_structural_numbers_reach_ecls_reader(monkeypatch) -> None:
     to_max = conversions.guarded_to_max(lambda obj: ("ecl", obj))
     for number in (3, True, 2.5):
         assert to_max(number) == ("ecl", number)
-    integer = _sage_class("sage.rings.integer", "Integer")()
+    integer = _bound(monkeypatch, "sage.rings.integer", "Integer")()
     assert to_max(integer) == ("ecl", integer)
+    # by identity: a class naming itself `builtins.int`, or Sage's Integer,
+    # is not that class (item 131); a str would reach ECL's reader
+    for forged in (type("int", (str,), {"__module__": "builtins"})("1"),
+                   _sage_class("sage.rings.integer", "Integer")()):
+        with pytest.raises(TypeError, match="goes to Maxima as text"):
+            to_max(forged)
     # A TypeError, so `sr_to_max` falls back to the guarded converter's text.
     for other in ("a;b", ("a",), 1j, _sage_class("sage.symbolic.constants", "Pi")(),
                   type("Integer", (int,), {"__module__": "__main__"})(3)):
@@ -170,10 +183,18 @@ class SymPyFloat(Basic):  # type: ignore[misc,valid-type]
 SymPyFloat.__module__ = "sympy.core.numbers"
 
 
-def test_sympy_gets_a_wrapped_value_only_as_a_sympy_object_or_a_number() -> None:
+def test_sympy_gets_a_wrapped_value_only_as_a_sympy_object_or_a_number(monkeypatch) -> None:
     value = conversions.guarded_sympy_value(lambda self, ex, obj: obj)
+    monkeypatch.setitem(sys.modules, "sympy.core.basic", types.SimpleNamespace(Basic=Basic))
     for plain in (3, True, 2.5, 1j, SymPyFloat()):
         assert value(None, None, plain) is plain
+    # SymPy's class itself, not one named so (item 131)
+    forged = type("Basic", (str,), {"__module__": "sympy.core.basic"})("x")
+    with pytest.raises(SecurityViolation, match="SymPy would read it as text"):
+        value(None, None, forged)
+    monkeypatch.setitem(sys.modules, "sympy.core.basic", None)
+    with pytest.raises(SecurityViolation, match="SymPy would read it as text"):
+        value(None, None, SymPyFloat())  # no SymPy: no SymPy objects either
     for text in ("a;b", _sage_class("sage.structure.element_wrapper", "ElementWrapper")()):
         with pytest.raises(SecurityViolation, match="SymPy would read it as text"):
             value(None, None, text)
@@ -373,3 +394,21 @@ def test_on_import_runs_a_guard_now_or_as_the_module_loads(
     conversions.on_import("sagemcp_imported", guard)  # a reset
     assert seen == ["sagemcp_imported", "sagemcp_imported"]
     assert conversions._ON_IMPORT["sagemcp_imported"] == [guard]
+
+
+def test_a_functions_printer_is_not_caller_codes() -> None:
+    """Review of ec9e1aa: `function('g', print_func=p)` printed every
+    expression of g through caller code's `p`, which chose the text SageMath
+    writes into Maxima, GAP or gp call by call."""
+    made = conversions.guarded_function_factory(lambda name, *a, **k: (name, a, k))
+    space: dict[str, object] = {"__name__": "__main__"}
+    exec(compile("def p(self, *args):\n    return 'g'", "<sagecell>", "exec"), space)
+    with pytest.raises(SecurityViolation, match="print_func is not offered"):
+        made("g", print_func=space["p"])
+    with pytest.raises(SecurityViolation, match="print_func is not offered"):
+        made("g", *([None] * 13), space["p"])  # by position too
+    with pytest.raises(SecurityViolation, match="print_func is not offered"):
+        made("g", print_func=staticmethod(space["p"]))  # wrapped: still caller code's
+    with pytest.raises(SecurityViolation, match="print_func is not offered"):
+        made("g", print_func=repr)  # none is taken (review of 6354be4)
+    assert made("g", 1)[1] == (1,) and made("g", print_func=None)[2] == {"print_func": None}

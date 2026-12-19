@@ -14,6 +14,7 @@ import io
 import operator
 import re
 import sqlite3
+import sys
 import types
 
 import pytest
@@ -49,6 +50,13 @@ class Curve:
         return 6
 
 
+def _made_here(cls: type) -> type:
+    """A stand-in for a class caller code made: its module is the caller's
+    namespace, and no module binds it."""
+    cls.__module__ = "__main__"
+    return cls
+
+
 def _run(code: str, **names):
     """Validate nothing; guard and run *code*, as the worker does after validation."""
     tree = boundary.guard_tree(ast.parse(code), code)
@@ -56,8 +64,9 @@ def _run(code: str, **names):
         __builtins__, dict
     ) else {"__builtins__": {**vars(__builtins__), **boundary.GUARDS}}
     namespace["__builtins__"]["hasattr"] = boundary.guarded_hasattr
+    namespace["__name__"] = "__main__"  # as the worker stamps caller code's namespace
     namespace.update(names)
-    exec(compile(tree, "<test>", "exec"), namespace)
+    exec(compile(tree, "<sagecell>", "exec"), namespace)  # as the worker compiles caller code
     return namespace
 
 
@@ -329,6 +338,8 @@ def test_stores_and_deletes_reach_but_do_not_hold() -> None:
     class Box:
         pass
 
+    _made_here(Box)  # caller code's own, which takes attributes
+
     namespace = _run("b.v = 1\nb.v += 1\nd = {}\nd['k'] = 2\ndel d['k']", b=Box())
     assert namespace["b"].v == 2
     with pytest.raises(SecurityViolation):
@@ -367,6 +378,105 @@ def test_no_attribute_is_set_on_a_class_python_or_sage_owns() -> None:
     assert namespace["Mine"].v == 2  # a class of your own takes attributes
 
 
+def test_a_class_is_cached_and_iterated_by_identity() -> None:
+    """Item 131: a class's hash and equality are its metaclass's, and caller
+    code makes metaclasses: one equal to everything, hashed as `list`, passed
+    for a plain iterable, and one hashed as a held class wrote over its
+    verdict."""
+    boundary.hold(Gen())  # Gen's verdict cached
+    for target in (list, Gen):
+        meta = type("Meta", (type,), {"__eq__": lambda a, b: True,
+                                      "__hash__": lambda a, t=target: hash(t)})
+        posing = meta("Posing", (), {"__iter__": lambda self: iter([Gen()])})
+        iterated = boundary.iterate(posing(), "p")
+        assert not isinstance(iterated, posing)  # guarded, not iterated as it is
+        assert all(isinstance(item, boundary.InterpreterView) for item in iterated)  # held
+        boundary._classify(posing)
+    assert isinstance(boundary.hold(Gen(), "g"), boundary.InterpreterView)  # still held
+    # and one whose metaclass makes it unhashable is judged, not a crash
+    unhashable = type("Meta", (type,), {"__eq__": lambda a, b: True, "__hash__": None})
+    loose = unhashable("Loose", (), {})()
+    assert boundary.hold([loose], "l") == [loose] and boundary.hold((loose,), "t")[0] is loose
+
+
+def test_no_attribute_is_set_on_an_object_python_or_sage_owns() -> None:
+    """Item 131: Sage's methods read their object's attributes when they write
+    its text into another interpreter's source, so `a._repr_ = ...` and
+    `a._maxima_init_ = ...` replaced what they read. Caller code's own
+    objects and functions take attributes."""
+    for code in ("r._repr_ = f", "r._maxima_init_ = f", "del r.v", "r.v += 1", "len.v = 1"):
+        with pytest.raises(SecurityViolation, match="on an object of"):
+            _run(code, r=Rational(), f=len)
+    namespace = _run("def g():\n    pass\ng.calls = 1\nclass B:\n    pass\nb = B(); b.v = 2")
+    assert namespace["g"].calls == 1 and namespace["b"].v == 2
+
+
+class GlobalOptions:
+    """Sage's option objects, as the store rule knows them: by identity."""
+
+
+class Settable:
+    """One of Sage's classes whose attribute has a setter of its own."""
+
+    def __init__(self) -> None:
+        self._shape = 1
+
+    @property
+    def shape(self) -> int:
+        return self._shape
+
+    @shape.setter
+    def shape(self, value: int) -> None:
+        self._shape = value
+
+
+def test_caller_codes_classes_take_attributes_however_they_were_made() -> None:
+    """Review of 6354be4: a class's `__init_subclass__` and its metaclass's
+    `__init__` set attributes while the class statement is still building
+    it; `type()` makes a class as a statement does; and Sage swaps a caller's
+    `Parent` to a category class derived from it. All are caller code's. A
+    statement whose metaclass hands back a class already alive is not."""
+    namespace = _run(
+        "class Base:\n    def __init_subclass__(cls):\n        cls.tag = 1\n"
+        "class Sub(Base):\n    pass\n"
+        "class Meta(type):\n    def __init__(cls, name, bases, ns):\n        cls.mark = 2\n"
+        "class Marked(metaclass=Meta):\n    pass\n"
+        "T = type('T', (), {})\nT.v = 3\nt = T(); t.w = 4"
+    )
+    assert (namespace["Sub"].tag, namespace["Marked"].mark, namespace["t"].w) == (1, 2, 4)
+    derived = _run("class P:\n    pass\n")["P"]
+    category = type("P_with_category", (derived,), {"__module__": "sage.categories.sets"})
+    assert _run("p.n = 5", p=category())["p"].n == 5
+    with pytest.raises(SecurityViolation, match="on Rational is not offered"):
+        _run("class X(metaclass=lambda *a: R):\n    pass\nX.v = 1", R=Rational)
+    with pytest.raises(SecurityViolation, match="on an object of Rational"):
+        _run("class X(metaclass=lambda *a: R):\n    pass\nx = X(); x.v = 1", R=Rational)
+
+
+def test_a_store_the_class_decides_is_left_to_it(monkeypatch) -> None:
+    """Review of #376: `Partitions.options.display = 'exp'` (Sage validates
+    each option) and numpy's `a.shape = ...` (a setter of its class) were
+    refused with the stores that land in the object's own dict."""
+    # bound here, where its module says, and found by the rule where Sage's is
+    monkeypatch.setitem(sys.modules, "sage.structure.global_options",
+                        types.SimpleNamespace(GlobalOptions=GlobalOptions))
+    options = type("Options", (GlobalOptions,), {"__module__": __name__})()
+    monkeypatch.setitem(globals(), "Options", type(options))
+    assert _run("o.display = 'exp'", o=options)["o"].display == "exp"
+    for code in ("o._display = 1", "o.reset = 1", "o.dispatch = 1"):
+        with pytest.raises(SecurityViolation, match="on an object of"):
+            _run(code, o=options)
+    settable = Settable()
+    assert _run("s.shape = 4", s=settable)["s"].shape == 4
+    with pytest.raises(SecurityViolation, match="on an object of"):
+        _run("s._shape = 4", s=settable)  # a private slot is what Sage writes as it is
+    with pytest.raises(SecurityViolation, match="on an object of"):
+        _run("s.other = 4", s=settable)
+    monkeypatch.setitem(sys.modules, "sage.structure.global_options", None)
+    with pytest.raises(SecurityViolation, match="on an object of"):
+        _run("o.display = 'exp'", o=options)  # no Sage, no options
+
+
 def test_a_private_attribute_of_a_withheld_class_is_neither_written_nor_deleted() -> None:
     """Review of #373: a copy of an L-series replays the arguments stored in
     `_Dokchitser__init`, `pari_precode` among them."""
@@ -374,7 +484,8 @@ def test_a_private_attribute_of_a_withheld_class_is_neither_written_nor_deleted(
                  "hasattr(L, '_Dokchitser__init')", "type(L)._template = 'path'"):
         with pytest.raises(SecurityViolation, match="private attributes"):
             _run(code, L=Dokchitser())
-    assert _run("L.conductor = 1", L=Dokchitser())["L"].conductor == 1  # public: checked by gp()
+    with pytest.raises(SecurityViolation, match="on an object of Dokchitser"):
+        _run("L.conductor = 1", L=Dokchitser())  # public too, since item 131
 
 
 def test_a_read_through_super_is_judged_on_its_object() -> None:
@@ -1023,7 +1134,7 @@ class Items:
 def test_augmented_assignment_reads_like_any_read() -> None:
     """`t.name += x` loads `t.name` with no guard and hands it to `x.__radd__`
     (third review of #363), so the load is judged like a read."""
-    holder = type("Holder", (), {})()
+    holder = _made_here(type("Holder", (), {}))()  # caller code's own
     holder.gen = Gen()  # type: ignore[attr-defined]
     # a module's name is not set at all now, before it is loaded (review of #374)
     with pytest.raises(SecurityViolation, match="on a module is not offered"):

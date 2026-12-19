@@ -418,6 +418,8 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
         group.__init__(g, None, "SymmetricGroup(3);1")
     group.__init__(g, ["(1,2)"])  # not a string: GAP never reads it
     assert group.semidirect_product(g, "N", [["(1,2)"], []]) == "semidirect"  # checked by Sage
+    with pytest.raises(SecurityViolation, match="A generator list"):  # only True skips it
+        group.semidirect_product(g, "N", [["(1,2);b"], []], check=_Agreeing())
     with pytest.raises(SecurityViolation, match="A generator list"):
         group.semidirect_product(g, "N", [["(1,2);b"], []], check=False)
     # unchecked, each automorphism's images go to GAP: Sage's permutations only
@@ -523,7 +525,10 @@ def test_classes_sage_builds_at_run_time_are_its_own(monkeypatch) -> None:
         pass
 
     def dynamic_class_internal(name: str, bases: tuple[type, ...], cls: Any = None) -> type:
-        return DynamicMetaclass(name, bases, dict(cls.__dict__) if cls is not None else {})
+        methods = dict(cls.__dict__) if cls is not None else {}
+        for key in ("__dict__", "__weakref__"):  # as Sage's drops them
+            methods.pop(key, None)
+        return DynamicMetaclass(name, bases, methods)
 
     DynamicMetaclass.__module__ = "sage.structure.dynamic_class"  # bound there, as Sage's is
     DynamicMetaclass.__qualname__ = "DynamicMetaclass"
@@ -548,6 +553,233 @@ def test_classes_sage_builds_at_run_time_are_its_own(monkeypatch) -> None:
             arguments.check_text("A number", cls(1.0), arguments.NUMBER)
     sub = type("Sub", (built,), {})  # a subclass caller code makes: judged as its own
     assert arguments.defined_here(sub)
+
+
+def test_what_caller_code_made_is_known_by_its_class_or_its_code() -> None:
+    """Item 131: an object of a class caller code made, a function it compiled
+    (its code's filename, which only `compile()` sets) or a method bound to
+    either; never an object of an immutable class, which only C makes."""
+    from sagemath_mcp import evals
+
+    assert arguments.CALLER_FILENAMES <= evals.WORKER_FILENAMES
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("def f():\n    pass\nclass C:\n    def m(self):\n        pass\n"
+                 "c = C()", "<sagecell>", "exec"), space)
+    for made in (space["f"], space["c"], space["c"].m, _Listed([1])):
+        assert arguments.caller_made(made)
+    for theirs in (len, None, 1, "text", _Methods(), _Methods().answer, arguments.caller_made,
+                   type("Built", (), {}).__init__):
+        assert not arguments.caller_made(theirs)
+    assert not arguments.defined_here(type(None)) and not arguments.defined_here(type(len))
+
+
+class _Holder:
+    """One of Sage's classes whose objects keep attributes (as QQbar's do)."""
+
+    def __str__(self) -> str:
+        return "2"
+
+
+def test_an_object_holding_caller_codes_object_is_refused() -> None:
+    """Item 131: one of Sage's objects asks what it holds for its text, so an
+    object caller code planted there (`rename()` of a str subclass, a private
+    setter) chose the text SageMath writes."""
+    planted = _Listed([1])
+    for held in (planted, [1, planted], (planted,), {planted.__class__: 1}, {1: planted}):
+        holder = _Holder()
+        holder.descr = held  # type: ignore[attr-defined]
+        with pytest.raises(SecurityViolation, match="'descr' holds an object made here"):
+            arguments.check_text("An initial condition", holder, arguments.NUMBER)
+    holder = _Holder()
+    holder.descr, holder.cache = "2", [1, 2]  # type: ignore[attr-defined]
+    arguments.check_text("An initial condition", holder, arguments.NUMBER)  # its own: passes
+    # a `__dict__` descriptor of another class, as a class of methods copied
+    # into one Sage builds would carry: no dict to read
+    odd = type("Odd", (), {"__dict__": _Holder.__dict__["__dict__"], "__str__": lambda self: "2"})
+    _bind_here(odd)
+    arguments.check_text("A number", odd(), arguments.NUMBER)
+
+
+def _bind_here(cls: type) -> None:
+    cls.__module__ = __name__
+    globals()[cls.__qualname__] = cls
+
+
+class _Agreeing:
+    """Caller code's object that answers `==` and truthiness as it likes."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __bool__(self) -> bool:
+        self.asked += 1
+        return self.asked > 1
+
+    __hash__ = object.__hash__
+
+
+_Agreeing.__module__ = "__main__"
+
+
+class _Falsy(str):
+    def __bool__(self) -> bool:
+        return False
+
+
+_Falsy.__module__ = "__main__"
+
+
+def test_a_value_is_not_asked_about_itself(monkeypatch) -> None:
+    """The last review of #375: truthiness, `==` and `in` ask the value (or its
+    metaclass), which answers once for the check and again for Sage."""
+    _calls, original = _recorder()
+    L = _Dokchitser()
+    init = arguments.guard_method(L, "init_coeffs", original)
+    with pytest.raises(SecurityViolation, match="pari_precode is not offered"):
+        init([1], 1, None, _Falsy("tau(n)=1"))  # falsy for the check
+    assert init([1], 1, None, "") == "ran" and init([1], 1, None, None) == "ran"
+    ex = _Expression()
+    with pytest.raises(SecurityViolation, match="True or False"):
+        arguments.guard_method(ex, "expand_trig", original)(full=_Agreeing())
+    assert arguments.guard_method(ex, "expand_trig", original)(full=1, plus=0) == "ran"
+    with pytest.raises(SecurityViolation, match="class defined here"):
+        arguments.guard_method(ex, "factor", original)(dontfactor=_Falsy("x"))
+    ns: dict[str, Any] = {"number_of_tuples": original}
+    arguments.guard_namespace(ns)
+    with pytest.raises(SecurityViolation, match="The algorithm is not offered"):
+        ns["number_of_tuples"](["a;b"], 2, algorithm=_Falsy("gap"))
+    assert ns["number_of_tuples"]([1, 2], 2) == "ran"
+    agreeing_meta = type("Meta", (type,), {"__eq__": lambda a, b: True, "__hash__": None})
+    agreeing_meta.__module__ = "__main__"
+    with pytest.raises(SecurityViolation, match="whole number"):
+        arguments._whole("lim1", agreeing_meta("X", (), {})())  # says it is `int`
+    integer = type("Integer", (int,), {})
+    _bind(monkeypatch, integer, "sage.rings.integer")
+    assert arguments.guard_method(ex, "expand_trig", original)(full=integer(1)) == "ran"
+
+
+def test_a_class_is_read_through_type_not_its_metaclass() -> None:
+    """Review of #376: plain attribute lookup on a class asks its metaclass
+    first, and caller code's metaclass answered `__flags__` (immutable, as
+    if built in) and `__mro__` (Dokchitser's and Expression's left out) with
+    properties."""
+    flags = type("Flags", (type,), {"__flags__": property(lambda c: 1 << 8)})
+    posing = type("Posing", (flags,), {"__flags__": property(lambda c: 1 << 8)})
+    built_in = posing("A", (str,), {})
+    assert arguments.defined_here(built_in) and arguments.caller_made(built_in("gap"))
+    hiding = type("Hiding", (type,), {"__mro__": property(lambda c: (c, object))})
+    hiding.__module__ = "__main__"
+    for base, name in ((_Dokchitser, "_gp_eval"), (_Expression, "factor")):
+        sub = hiding("Sub", (base,), {})
+        _calls, original = _recorder()
+        if name.startswith("_"):
+            with pytest.raises(SecurityViolation, match="private attributes"):
+                arguments.guard_method(sub(), name, original)
+        else:
+            with pytest.raises(SecurityViolation):
+                arguments.guard_method(sub(), name, original)(["x;b"])
+    # made where no `__name__` is, a class has no module at all; or one that
+    # is not a string: none of Sage's
+    nameless = eval("type('Nameless', (), {})", {"__builtins__": __builtins__})
+    assert "__module__" not in vars(nameless) and arguments.defined_here(nameless)
+    assert arguments.defined_here(type("Numbered", (), {"__module__": 1}))
+
+
+def test_a_list_is_judged_by_everything_it_holds() -> None:
+    """Review of #376: a plain list passed whole (`number_of_tuples(S, ...)`)
+    is written as its items' text, nested ones too."""
+    for value in ([_Listed([1])], [1, (2, [_Listed([1])])], {1: [_Listed([1])]}):
+        with pytest.raises(SecurityViolation, match="or a list holding one"):
+            arguments.check_text("A set given to GAP", value, arguments.NUMBER_LIST)
+    loop: list[Any] = [1]
+    loop.append(loop)
+    assert not arguments._planted(loop)  # a cycle is walked once
+
+
+def _factory() -> type:
+    class NewSymbolicFunction:  # as Sage defines `function()`'s class: in a function
+        pass
+
+    NewSymbolicFunction.__module__ = "sage.symbolic.function_factory"
+    return NewSymbolicFunction
+
+
+def test_what_may_take_attributes_must_be_shown_caller_codes() -> None:
+    """Review of #376: `function()`'s class is Sage's, defined in a function,
+    where no module binds it; failing closed for refusals, `caller_made`
+    called it caller code's, and so it took `_maxima_init_`."""
+    sages = _factory()
+    assert arguments.caller_made(sages()) and not arguments.made_here(sages())
+    assert not arguments.made_here(sages) and not arguments.made_here(_Methods().answer)
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("class C:\n    def m(self):\n        pass\n    s = staticmethod(m)\n"
+                 "    p = property(m)\ndef f():\n    pass\nc = C()\nT = type('T', (), {})",
+                 "<sagecell>", "exec"), space)
+    for mine in (space["C"], space["c"], space["f"], space["c"].m, space["T"], space["T"]()):
+        assert arguments.made_here(mine)
+    # a class Sage derives from one of caller code's (a category class)
+    derived = type("C_with_category", (space["C"],), {"__module__": "sage.categories.x"})
+    assert arguments.made_here(derived())
+    # the worker's own classes say `__main__` too, run as `-m` (review of
+    # ec9e1aa); one defined in a function has functions of the worker's own
+    # (review of 6354be4), as does any class whose methods are not caller code's
+    worker: dict[str, Any] = {"__name__": "__main__"}  # the worker's module, run as `-m`
+    exec(compile("def call(self):\n    return 1", "/srv/_sage_worker.py", "exec"), worker)
+    call = worker["call"]
+    worker_like = type("BoundedAttrCall", (), {"__module__": "__main__", "__call__": call})
+    assert not arguments.made_here(worker_like) and not arguments.made_here(worker_like())
+    for wrapped in (staticmethod(call), classmethod(call), property(call)):
+        assert not arguments.made_here(type("W", (), {"__module__": "__main__", "w": wrapped}))
+    # a library function held as a class attribute is no sign either way
+    # (review of a8ed7b6: `solver = solve`)
+    model = type("Model", (), {"__module__": "__main__", "solver": arguments.check_text,
+                               "draw": staticmethod(len)})
+    assert arguments.made_here(model) and arguments.made_here(model())
+    assert not arguments.made_here(type("Imm", (), {}).__class__)  # `type` itself
+
+
+def test_the_workers_own_module_classes_are_not_caller_codes(monkeypatch) -> None:
+    """Run as `-m`, the worker's module is `__main__` and binds its classes;
+    caller code's namespace is no module's."""
+    bound = type("Bound", (), {"__module__": "__main__"})
+    monkeypatch.setattr(sys.modules["__main__"], "Bound", bound, raising=False)
+    assert not arguments.made_here(bound) and not arguments.made_here(bound())
+
+
+class _Sequence(list):
+    """Sage's list subclass (`Sequence`), bound where it says."""
+
+
+class _FrozenSet(frozenset):
+    pass
+
+
+class _Dict(dict):
+    pass
+
+
+def test_sages_own_containers_are_looked_into() -> None:
+    """Review of #376: `Sequence([1, C()])` keeps the caller's object, and its
+    text is its items'."""
+    for value in (_Sequence([1, _Listed([1])]), _FrozenSet({1, _Agreeing()}),
+                  _Dict({1: _Listed([1])}), (1, _Sequence([_Listed([2])]))):
+        with pytest.raises(SecurityViolation, match="or a list holding one"):
+            arguments.check_text("A set given to GAP", value, arguments.NUMBER_LIST)
+    arguments.check_text("A set given to GAP", _Sequence([1, 2]), arguments.NUMBER_LIST)
+
+
+def test_an_option_takes_no_value_caller_code_made() -> None:
+    """Review of #376: Sage's option setter checks a value's kind, and a
+    caller's `str` subclass chose the text Sage builds from it."""
+    _calls, original = _recorder()
+    setitem = arguments._option_value(original)
+    assert setitem(None, "convention", "French") == "ran"
+    for value in (_Falsy("French"), [_Falsy("x")]):
+        with pytest.raises(SecurityViolation, match="An option's value is not offered"):
+            setitem(None, "convention", value)
 
 
 def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:

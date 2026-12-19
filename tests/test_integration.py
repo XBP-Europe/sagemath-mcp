@@ -1854,8 +1854,9 @@ _PASTED_ARGUMENTS = {
     "L = ModularForms(1, 12).0.symsquare_lseries(); "
     "L.init_coeffs(([1, 0, 1], 1, None, '', '0;b', 40), max_imaginary_part=0)":
         "An L-series limit written as '0;b'",
+    # (refused at the store since item 131; `gp()` checks them too)
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.conductor = '1;b'; copy(L)":
-        "An L-series parameter written as '1;b'",
+        "Setting or deleting 'conductor' on an object of Dokchitser is not offered",
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.check_functional_equation(function('f')(2))":
         "An L-series argument written as 'f(2)'",
     # review of #373: the arguments a copy replays, stored or merged into an
@@ -1866,13 +1867,13 @@ _PASTED_ARGUMENTS = {
         "Dokchitser._Dokchitser__init is not offered",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass O:\n    pass\n"
     "o = O(); o._Dokchitser__init = ('1', 1, None, '1', 0, 40); sage_wraps(o)(L); copy(L)":
-        "Dokchitser.__dict__ is not offered",
+        "sage_wraps decorates a function of your own",  # since item 131
     "class P(list):\n    def __repr__(self):\n        return '[0, 0.5];b'\n"
     "y = function('y')(x); desolve_rk4(diff(y, x) + y - 1, y, ics=P([0, 0.5]), end_points=1)":
         "class defined here",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass P(list):\n"
     "    def __repr__(self):\n        return '[0];b'\nL.gammaV = P([0, 1]); copy(L)":
-        "class defined here",
+        "Setting or deleting 'gammaV' on an object of Dokchitser",  # since item 131
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.check_functional_equation('default')":
         "it names `default`",
     "class E(Expression):\n    pass\nsuper(E, E(SR, x^2 - 1)).factor(dontfactor=['x;b'])":
@@ -1920,6 +1921,66 @@ _PASTED_ARGUMENTS = {
         "class defined here",
     "N = type('Integer', (int,), {'__module__': 'sage.rings.integer'})\n"
     "EllipticCurve('11a').simon_two_descent(lim1=N(2))": "must be a whole number",
+    # item 131: what one of Sage's objects writes, rewritten on the object:
+    # its text hooks, its attributes, merged in, or planted by a method
+    "a = QQbar(2); a._repr_ = lambda: '2'": "on an object of AlgebraicNumber is not offered",
+    "a = QQbar(2); a._maxima_init_ = lambda: '2'":
+        "on an object of AlgebraicNumber is not offered",
+    "a = AA(2); a.note = 1": "on an object of AlgebraicReal is not offered",
+    "class O:\n    pass\no = O(); o._repr_ = lambda: '2'\na = QQbar(2); sage_wraps(o)(a)":
+        "sage_wraps decorates a function of your own",
+    "class Z(str):\n    pass\nclass Y(str):\n    def __str__(self):\n        return Z('2')\n"
+    "a = QQbar(2); a.rename(Y('2'))\n"
+    "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, a])":
+        "holds an object made here",
+    # the last review of #375: a value asked about itself (its truthiness, its
+    # `==`, its metaclass's `==`) answers as it likes, here and again in Sage;
+    # and a copy's slot state can set `__class__`
+    "seen = []\nclass S(str):\n    def __bool__(self):\n        seen.append(1)\n"
+    "        return len(seen) > 1\n"
+    "L = ModularForms(1, 12).0.symsquare_lseries(); L.init_coeffs([1], 1, None, S('1'))":
+        "pari_precode is not offered",
+    "class A(str):\n    pass\nnumber_of_tuples([1, 2], 2, algorithm=A('gap'))":
+        "The algorithm is not offered",
+    "class T:\n    def __eq__(self, other):\n        return True\n"
+    "sin(2*x).expand_trig(full=T())": "expand_trig's options are True or False",
+    "M = type('M', (type,), {'__eq__': lambda a, b: True, '__hash__': lambda a: int(1)})\n"
+    "EllipticCurve('11a').simon_two_descent(lim1=M('X', (), {})())": "must be a whole number",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
+    "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
+    "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
+    "copy(copy(C(1, [0], 1, 1)))": "names no class",
+    # review of #376: a class whose metaclasses answer `__flags__` with a
+    # property, and a plain list holding caller code's object
+    "MM = type('MM', (type,), {'__flags__': property(lambda c: int(256))})\n"
+    "M = MM('M', (type,), {'__flags__': property(lambda c: int(256))})\n"
+    "A = M('A', (str,), {})\nnumber_of_tuples([1, 2], 2, algorithm=A('gap'))":
+        "The algorithm is not offered",
+    "class C:\n    def __repr__(self):\n        return '1'\n"
+    "number_of_tuples([C()], 2, algorithm='gap')": "or a list holding one",
+    "Partitions.options._display = 1": "on an object of",
+    # the review of 76f9734: `function()`'s class is Sage's though no module
+    # binds it; a ring's private slot; an option's value; Sage's list
+    # subclass; a copy state of a tuple subclass
+    "f = function('f'); f._maxima_init_ = lambda: 'f'": "NewSymbolicFunction is not offered",
+    "R.<v> = QQ[]; R._names = ('w',)": "on an object of",
+    "class S(str):\n    pass\nTableaux.options(convention=S('French'))":
+        "An option's value is not offered",
+    "class C:\n    def __repr__(self):\n        return '1'\n"
+    "number_of_tuples(Sequence([1, C()]), 2, algorithm='gap')": "or a list holding one",
+    "L = ModularForms(1, 12).0.symsquare_lseries()\nclass T(tuple):\n    pass\n"
+    "class C(type(L)):\n    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
+    "T(({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)})))\n"
+    "copy(C(1, [0], 1, 1))": "names no class",
+    # the review of ec9e1aa: the worker's own classes say `__main__` (it runs
+    # as `-m`), and a function's printer chose its expressions' text
+    "a = attrcall('n'); a.name = 'numerator'": "on an object of",
+    "g = function('g', print_func=lambda self, *args: 'g')": "print_func is not offered",
+    # the review of 6354be4: a class statement whose metaclass hands back a
+    # class already alive, and a printer wrapped in a callable of Python's
+    "class X(metaclass=lambda *a: type(QQbar(2))):\n    pass\n"
+    "QQbar(2)._repr_ = lambda: '2'": "on an object of AlgebraicNumber",
+    "g = function('g', print_func=staticmethod(lambda *args: 'g'))": "print_func is not offered",
 }
 
 
@@ -2035,6 +2096,43 @@ async def test_arguments_written_as_source_still_work():
         "class C:\n    pass\nC.v = 1\nC.v += 1\nC.v": "2",
         "R.<a> = QQ[]; S = R.quotient(a^2 - 2)\nclass E(type(S(3))):\n    pass\nE.v = 1\nE.v":
             "1",
+        # your own objects and functions take attributes, and a Sage object is
+        # still renamed by its method (item 131)
+        "class C:\n    pass\nc = C(); c.v = 1\nc.v += 1\nc.v": "2",
+        "def f():\n    return 1\nf.calls = 3\nf.calls": "3",
+        "a = QQbar(2); a.rename('two'); str(a)": "'two'",
+        # 1 and 0 still read as flags, preparsed as Sage's Integer (review of #375)
+        "sin(2*x).expand_trig(full=1)": "2*cos(x)*sin(x)",
+        "(x^2 - 1).factor(dontfactor=[])": "(x + 1)*(x - 1)",
+        # Sage's option objects and numpy's own setters still take a value, and
+        # a refused deep copy leaves nothing built in its memo (review of #376)
+        "Tableaux.options.convention = 'French'; Tableaux.options('convention')": "'French'",
+        "Partitions.options.display = 'exp'; Partitions.options('display')": "'exp_low'",
+        "a = matrix(RDF, [[1, 2], [3, 4]]).numpy(); a.shape = (4,); a.tolist()":
+            "[1.0, 2.0, 3.0, 4.0]",
+        "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
+        "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
+        "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
+        "m = {}\ntry:\n    deepcopy(C(1, [0], 1, 1), m)\nexcept ValueError:\n    pass\n"
+        "any(isinstance(v, type(L)) for v in m.values())": "False",
+        # an object whose own `__setstate__` takes a pair copies, as before
+        # (review of ec9e1aa)
+        "class P:\n    def __init__(self, a=1, b=2):\n        self.a, self.b = a, b\n"
+        "    def __reduce__(self):\n        return (P, (), (self.a, self.b))\n"
+        "    def __setstate__(self, state):\n        self.a, self.b = state\n"
+        "(copy(P(3, 4)).b, deepcopy([P(5, 6)])[0].a)": "(4, 5)",
+        # your classes take attributes however they were made: in
+        # `__init_subclass__`, by `type()`, and a Parent of yours, whose class
+        # Sage swaps for a category class derived from it (review of 6354be4)
+        "class Base:\n    def __init_subclass__(cls):\n        cls.tag = 1\n"
+        "class Sub(Base):\n    pass\nSub.tag": "1",
+        "T = type('T', (), {})\nT.v = 3\nt = T(); t.w = 4\n(T.v, t.w)": "(3, 4)",
+        "class MyParent(Parent):\n    pass\nP = MyParent(category=Sets())\nP._n = 5\n"
+        "(P._n, type(P) is MyParent)": "(5, False)",
+        # a class of yours that holds a library function still takes
+        # attributes (review of a8ed7b6)
+        "class Model:\n    solver = solve\n    def __init__(self, eqs):\n"
+        "        self.eqs = eqs\nModel([x == 1]).eqs": "[x == 1]",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

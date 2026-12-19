@@ -503,7 +503,7 @@ def test_sage_wraps_copies_only_a_routines_metadata(monkeypatch):
     the decorator use and refuses both."""
     import functools
 
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import _sage_worker, arguments
 
     def real(wrapped, assigned=functools.WRAPPER_ASSIGNMENTS, updated=functools.WRAPPER_UPDATES):
         return functools.partial(functools.update_wrapper, wrapped=wrapped,
@@ -527,6 +527,12 @@ def test_sage_wraps_copies_only_a_routines_metadata(monkeypatch):
     def wrapper(*args):
         return square(*args)
 
+    # this file's functions stand for caller code's: only its own take the
+    # wrapped one's names and attributes (item 131)
+    with pytest.raises(SecurityViolation, match="decorates a function of your own"):
+        _sage_worker._guarded_sage_wraps(square)(wrapper)
+    monkeypatch.setattr(arguments, "CALLER_FILENAMES",
+                        arguments.CALLER_FILENAMES | {wrapper.__code__.co_filename})
     wrapped = _sage_worker._guarded_sage_wraps(square)(wrapper)
     assert wrapped(3) == 9 and wrapped.__doc__ == "Square n." and wrapped.__name__ == "square"
     # The decorator it returns takes the wrapper and nothing else: Sage's own
@@ -630,6 +636,109 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
 
     mine = Own()
     assert copy.copy(mine).items == [1] and copy.deepcopy(mine).items == [1]
+    class Other:
+        pass
+
+    class Swapping:
+        def __reduce__(self):  # a slot state sets `__class__` (review of #375)
+            return (Swapping, (), ({"planted": 1}, {"__class__": Other}))
+
+    for copier in (copy.copy, copy.deepcopy):
+        with pytest.raises(SecurityViolation, match="names no class"):
+            copier(Swapping())  # refused before anything is built (review of #376)
+
+    class Pair(tuple):
+        pass
+
+    class Slots(dict):
+        pass
+
+    for odd in (Pair(({"planted": 1}, {"z": 1})), ({"planted": 1}, Slots(z=1))):
+        class Shaped:
+            def __reduce__(self, state=odd):  # copy's own tests are looser
+                return (Shaped, (), state)
+
+        with pytest.raises(SecurityViolation, match="sets no special attribute"):
+            copy.copy(Shaped())
+
+    class Slotted:
+        __slots__ = ("z",)
+
+    slotted = Slotted()
+    slotted.z = 1
+    assert copy.copy(slotted).z == 1  # Python's own slot state passes
+
+    class Paired:  # a pair for its own `__setstate__`, which copy never reads as slots
+        def __init__(self, a=1, b=2):
+            self.a, self.b = a, b
+
+        def __reduce__(self):
+            return (Paired, (), (self.a, self.b))
+
+        def __setstate__(self, state):
+            self.a, self.b = state
+
+    assert (copy.copy(Paired(3, 4)).b, copy.deepcopy([Paired(5, 6)])[0].a) == (4, 5)
+
+    # a `__setstate__` copy may not find after all: a property can hide it, and
+    # a `__getattribute__` of caller code's can answer otherwise (review of
+    # 6354be4); then the pair is read as slots, and judged as such
+    class Hidden:
+        __setstate__ = property(lambda self: 1 / 0)
+
+        def __reduce__(self):
+            return (Hidden, (), ({}, {"__weakref__": 1}))
+
+    space: dict[str, object] = {"__name__": "__main__"}  # caller code's own class
+    exec(compile(
+        "class Answering:\n"
+        "    def __reduce__(self):\n        return (Answering, (), ({}, {'__weakref__': 1}))\n"
+        "    def __setstate__(self, state):\n        pass\n"
+        "    def __getattribute__(self, name):\n"
+        "        return object.__getattribute__(self, name)\n",
+        "<sagecell>", "exec"), space)
+    # and a descriptor whose metaclass fakes the flags of a C-made one (review
+    # of a8ed7b6): not taken for a method copy will call
+    faking = type("Faking", (type,), {"__flags__": property(lambda c: 1 << 8)})
+    posing = faking("Posing", (), {"__get__": lambda self, obj, kind=None: 1 / 0})
+
+    class Posed:
+        __setstate__ = posing()
+
+        def __reduce__(self):
+            return (Posed, (), ({}, {"__weakref__": 1}))
+
+    for odd in (Hidden, space["Answering"], Posed):
+        with pytest.raises(SecurityViolation, match="sets no special attribute"):
+            copy.copy(odd())
+
+    class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
+        def __reduce__(self):
+            return (Inheriting, (), {"__class__": Other})
+
+        def __setstate__(self, state):
+            pass
+
+    for state_key in ("__class__", 1):
+        Inheriting.__reduce__ = lambda self, k=state_key: (Inheriting, (), {k: Other})
+        with pytest.raises(SecurityViolation, match="names no class"):
+            copy.copy(Inheriting())
+
+    class Turning:
+        def __reduce__(self):
+            return (Turning, (), {"planted": 1})
+
+        def __setstate__(self, state):  # changes its class all the same
+            self.__class__ = Other
+
+    memo: dict[int, object] = {}
+    turning = Turning()
+    with pytest.raises(SecurityViolation, match="made it a Other"):
+        copy.deepcopy(turning, memo)
+    assert id(turning) not in memo  # nothing built is left in a memo the caller owns
+    with pytest.raises(SecurityViolation, match="made it a Other"):
+        copy.copy(Turning())  # a shallow copy keeps no memo
+
     class Stateless:
         def __reduce__(self):
             return (Stateless, ())
@@ -2426,6 +2535,12 @@ def test_attrcall_on_sage_holds_and_reaches(monkeypatch) -> None:
     from tests.test_boundary import _lattice_polytope
 
     assert worker._guarded_attrcall("LatticePolytope")(_lattice_polytope()) == 3
+    # the name is screened again as it is read, not only when it is given
+    # (review of ec9e1aa: a store renamed it to a dunder)
+    renamed = worker._guarded_attrcall("order")
+    renamed.name = "__subclasses__"
+    with pytest.raises(ValueError, match="Blocked attrcall"):
+        renamed(Curve())
     with pytest.raises(SecurityViolation, match="imported"):
         worker._guarded_attrcall("Popen", ["true"])(_lattice_polytope())
     worker._bounded_attrcall_class.cache_clear()

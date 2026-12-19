@@ -64,11 +64,12 @@ from __future__ import annotations
 import ast
 import operator
 import string
+import sys
 import types
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
-from .arguments import behind_super, defined_here, guard_method, refuse_private
+from .arguments import behind_super, guard_method, made_here, refuse_private
 from .conversions import check_name
 from .policy import SecurityViolation
 from .scrub_catalog import DANGEROUS_SAGE_MODULES
@@ -274,20 +275,34 @@ _VIEW = 4        # an InterpreterView
 _MODULE = 5      # a module: judged by its name, value by value
 _LAZY = 6        # a lazy-import proxy: judged by what it stands for
 
-_VERDICTS: dict[type, Any] = {}
-_verdict_of = _VERDICTS.get
+# By id, with the class kept and compared by identity: a class's hash and
+# equality are its metaclass's to define, and caller code can make the
+# metaclass, so a class keyed by itself could take another's entry, or write
+# over it (item 131).
+_VERDICTS: dict[int, tuple[type, Any]] = {}
+
+
+def _verdict_of(cls: type) -> Any:
+    """The cached verdict for values of type *cls*, or None."""
+    entry = _VERDICTS.get(id(cls))
+    return entry[1] if entry is not None and entry[0] is cls else None
+
+
 # Types whose values a container may hold without a closer look: everything
-# that is neither an interpreter object, a container nor a class.
-_HARMLESS: set[type] = set()
+# that is neither an interpreter object, a container nor a class. By id, as
+# the verdicts are, which keep each class alive (item 131).
+_HARMLESS: set[int] = set()
 
 _CONTAINER_TYPES: tuple[type, ...] = (
     list, tuple, dict, set, frozenset,
     type({}.keys()), type({}.values()), type({}.items()),
 )
-# Iterated as they are: their contents were held when they were produced.
-_PLAIN_ITERABLES: frozenset[type] = frozenset(
-    {list, tuple, dict, set, frozenset, str, bytes, bytearray, range,
-     type({}.keys()), type({}.values()), type({}.items())}
+# Iterated as they are: their contents were held when they were produced. By
+# id (built-in types live as long as the process): membership asks a class's
+# metaclass `__eq__`, so a caller's class could pass for `list` (item 131).
+_PLAIN_ITERABLES: frozenset[int] = frozenset(
+    map(id, (list, tuple, dict, set, frozenset, str, bytes, bytearray, range,
+             type({}.keys()), type({}.values()), type({}.items())))
 )
 _ROUTINE_TYPES: tuple[type, ...] = (
     types.FunctionType, types.MethodType, types.BuiltinFunctionType,
@@ -310,6 +325,7 @@ _MODULE_OF = type.__dict__["__module__"].__get__
 _QUALNAME_OF = type.__dict__["__qualname__"].__get__
 _NAME_OF = type.__dict__["__name__"].__get__
 _MRO_OF = type.__dict__["__mro__"].__get__
+_DICT_OF = type.__dict__["__dict__"].__get__
 # A module's own namespace, read through `ModuleType`'s descriptor: the name a
 # module was made with, which a subclass cannot answer for.
 _MODULE_DICT_OF: Callable[[types.ModuleType], dict[str, Any]] = (
@@ -358,9 +374,10 @@ def is_module(value: Any) -> bool:
 
 def _classify(cls: type) -> Any:
     """The verdict for values of type *cls*, computed once and cached."""
-    verdict: Any = _INTERNAL_TYPES.get(cls, _CLEAN)
+    verdict: Any = next((kind for internal, kind in _INTERNAL_TYPES.items()
+                         if internal is cls), _CLEAN)
     if verdict is not _CLEAN:
-        _VERDICTS[cls] = verdict
+        _VERDICTS[id(cls)] = (cls, verdict)
         return verdict
     for base in _MRO_OF(cls):
         key = (_MODULE_OF(base), _QUALNAME_OF(base))
@@ -382,9 +399,9 @@ def _classify(cls: type) -> Any:
             verdict = _CONTAINER
         elif issubclass(cls, _ROUTINE_TYPES) or _NAME_OF(cls) in _ROUTINE_CLASS_NAMES:
             verdict = _ROUTINE
-    _VERDICTS[cls] = verdict
+    _VERDICTS[id(cls)] = (cls, verdict)
     if verdict is _CLEAN or verdict is _ROUTINE or verdict is _VIEW:
-        _HARMLESS.add(cls)
+        _HARMLESS.add(id(cls))
     return verdict
 
 
@@ -547,7 +564,7 @@ def _refuse_contents(container: Any, where: str) -> None:
     seen = {id(container)}
     while pending:
         current = pending.pop()
-        if _HARMLESS.issuperset(map(type, _contents(current))):
+        if _HARMLESS.issuperset(map(id, map(type, _contents(current)))):
             continue  # the common case, checked at C speed
         for item in _contents(current):
             verdict = _verdict(item)
@@ -594,7 +611,7 @@ def _held(value: Any, verdict: Any, where: str) -> Any:
         # A plain tuple or list of ordinary values -- what `enumerate` and
         # `zip` yield on every step -- is settled at C speed.
         cls = type(value)
-        if (cls is tuple or cls is list) and _HARMLESS.issuperset(map(type, value)):
+        if (cls is tuple or cls is list) and _HARMLESS.issuperset(map(id, map(type, value))):
             return value
         if _is_namespace(value):
             return _view(NAMESPACE_KIND, value, where)
@@ -680,20 +697,60 @@ def store(value: Any, attribute: str) -> Any:
     by identity look it up there, so a name set on one would forge a class
     (review of #374). Nor one of Python's or Sage's classes, for the same
     lookup, and because it changes every object of the class (review of
-    #375). Otherwise as `reach`."""
+    #375). Nor an object of one of those classes: Sage's methods read its
+    attributes when they write its text into another interpreter's source,
+    and `a._repr_ = ...` or `a._maxima_init_ = ...` replaced what they read
+    (item 131). Caller code's own objects and functions take attributes."""
+    reach(value, attribute)
     if is_module(value):
         raise SecurityViolation(
             f"Setting or deleting '{attribute}' on a module is not offered: the module's "
             "own functions read it. Keep the value in a variable of your own"
         )
     target = _resolved(value) if _verdict(value) is _LAZY else value
-    if isinstance(target, type) and not defined_here(target):
+    if isinstance(target, type):
+        if not made_here(target):
+            raise SecurityViolation(
+                f"Setting or deleting '{attribute}' on {target.__qualname__} is not offered: it "
+                "is one of SageMath's or Python's classes, and every object of it would "
+                "change. Subclass it, or keep the value in a variable of your own"
+            )
+    elif not made_here(target) and not _class_sets(target, attribute):
         raise SecurityViolation(
-            f"Setting or deleting '{attribute}' on {target.__qualname__} is not offered: it is "
-            "one of SageMath's or Python's classes, and every object of it would change. "
-            "Subclass it, or keep the value in a variable of your own"
+            f"Setting or deleting '{attribute}' on an object of {type(target).__qualname__} is "
+            "not offered: it is one of SageMath's or Python's classes, whose methods read "
+            "their object's attributes, its text among them. Keep the value in a variable of "
+            "your own"
         )
-    return reach(value, attribute)
+    return value
+
+
+# What Sage's option objects (`Partitions.options`) store as they are, past
+# the validation every other name gets (`GlobalOptions.__setattr__`).
+_OPTION_INTERNALS = frozenset({"reset", "dispatch", "default_value"})
+
+
+def _class_sets(target: Any, attribute: str) -> bool:
+    """Does *target*'s class decide what storing *attribute* does, rather
+    than it landing in the object's own dict, where Sage's methods read it?
+    A data descriptor the class defines does (numpy's `shape`, a property
+    with a setter), and so does Sage's option setter for an option's name
+    (`Partitions.options.display = 'exp'`), which it validates (review of
+    #376)."""
+    cls = type(target)
+    for klass in _MRO_OF(cls):
+        found = _DICT_OF(klass).get(attribute)
+        if found is not None:
+            # a public one: a private slot (`cdef public _names`) is what Sage
+            # writes as it is, a ring's variable names into GAP (review of #376)
+            return hasattr(type(found), "__set__") and not attribute.startswith("_")
+    options = getattr(sys.modules.get("sage.structure.global_options"), "GlobalOptions", None)
+    return (
+        options is not None
+        and any(klass is options for klass in _MRO_OF(cls))
+        and not attribute.startswith("_")
+        and attribute not in _OPTION_INTERNALS
+    )
 
 
 def _field_reads_attribute(field: str) -> bool:
@@ -892,7 +949,7 @@ def iterate(value: Any, where: str = "") -> Any:
     when it was produced. Anything else -- a generator, a Sage object -- yields
     through `hold`, so an interpreter object it produces is shown, not handed out.
     """
-    if type(value) in _PLAIN_ITERABLES:
+    if id(type(value)) in _PLAIN_ITERABLES:
         return value
     held = hold(value, where)
     if isinstance(held, InterpreterView):

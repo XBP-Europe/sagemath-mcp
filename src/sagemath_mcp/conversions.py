@@ -137,6 +137,13 @@ def check_written_value(text: object) -> None:
         )
 
 
+# `print_func`'s position after the name in `function_factory(name, nargs,
+# latex_name, conversions, evalf_params_first, eval_func, evalf_func,
+# conjugate_func, real_part_func, imag_part_func, derivative_func,
+# tderivative_func, power_func, series_func, print_func, ...)`.
+_PRINT_FUNC = 13
+
+
 def guarded_function_factory(original: Callable[..., Any]) -> Callable[..., Any]:
     """`function_factory`, which `function()` calls for each name it is given."""
 
@@ -145,6 +152,19 @@ def guarded_function_factory(original: Callable[..., Any]) -> Callable[..., Any]
         # conversions is the fourth parameter: name, nargs, latex_name, conversions.
         check_conversions(kwds["conversions"] if "conversions" in kwds else
                           args[2] if len(args) > 2 else None)
+        # print_func, the fifteenth, prints every expression of the function:
+        # caller code's would choose, call by call, the text SageMath writes
+        # into Maxima, GAP or gp (review of ec9e1aa), and wrapped in a callable
+        # of Python's or Sage's (`staticmethod`) it is still caller code's
+        # (review of 6354be4): none is taken
+        printer = kwds["print_func"] if "print_func" in kwds else (
+            args[_PRINT_FUNC] if len(args) > _PRINT_FUNC else None)
+        if printer is not None:
+            raise SecurityViolation(
+                "function()'s print_func is not offered from code here: SageMath writes "
+                "an expression's printed text into the source another interpreter runs. "
+                "Name the function instead, and give latex_name for its LaTeX form"
+            )
         return original(name, *args, **kwds)
 
     function_factory.sagemcp_guarded = True  # type: ignore[attr-defined]
@@ -211,12 +231,22 @@ def guarded_to_max(original: Callable[..., Any]) -> Callable[..., Any]:
     """
 
     def pyobject_to_max(obj: Any) -> Any:
-        if (type(obj).__module__, type(obj).__qualname__) not in _ECL_NUMBERS:
+        if not _is_class_named(type(obj), _ECL_NUMBERS):
             raise TypeError(f"{type(obj).__name__} goes to Maxima as text")
         return original(obj)
 
     pyobject_to_max.sagemcp_guarded = True  # type: ignore[attr-defined]
     return pyobject_to_max
+
+
+def _is_class_named(kind: type, names: frozenset[tuple[str, str]]) -> bool:
+    """Is *kind* itself one of the classes *names* gives as (module, name)?
+
+    By identity with what that module binds: three-argument `type()` sets a
+    class's `__module__` and name from a dict, so a `str` subclass named
+    `("builtins", "int")` passed for an integer and reached ECL's reader
+    (item 131)."""
+    return any(getattr(sys.modules.get(module), name, None) is kind for module, name in names)
 
 
 _SYMPY_BASIC = ("sympy.core.basic", "Basic")
@@ -229,8 +259,12 @@ def guarded_sympy_value(original: Callable[..., Any]) -> Callable[..., Any]:
 
     def pyobject(self: Any, ex: Any, obj: Any) -> Any:
         value = original(self, ex, obj)
-        if type(value) in _PYTHON_NUMBERS or any(
-            (cls.__module__, cls.__qualname__) == _SYMPY_BASIC for cls in type(value).__mro__
+        kind = type(value)
+        basic = getattr(sys.modules.get(_SYMPY_BASIC[0]), _SYMPY_BASIC[1], None)
+        # by identity, and SymPy's class itself: the names are a forgeable pair,
+        # and `in` asks a caller's metaclass (item 131)
+        if any(kind is number for number in _PYTHON_NUMBERS) or (
+            isinstance(basic, type) and issubclass(kind, basic)
         ):
             return value
         raise SecurityViolation(

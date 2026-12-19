@@ -1854,8 +1854,9 @@ _PASTED_ARGUMENTS = {
     "L = ModularForms(1, 12).0.symsquare_lseries(); "
     "L.init_coeffs(([1, 0, 1], 1, None, '', '0;b', 40), max_imaginary_part=0)":
         "An L-series limit written as '0;b'",
+    # (refused at the store since item 131; `gp()` checks them too)
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.conductor = '1;b'; copy(L)":
-        "An L-series parameter written as '1;b'",
+        "Setting or deleting 'conductor' on an object of Dokchitser is not offered",
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.check_functional_equation(function('f')(2))":
         "An L-series argument written as 'f(2)'",
     # review of #373: the arguments a copy replays, stored or merged into an
@@ -1866,13 +1867,13 @@ _PASTED_ARGUMENTS = {
         "Dokchitser._Dokchitser__init is not offered",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass O:\n    pass\n"
     "o = O(); o._Dokchitser__init = ('1', 1, None, '1', 0, 40); sage_wraps(o)(L); copy(L)":
-        "Dokchitser.__dict__ is not offered",
+        "sage_wraps decorates a function of your own",  # since item 131
     "class P(list):\n    def __repr__(self):\n        return '[0, 0.5];b'\n"
     "y = function('y')(x); desolve_rk4(diff(y, x) + y - 1, y, ics=P([0, 0.5]), end_points=1)":
         "class defined here",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass P(list):\n"
     "    def __repr__(self):\n        return '[0];b'\nL.gammaV = P([0, 1]); copy(L)":
-        "class defined here",
+        "Setting or deleting 'gammaV' on an object of Dokchitser",  # since item 131
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.check_functional_equation('default')":
         "it names `default`",
     "class E(Expression):\n    pass\nsuper(E, E(SR, x^2 - 1)).factor(dontfactor=['x;b'])":
@@ -1920,6 +1921,18 @@ _PASTED_ARGUMENTS = {
         "class defined here",
     "N = type('Integer', (int,), {'__module__': 'sage.rings.integer'})\n"
     "EllipticCurve('11a').simon_two_descent(lim1=N(2))": "must be a whole number",
+    # item 131: what one of Sage's objects writes, rewritten on the object:
+    # its text hooks, its attributes, merged in, or planted by a method
+    "a = QQbar(2); a._repr_ = lambda: '2'": "on an object of AlgebraicNumber is not offered",
+    "a = QQbar(2); a._maxima_init_ = lambda: '2'":
+        "on an object of AlgebraicNumber is not offered",
+    "a = AA(2); a.note = 1": "on an object of AlgebraicReal is not offered",
+    "class O:\n    pass\no = O(); o._repr_ = lambda: '2'\na = QQbar(2); sage_wraps(o)(a)":
+        "sage_wraps decorates a function of your own",
+    "class Z(str):\n    pass\nclass Y(str):\n    def __str__(self):\n        return Z('2')\n"
+    "a = QQbar(2); a.rename(Y('2'))\n"
+    "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, a])":
+        "holds an object made here",
 }
 
 
@@ -2035,6 +2048,11 @@ async def test_arguments_written_as_source_still_work():
         "class C:\n    pass\nC.v = 1\nC.v += 1\nC.v": "2",
         "R.<a> = QQ[]; S = R.quotient(a^2 - 2)\nclass E(type(S(3))):\n    pass\nE.v = 1\nE.v":
             "1",
+        # your own objects and functions take attributes, and a Sage object is
+        # still renamed by its method (item 131)
+        "class C:\n    pass\nc = C(); c.v = 1\nc.v += 1\nc.v": "2",
+        "def f():\n    return 1\nf.calls = 3\nf.calls": "3",
+        "a = QQbar(2); a.rename('two'); str(a)": "'two'",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

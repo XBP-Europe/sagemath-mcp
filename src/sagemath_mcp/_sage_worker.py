@@ -201,7 +201,15 @@ def _guarded_sage_wraps(
 
     def wrap(wrapper: Any) -> Any:
         """Sage's decorator, with only the wrapper left to the caller: it also
-        takes `assigned` and `updated` (first review of #364)."""
+        takes `assigned` and `updated` (first review of #364). The wrapper is
+        caller code's own function or object: it is given another's name and
+        attributes (item 131)."""
+        if not (arguments.caller_made(wrapper)
+                or (isinstance(wrapper, type) and arguments.defined_here(wrapper))):
+            raise SecurityViolation(
+                "sage_wraps decorates a function of your own: it would copy names and "
+                "attributes onto one of SageMath's or Python's objects."
+            )
         return decorate(wrapper)
 
     return wrap

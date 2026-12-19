@@ -503,7 +503,7 @@ def test_sage_wraps_copies_only_a_routines_metadata(monkeypatch):
     the decorator use and refuses both."""
     import functools
 
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import _sage_worker, arguments
 
     def real(wrapped, assigned=functools.WRAPPER_ASSIGNMENTS, updated=functools.WRAPPER_UPDATES):
         return functools.partial(functools.update_wrapper, wrapped=wrapped,
@@ -527,6 +527,12 @@ def test_sage_wraps_copies_only_a_routines_metadata(monkeypatch):
     def wrapper(*args):
         return square(*args)
 
+    # this file's functions stand for caller code's: only its own take the
+    # wrapped one's names and attributes (item 131)
+    with pytest.raises(SecurityViolation, match="decorates a function of your own"):
+        _sage_worker._guarded_sage_wraps(square)(wrapper)
+    monkeypatch.setattr(arguments, "CALLER_FILENAMES",
+                        arguments.CALLER_FILENAMES | {wrapper.__code__.co_filename})
     wrapped = _sage_worker._guarded_sage_wraps(square)(wrapper)
     assert wrapped(3) == 9 and wrapped.__doc__ == "Square n." and wrapped.__name__ == "square"
     # The decorator it returns takes the wrapper and nothing else: Sage's own

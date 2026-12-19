@@ -57,7 +57,7 @@ def _run(code: str, **names):
     ) else {"__builtins__": {**vars(__builtins__), **boundary.GUARDS}}
     namespace["__builtins__"]["hasattr"] = boundary.guarded_hasattr
     namespace.update(names)
-    exec(compile(tree, "<test>", "exec"), namespace)
+    exec(compile(tree, "<sagecell>", "exec"), namespace)  # as the worker compiles caller code
     return namespace
 
 
@@ -365,6 +365,18 @@ def test_no_attribute_is_set_on_a_class_python_or_sage_owns() -> None:
                 _run(code, C=owner)
     namespace = _run("class Mine:\n    pass\nMine.v = 1\nMine.v += 1")
     assert namespace["Mine"].v == 2  # a class of your own takes attributes
+
+
+def test_no_attribute_is_set_on_an_object_python_or_sage_owns() -> None:
+    """Item 131: Sage's methods read their object's attributes when they write
+    its text into another interpreter's source, so `a._repr_ = ...` and
+    `a._maxima_init_ = ...` replaced what they read. Caller code's own
+    objects and functions take attributes."""
+    for code in ("r._repr_ = f", "r._maxima_init_ = f", "del r.v", "r.v += 1", "len.v = 1"):
+        with pytest.raises(SecurityViolation, match="on an object of"):
+            _run(code, r=Rational(), f=len)
+    namespace = _run("def g():\n    pass\ng.calls = 1\nclass B:\n    pass\nb = B(); b.v = 2")
+    assert namespace["g"].calls == 1 and namespace["b"].v == 2
 
 
 def test_a_private_attribute_of_a_withheld_class_is_neither_written_nor_deleted() -> None:

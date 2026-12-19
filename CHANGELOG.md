@@ -9,6 +9,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Caller code could rewrite what one of Sage's own objects writes into
+  another interpreter.** Sage's Python-level objects (algebraic numbers,
+  quotient ring elements, `oo`, graphs) keep attributes their methods read
+  when SageMath writes them into Maxima, GAP or gp: `a._repr_ = ...` or
+  `a._maxima_init_ = ...` on `QQbar(2)` changed that text past the argument
+  checks. Setting, deleting or augmenting an attribute of an object of one of
+  SageMath's or Python's classes is now refused (your own objects and
+  functions still take attributes), `sage_wraps` decorates only your own
+  functions, and an argument whose attributes hold an object you made is
+  refused. Present in every release. `REVIEW_ACTIONS.md` item 131 (critical).
 - **A subclass, `super()` or a stored private attribute went around the
   argument checks.** A method read through `super()` was Sage's own, past the
   checks item 129 added (`super(E, e).factor(dontfactor=...)`, and inside a

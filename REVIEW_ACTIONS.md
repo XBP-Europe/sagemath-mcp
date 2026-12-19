@@ -8647,3 +8647,65 @@ class itself.
 
 Fixed 2026-12-19; its review fixed in a follow-up 2026-12-19, and that
 follow-up's review before its merge.
+
+## 131. Caller code could rewrite what one of Sage's own objects writes into another interpreter — critical — DONE
+
+### What was wrong
+
+Items 129 and 130 judge an argument's text and refuse one of a class caller
+code made, because such an object chooses its text each time it is asked.
+One of Sage's own objects could be made to do the same. Sage's Python-level
+objects (algebraic numbers, quotient ring elements, `oo`, permutations,
+graphs) keep their attributes in an instance dict, and Sage's methods read
+them when they write the object's text: `a = QQbar(2); a._repr_ = ...` or
+`a._maxima_init_ = ...` replaced what `str()` and the Maxima conversion
+return, so the check could read one text and Maxima receive another, or
+none of the checks see the Maxima text at all. The same attributes could be
+merged in with `sage_wraps(o)(a)`, and an object of caller code's could be
+planted where Sage's methods look: `rename()` stores `str(x)`, which for a
+caller's `str` subclass can be another caller-made object, whose own
+`__str__` answers when SageMath formats it.
+
+Found 2026-12-19 by the review of #374's follow-up. Verified on real Sage
+with inert values: an instance `_repr_` and `_maxima_init_` on `QQbar(2)`
+changed `str()` and what Maxima received, and on main every case below was
+accepted.
+
+### Why critical
+
+The text reaches Maxima, GAP, PARI or gp as source, past every grammar check
+(items 127 and 128 confine what it can do there).
+
+### The fix
+
+- No attribute is set on, deleted from or augmented on an object of one of
+  Python's or Sage's classes (`boundary.store`, which every store passes).
+  Caller code's own objects take attributes, and so do its own functions,
+  known by the filename `compile()` gave their code (`<sagecell>`,
+  `<sage_eval>`), which caller code cannot set.
+- The namespace's `sage_wraps` decorates only a function or object of caller
+  code's own.
+- Where an argument's text is judged, one of Sage's objects whose own
+  attributes hold an object caller code made, directly or in a plain
+  container, is refused, whatever put it there.
+- What counts as caller code's: a class it made, by identity (item 130), a
+  function it compiled, or a method bound to either. An immutable class
+  (built-in, C or Cython, `NoneType` and `function` among them) never is:
+  only a class statement or `type()` makes a mutable one. Before, a built-in
+  class no module binds by name counted as caller code's.
+
+### How to verify
+
+`tests/test_arguments.py` and `tests/test_boundary.py` check each rule with
+stand-ins. On real Sage, `test_caller_strings_reach_no_interpreter_as_source`
+refuses an instance `_repr_` and `_maxima_init_`, an attribute on an
+algebraic real, `sage_wraps` onto an algebraic number and a value renamed
+with a caller's string, each accepted on main; three earlier cases are now
+refused at the store, before the checks that also stop them. The
+counterweights set attributes on caller code's own objects, functions and
+classes, rename a Sage object with a plain string and decorate with
+`sage_wraps`.
+
+### Status
+
+Fixed 2026-12-19.

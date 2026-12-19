@@ -26,6 +26,7 @@ from __future__ import annotations
 import importlib
 import re
 import sys
+import types
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -190,21 +191,68 @@ def _guard_dynamic_classes() -> None:
     base.__init__ = __init__  # type: ignore[misc]
 
 
+# `Py_TPFLAGS_IMMUTABLETYPE`: Python's built-in types, C extension types
+# (`functools._lru_cache_wrapper`) and Cython's are immutable; a class
+# statement or `type()` makes a mutable class. Caller code can make only those.
+_IMMUTABLE_TYPE = 1 << 8
+
+
 def _defined_here(cls: type) -> bool:
     """Is *cls* a class caller code defined or derived, by any route?
 
     By identity, never by name: `__module__` is a string, and three-argument
-    `type()` takes it from a dict (review of #374). Every class in the MRO,
-    and in the metaclass's, must be the object its module binds under its
-    qualified name, or one Sage built at run time (`_built_by_sage`); caller
-    code's own namespace is no module's, and it cannot write a name into
-    Sage's modules or classes (`boundary.store`)."""
+    `type()` takes it from a dict (review of #374). Every heap class in the
+    MRO, and in the metaclass's, must be the object its module binds under
+    its qualified name, or one Sage built at run time (`_built_by_sage`);
+    caller code's own namespace is no module's, and it cannot write a name
+    into Sage's modules or classes (`boundary.store`). An immutable class
+    (`NoneType`, `function`, C and Cython classes) is never caller code's,
+    whether or not a module binds it by name (item 131)."""
     meta: type = type(cls)
     return any(
-        getattr(each, "__module__", "") == "__main__"
-        or not (_bound_where_it_says(each) or _built_by_sage(each))
+        not each.__flags__ & _IMMUTABLE_TYPE
+        and (
+            getattr(each, "__module__", "") == "__main__"
+            or not (_bound_where_it_says(each) or _built_by_sage(each))
+        )
         for each in (*cls.__mro__, *meta.__mro__)
     )
+
+
+# The filenames the worker compiles caller code under: `evals.WORKER_FILENAMES`
+# but the startup code, which is the operator's. `compile()` sets a code
+# object's filename, and caller code is not offered `compile()`.
+CALLER_FILENAMES = frozenset({"<sagecell>", "<sage_eval>"})
+
+
+def caller_made(value: object) -> bool:
+    """Did caller code make *value*: an object of a class it made, a function
+    it compiled, or a method bound to either? By exact type, since an object
+    can answer `__class__` as it likes (item 131)."""
+    kind = type(value)
+    if isinstance(value, type):  # a class: judged as itself, not by its metaclass
+        return _defined_here(value)
+    if kind is types.MethodType:
+        method: Any = value
+        return caller_made(method.__func__) or caller_made(method.__self__)
+    if kind is types.FunctionType:
+        function: Any = value
+        return function.__code__.co_filename in CALLER_FILENAMES
+    return _defined_here(kind)
+
+
+def _planted(held: object) -> bool:
+    """Is *held*, an attribute of one of Sage's objects, caller code's object,
+    or a plain container holding one?"""
+    if caller_made(held):
+        return True
+    if type(held) in (list, tuple, set, frozenset):
+        items: Any = held
+        return any(caller_made(item) for item in items)
+    if type(held) is dict:
+        mapping: Any = held
+        return any(caller_made(key) or caller_made(item) for key, item in mapping.items())
+    return False
 
 
 def defined_here(cls: type) -> bool:
@@ -223,6 +271,21 @@ def _refuse_caller_objects(where: str, value: object) -> None:
             "time): SageMath writes its text into the source another interpreter runs. Give "
             "a number, a string, a list or a SageMath object"
         )
+    # One of Sage's objects whose own attributes hold caller code's object:
+    # its methods ask that object for text when SageMath writes it, by
+    # whatever route it got there (`rename()` of a str subclass, a private
+    # setter such as `_set_descr`; item 131).
+    try:  # the instance's own dict, past any `__getattr__` of its class
+        state: Any = object.__getattribute__(value, "__dict__")
+    except (AttributeError, TypeError):  # none, or a descriptor that does not apply
+        state = None
+    for name, held in list(state.items()) if type(state) is dict else ():
+        if _planted(held):
+            raise SecurityViolation(
+                f"{where} is not offered: its attribute {name!r} holds an object made here, "
+                "which chooses the text SageMath writes into the source another interpreter "
+                "runs. Build the value afresh, from numbers or SageMath objects"
+            )
 
 
 def check_text(where: str, value: object, grammar: Grammar, advice: str = "") -> None:

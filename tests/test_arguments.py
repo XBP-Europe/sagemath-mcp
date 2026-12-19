@@ -523,7 +523,10 @@ def test_classes_sage_builds_at_run_time_are_its_own(monkeypatch) -> None:
         pass
 
     def dynamic_class_internal(name: str, bases: tuple[type, ...], cls: Any = None) -> type:
-        return DynamicMetaclass(name, bases, dict(cls.__dict__) if cls is not None else {})
+        methods = dict(cls.__dict__) if cls is not None else {}
+        for key in ("__dict__", "__weakref__"):  # as Sage's drops them
+            methods.pop(key, None)
+        return DynamicMetaclass(name, bases, methods)
 
     DynamicMetaclass.__module__ = "sage.structure.dynamic_class"  # bound there, as Sage's is
     DynamicMetaclass.__qualname__ = "DynamicMetaclass"
@@ -548,6 +551,56 @@ def test_classes_sage_builds_at_run_time_are_its_own(monkeypatch) -> None:
             arguments.check_text("A number", cls(1.0), arguments.NUMBER)
     sub = type("Sub", (built,), {})  # a subclass caller code makes: judged as its own
     assert arguments.defined_here(sub)
+
+
+def test_what_caller_code_made_is_known_by_its_class_or_its_code() -> None:
+    """Item 131: an object of a class caller code made, a function it compiled
+    (its code's filename, which only `compile()` sets) or a method bound to
+    either; never an object of an immutable class, which only C makes."""
+    from sagemath_mcp import evals
+
+    assert arguments.CALLER_FILENAMES <= evals.WORKER_FILENAMES
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("def f():\n    pass\nclass C:\n    def m(self):\n        pass\n"
+                 "c = C()", "<sagecell>", "exec"), space)
+    for made in (space["f"], space["c"], space["c"].m, _Listed([1])):
+        assert arguments.caller_made(made)
+    for theirs in (len, None, 1, "text", _Methods(), _Methods().answer, arguments.caller_made,
+                   type("Built", (), {}).__init__):
+        assert not arguments.caller_made(theirs)
+    assert not arguments.defined_here(type(None)) and not arguments.defined_here(type(len))
+
+
+class _Holder:
+    """One of Sage's classes whose objects keep attributes (as QQbar's do)."""
+
+    def __str__(self) -> str:
+        return "2"
+
+
+def test_an_object_holding_caller_codes_object_is_refused() -> None:
+    """Item 131: one of Sage's objects asks what it holds for its text, so an
+    object caller code planted there (`rename()` of a str subclass, a private
+    setter) chose the text SageMath writes."""
+    planted = _Listed([1])
+    for held in (planted, [1, planted], (planted,), {planted.__class__: 1}, {1: planted}):
+        holder = _Holder()
+        holder.descr = held  # type: ignore[attr-defined]
+        with pytest.raises(SecurityViolation, match="'descr' holds an object made here"):
+            arguments.check_text("An initial condition", holder, arguments.NUMBER)
+    holder = _Holder()
+    holder.descr, holder.cache = "2", [1, 2]  # type: ignore[attr-defined]
+    arguments.check_text("An initial condition", holder, arguments.NUMBER)  # its own: passes
+    # a `__dict__` descriptor of another class, as a class of methods copied
+    # into one Sage builds would carry: no dict to read
+    odd = type("Odd", (), {"__dict__": _Holder.__dict__["__dict__"], "__str__": lambda self: "2"})
+    _bind_here(odd)
+    arguments.check_text("A number", odd(), arguments.NUMBER)
+
+
+def _bind_here(cls: type) -> None:
+    cls.__module__ = __name__
+    globals()[cls.__qualname__] = cls
 
 
 def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:

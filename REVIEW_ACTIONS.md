@@ -8638,7 +8638,10 @@ caller code makes with the same metaclass is not. And no attribute is set
 on, or deleted from, one of Python's or Sage's classes, nor copied onto one
 by `update_wrapper`. Both shown on that version with inert arguments, the
 quotient ring's element refused and the bound class accepted, and the
-reverse after.
+reverse after. Its review of that found the same forgeable pair in
+`simon_two_descent`'s whole-number check, which took a class named
+`("sage.rings.integer", "Integer")` for Sage's `Integer`: it now compares the
+class itself.
 
 ### Status
 

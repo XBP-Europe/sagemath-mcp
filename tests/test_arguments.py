@@ -104,6 +104,19 @@ def test_objects_of_classes_defined_here_are_refused_before_their_text() -> None
     arguments._whole("lim1", True)
 
 
+def test_a_whole_number_is_known_by_its_class_itself(monkeypatch) -> None:
+    """Review of #375: three-argument `type()` sets a class's module as well as
+    its name, so `("sage.rings.integer", "Integer")` was a forgeable pair."""
+    forged = type("Integer", (int,), {"__module__": "sage.rings.integer"})
+    with pytest.raises(SecurityViolation, match="whole number"):
+        arguments._whole("lim1", forged(2))
+    integer = type("Integer", (int,), {})
+    _bind(monkeypatch, integer, "sage.rings.integer")
+    arguments._whole("lim1", integer(2))  # Sage's own, by identity
+    with pytest.raises(SecurityViolation, match="whole number"):
+        arguments._whole("lim1", forged(2))  # still not that class
+
+
 class _Listed(list):
     """A list caller code derived, whose text is its own (`__module__` is set
     below, as caller code's classes have it)."""

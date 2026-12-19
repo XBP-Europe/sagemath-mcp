@@ -552,9 +552,13 @@ def test_update_wrapper_copies_nothing_from_or_onto_a_module(monkeypatch):
     """Every copy by name goes through `update_wrapper`: `functools.wraps`,
     Sage's `sage_wraps` and the decorators built on it. The guard refuses a
     module on either side and any merge but `__dict__` (first review of #364)."""
+    import copy
     import functools
 
     from sagemath_mcp import _sage_worker
+
+    # the installer guards `copy` too; restored after the test (review of #375)
+    monkeypatch.setattr(copy, "_reconstruct", copy._reconstruct)
 
     guard = _sage_worker._guarded_update_wrapper
     module = types.ModuleType("sage.geometry.lattice_polytope")

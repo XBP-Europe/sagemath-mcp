@@ -1918,6 +1918,8 @@ _PASTED_ARGUMENTS = {
     "P = type(type(S(3)))('P', (list,), {'__repr__': r})\n"
     "y = function('y')(x); desolve_rk4(diff(y, x) + y - 1, y, ics=P([0, 0.5]), end_points=1)":
         "class defined here",
+    "N = type('Integer', (int,), {'__module__': 'sage.rings.integer'})\n"
+    "EllipticCurve('11a').simon_two_descent(lim1=N(2))": "must be a whole number",
 }
 
 

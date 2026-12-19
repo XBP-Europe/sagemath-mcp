@@ -620,12 +620,11 @@ def _cyclotomic(original: Callable[..., Any]) -> Callable[..., Any]:
 
 def _whole(where: str, value: object) -> None:
     # by the class itself, not its name: a class caller code calls `Integer`
-    # prints what it likes (review of #372)
+    # prints what it likes (review of #372), and three-argument `type()` sets
+    # its module too (review of #375)
     kind = type(value)
-    if value is not None and not (
-        kind in (int, bool)
-        or (kind.__module__, kind.__qualname__) == ("sage.rings.integer", "Integer")
-    ):
+    integer = getattr(sys.modules.get("sage.rings.integer"), "Integer", None)
+    if value is not None and not (kind in (int, bool) or (integer is not None and kind is integer)):
         raise SecurityViolation(
             f"{where} must be a whole number, not {str(value)[:40]!r}: SageMath writes "
             "it into the PARI command it runs"

@@ -8527,3 +8527,76 @@ into a complex number before gp sees it, refusing `L(zeta(3))` and
 ### Status
 
 Fixed 2026-12-18; two reviews of #372 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18.
+
+## 130. A subclass, `super()` and a stored private attribute went around the L-series and `Expression` guards — critical — DONE
+
+### What was wrong
+
+Item 129 guards the methods that write their arguments into another
+interpreter's source where caller code reads them, by the class of the object
+read. Four routes went around that:
+
+- **`super()`.** A read through `super(E, e)` was judged by the class of the
+  proxy, `super`, so `super(E, e).factor` was Sage's own `Expression.factor`,
+  past the `dontfactor` check, and inside a class derived from Dokchitser's,
+  `super()._gp_eval` was the method that runs its argument as a gp program.
+- **A class derived from Dokchitser's.** Its methods and properties are the
+  caller's: a property read once by the check on the parameters `gp()` writes
+  could answer differently when `gp()` read it again.
+- **A stored private attribute.** Caller code could not read an L-series'
+  private attributes, but it could write them: `copy(L)` rebuilds the series
+  from its `__dict__` and replays the arguments `init_coeffs` stored in
+  `_Dokchitser__init`, `pari_precode` (a gp program) among them. The same
+  value merged in by `sage_wraps(o)(L)`, which copies `o.__dict__` onto `L`,
+  went past a refusal of the store.
+- **Text chosen by a list's class, and a bare name.** The checks judged each
+  item of a list, but Sage writes `str()` of the list itself (`desolve_rk4`'s
+  initial conditions, the `gammaV` a copy writes into gp), and a list of a
+  class caller code derived prints what its `__repr__` says. And a string
+  argument that read as an identifier was not judged at all, so
+  `check_functional_equation('quit')` handed gp a bare `quit`, which gp calls
+  with no parentheses.
+
+Found 2026-12-19: the stored attribute, the list and the bare name by the
+review of #373, the `super()` and subclass routes while fixing them. Verified
+on real Sage with inert arguments: on main, each case below reached its
+interpreter (`super()._gp_eval('1')` returned gp's `1`, gp printed its
+defaults for `'default'`, Maxima parsed `x;b`, and `copy(L)` replayed a stored
+`pari_precode` of `1`).
+
+### Why critical
+
+`super()._gp_eval` and a replayed `pari_precode` run caller text as a gp
+program in a gp process, where no in-process refusal applies (item 127) and,
+without Landlock (item 128), nothing confines it.
+
+### The fix
+
+- A read through `super()` is judged as a read off the object the proxy is
+  bound to, or its class (`arguments.behind_super`), at the boundary and in
+  `guard_method`: the method rules, the private-attribute refusal, the
+  symbolic ring's `symbol` check and the `format` field check all apply.
+- `gp()` refuses an L-series of a class caller code derived; every gp call an
+  L-series makes goes through it.
+- A private attribute of a class whose private attributes are withheld is
+  refused when stored or deleted, not only read (`boundary.reach`, which every
+  store passes), and `update_wrapper`, which every attribute copy goes
+  through, refuses such an object on either side.
+- A list or tuple of a class caller code derived is refused before its items
+  are read, wherever the checks flatten one; and every string argument of the
+  L-series' numeric methods is judged, a name included (a name the grammar
+  admits passes, so `taylor_series(var='w')` still works).
+
+### How to verify
+
+`tests/test_arguments.py`, `tests/test_boundary.py` and
+`tests/test_sage_worker.py` check each refusal with stand-ins. On real Sage,
+`test_caller_strings_reach_no_interpreter_as_source` refuses all eight routes
+with inert arguments, each shown reaching its interpreter before the fix, and
+`test_arguments_written_as_source_still_work` still factors through `super()`,
+decorates a function with `sage_wraps`, copies and evaluates L-series and
+names a Taylor series' variable.
+
+### Status
+
+Fixed 2026-12-19.

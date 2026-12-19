@@ -9,6 +9,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A subclass, `super()` or a stored private attribute went around the
+  argument checks.** A method read through `super()` was Sage's own, past the
+  checks item 129 added (`super(E, e).factor(dontfactor=...)`, and inside a
+  class derived from a Dokchitser L-series, the private method that runs its
+  argument as a gp program); `copy(L)` replayed a gp program stored in an
+  L-series' private attributes, directly or merged in with `sage_wraps`; a
+  list whose class chose its own text passed the check on its items; and a
+  bare name such as `quit` reached gp. A read through `super()` is now judged
+  on the object behind it, an L-series of a class you define starts no gp,
+  an L-series' private attributes can be neither written nor copied, such a
+  list is refused, and every string argument is judged. Present since item
+  129. `REVIEW_ACTIONS.md` item 130 (critical).
 - **Sage pasted caller strings into the source it sends Maxima, GAP, PARI,
   Singular and gp.** `desolve` evaluated a string initial condition as Maxima;
   `PermutationGroup(gap_group=...)` and `UniversalCyclotomicField()(...)` gave

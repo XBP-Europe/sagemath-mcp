@@ -1053,7 +1053,10 @@ read as what the parameter is for: `desolve`'s initial conditions and
 `UniversalCyclotomicField()('E(5)')` as a cyclotomic number. Pass Sage numbers
 and symbols, as you would anyway; a string holding `;`, quotes or a call to
 `system` is refused. A Dokchitser L-series takes its coefficients as a list or an
-expression in `k`, not a `pari_precode` program. See REVIEW_ACTIONS.md item 129.
+expression in `k`, not a `pari_precode` program; its private attributes can be
+neither read nor written, and a class derived from it starts no gp. A list passed
+as such an argument must be a plain list or tuple, not one of a class you define.
+See REVIEW_ACTIONS.md items 129 and 130.
 
 **The worker does not inherit the server's environment.** It is started with the
 variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary

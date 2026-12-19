@@ -572,6 +572,12 @@ def test_update_wrapper_copies_nothing_from_or_onto_a_module(monkeypatch):
         guard(target, source, updated=("__globals__",))
     assert guard(target, source) is target and target.__doc__ == "Doc."
     assert guard(target, source, assigned=("__name__",), updated=()) is target
+    # nor onto or from an object whose private attributes are withheld: the
+    # merge set what a Dokchitser copy replays (review of #373)
+    withheld = type("Dokchitser", (), {"__module__": "sage.lfunctions.dokchitser"})()
+    for wrapper, wrapped in ((withheld, source), (target, withheld)):
+        with pytest.raises(SecurityViolation, match=r"Dokchitser\.__dict__ is not offered"):
+            guard(wrapper, wrapped)
 
     # Installed over functools' own and over each loaded module's copy of it.
     monkeypatch.setattr(functools, "update_wrapper", functools.update_wrapper)

@@ -2133,6 +2133,16 @@ async def test_arguments_written_as_source_still_work():
         # attributes (review of a8ed7b6)
         "class Model:\n    solver = solve\n    def __init__(self, eqs):\n"
         "        self.eqs = eqs\nModel([x == 1]).eqs": "[x == 1]",
+        # the state a deep copy applies is its own deep copy of the state, made
+        # by the state's `__deepcopy__` after the object is built (review of
+        # bd25b3d): nothing caller code kept became a Dokchitser
+        "L = ModularForms(1, 12).0.symsquare_lseries()\nstash = []\nclass Q:\n"
+        "    def __deepcopy__(self, memo):\n        stash.extend(memo.values())\n"
+        "        return ({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, "
+        "{'__class__': type(L)})\n"
+        "class C(type(L)):\n    def __reduce__(self):\n        return (C, (1, [0], 1, 1), Q())\n"
+        "try:\n    deepcopy(C(1, [0], 1, 1))\nexcept ValueError:\n    pass\n"
+        "any(type(v) is type(L) for v in stash)": "False",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

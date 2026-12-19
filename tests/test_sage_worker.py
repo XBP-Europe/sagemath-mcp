@@ -712,6 +712,29 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
         with pytest.raises(SecurityViolation, match="sets no special attribute"):
             copy.copy(odd())
 
+    # a deep copy applies a deep copy of the state, which the state's own
+    # `__deepcopy__` makes after the object is built (review of bd25b3d)
+    stash: list[object] = []
+
+    class Q:
+        def __deepcopy__(self, memo):
+            stash.extend(memo.values())
+            return ({"planted": 1}, {"__class__": Other})
+
+    class Deep:
+        def __reduce__(self):
+            return (Deep, (), Q())
+
+    with pytest.raises(SecurityViolation, match="names no class"):
+        copy.deepcopy(Deep())
+    assert not any(type(kept) is Other for kept in stash)  # nothing changed its class
+
+    class Plain:
+        def __init__(self):
+            self.v = [1]
+
+    assert copy.deepcopy(Plain()).v == [1]  # a state that passes is applied as before
+
     class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
         def __reduce__(self):
             return (Inheriting, (), {"__class__": Other})

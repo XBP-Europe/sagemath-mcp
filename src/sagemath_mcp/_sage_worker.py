@@ -299,20 +299,9 @@ def _sets_state_itself(cls: type) -> bool:
     return False
 
 
-def _guarded_reconstruct(
-    x: Any, memo: Any, func: Any, args: Any, state: Any = None, *rest: Any, **kwds: Any
-) -> Any:
-    """`copy`'s rebuilding of an object from what its `__reduce__` returned,
-    applying the state only to an object of the copied object's own class.
-
-    `copy` and `deepcopy` call `func(*args)` and then apply *state* to what it
-    built (`__setstate__`, or `y.__dict__.update(state)`), past every check on
-    a store. Caller code writes its own class's `__reduce__`, so a copy of one
-    built a Dokchitser L-series with private attributes a later copy replays
-    into gp, or wrote into a module's globals (review of #374).
-    """
-    if state is None:
-        return _RECONSTRUCT(x, memo, func, args, state, *rest, **kwds)
+def _check_state(state: Any, cls: type) -> None:
+    """Refuse a state `copy` would apply in a way that changes what an object
+    of *cls* is."""
     paired = isinstance(state, tuple) and len(state) == 2
     # No dict in a state names `__class__`, or anything but a plain name: an
     # inherited `__setstate__` may set each key as an attribute (review of
@@ -329,18 +318,46 @@ def _guarded_reconstruct(
     # an exact tuple whose slots are None or an exact dict of plain names
     # passes (review of #376). With one, the state is that method's.
     slots = state[1] if paired else None
-    if paired and not _sets_state_itself(type(x)) and not (
+    if paired and not _sets_state_itself(cls) and not (
         type(state) is tuple
         and (slots is None or (type(slots) is dict and all(
             type(key) is str and not key.startswith("__") for key in slots)))
     ):
-        # `setattr(y, '__class__', ...)`, refused before anything is built: a
-        # deep copy keeps what it built in a memo the caller may own (review
-        # of #376)
+        # `setattr(y, '__class__', ...)`, refused before it is applied: a deep
+        # copy keeps what it built in a memo the caller may own (review of #376)
         raise SecurityViolation(
             "A copy's slot state sets no special attribute: it would change what the "
             "object is."
         )
+
+
+def _guarded_reconstruct(
+    x: Any, memo: Any, func: Any, args: Any, state: Any = None, *rest: Any, **kwds: Any
+) -> Any:
+    """`copy`'s rebuilding of an object from what its `__reduce__` returned,
+    applying the state only to an object of the copied object's own class.
+
+    `copy` and `deepcopy` call `func(*args)` and then apply *state* to what it
+    built (`__setstate__`, or `y.__dict__.update(state)`), past every check on
+    a store. Caller code writes its own class's `__reduce__`, so a copy of one
+    built a Dokchitser L-series with private attributes a later copy replays
+    into gp, or wrote into a module's globals (review of #374).
+    """
+    if state is None:
+        return _RECONSTRUCT(x, memo, func, args, state, *rest, **kwds)
+    _check_state(state, type(x))
+    # A deep copy applies a deep copy of the state, made after the object is
+    # built, by whatever `__deepcopy__` the state has: the state applied is
+    # judged as the state given was (review of bd25b3d).
+    copier = kwds.pop("deepcopy", copy.deepcopy)
+
+    def checked_copy(value: Any, *more: Any) -> Any:
+        copied = copier(value, *more)
+        if value is state:
+            _check_state(copied, type(x))
+        return copied
+
+    kwds["deepcopy"] = checked_copy
 
     def build(*given: Any) -> Any:
         built = func(*given)

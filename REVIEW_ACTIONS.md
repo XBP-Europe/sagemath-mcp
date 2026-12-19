@@ -8778,6 +8778,13 @@ the state to the object's own `__setstate__`: a method C made, not a
 property that can hide it, with no `__getattribute__` of caller code's to
 answer otherwise, its flags read through `type` as everywhere else.
 
+The last review before the merge found that a deep copy applies its own deep
+copy of the state, made by the state's `__deepcopy__` after the object is
+built: that method could hand back a state the checks never saw, and keep
+the object from the memo while its class changed. Fixed after the merge
+(#376): the state a deep copy applies is judged as the state given was,
+before it is applied.
+
 ### How to verify
 
 `tests/test_arguments.py` and `tests/test_boundary.py` check each rule with
@@ -8797,11 +8804,12 @@ refused at the store, before the checks that also stop them. The
 counterweights set attributes on caller code's own objects, functions and
 classes, set `Partitions` and `Tableaux` options and a numpy array's shape,
 rename a Sage object with a plain string, decorate with `sage_wraps`, and
-check that a refused deep copy leaves nothing built in its memo and that an
+check that a refused deep copy leaves nothing built in its memo, nor in what
+a state's `__deepcopy__` kept, and that an
 object whose `__setstate__` takes a pair still copies; classes of caller
 code's take attributes in `__init_subclass__`, when `type()` made them, and
 as a `Parent` whose class Sage swapped.
 
 ### Status
 
-Fixed 2026-12-19.
+Fixed 2026-12-19; the last review's deep-copy finding fixed in a follow-up 2026-12-19.

@@ -14,6 +14,7 @@ import io
 import operator
 import re
 import sqlite3
+import sys
 import types
 
 import pytest
@@ -398,6 +399,47 @@ def test_no_attribute_is_set_on_an_object_python_or_sage_owns() -> None:
             _run(code, r=Rational(), f=len)
     namespace = _run("def g():\n    pass\ng.calls = 1\nclass B:\n    pass\nb = B(); b.v = 2")
     assert namespace["g"].calls == 1 and namespace["b"].v == 2
+
+
+class GlobalOptions:
+    """Sage's option objects, as the store rule knows them: by identity."""
+
+
+class Settable:
+    """One of Sage's classes whose attribute has a setter of its own."""
+
+    def __init__(self) -> None:
+        self._shape = 1
+
+    @property
+    def shape(self) -> int:
+        return self._shape
+
+    @shape.setter
+    def shape(self, value: int) -> None:
+        self._shape = value
+
+
+def test_a_store_the_class_decides_is_left_to_it(monkeypatch) -> None:
+    """Review of #376: `Partitions.options.display = 'exp'` (Sage validates
+    each option) and numpy's `a.shape = ...` (a setter of its class) were
+    refused with the stores that land in the object's own dict."""
+    # bound here, where its module says, and found by the rule where Sage's is
+    monkeypatch.setitem(sys.modules, "sage.structure.global_options",
+                        types.SimpleNamespace(GlobalOptions=GlobalOptions))
+    options = type("Options", (GlobalOptions,), {"__module__": __name__})()
+    monkeypatch.setitem(globals(), "Options", type(options))
+    assert _run("o.display = 'exp'", o=options)["o"].display == "exp"
+    for code in ("o._display = 1", "o.reset = 1", "o.dispatch = 1"):
+        with pytest.raises(SecurityViolation, match="on an object of"):
+            _run(code, o=options)
+    settable = Settable()
+    assert _run("s.shape = 4", s=settable)["s"].shape == 4
+    with pytest.raises(SecurityViolation, match="on an object of"):
+        _run("s.other = 4", s=settable)
+    monkeypatch.setitem(sys.modules, "sage.structure.global_options", None)
+    with pytest.raises(SecurityViolation, match="on an object of"):
+        _run("o.display = 'exp'", o=options)  # no Sage, no options
 
 
 def test_a_private_attribute_of_a_withheld_class_is_neither_written_nor_deleted() -> None:

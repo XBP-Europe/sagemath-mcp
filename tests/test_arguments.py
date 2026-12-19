@@ -661,6 +661,44 @@ def test_a_value_is_not_asked_about_itself(monkeypatch) -> None:
     assert arguments.guard_method(ex, "expand_trig", original)(full=integer(1)) == "ran"
 
 
+def test_a_class_is_read_through_type_not_its_metaclass() -> None:
+    """Review of #376: plain attribute lookup on a class asks its metaclass
+    first, and caller code's metaclass answered `__flags__` (immutable, as
+    if built in) and `__mro__` (Dokchitser's and Expression's left out) with
+    properties."""
+    flags = type("Flags", (type,), {"__flags__": property(lambda c: 1 << 8)})
+    posing = type("Posing", (flags,), {"__flags__": property(lambda c: 1 << 8)})
+    built_in = posing("A", (str,), {})
+    assert arguments.defined_here(built_in) and arguments.caller_made(built_in("gap"))
+    hiding = type("Hiding", (type,), {"__mro__": property(lambda c: (c, object))})
+    hiding.__module__ = "__main__"
+    for base, name in ((_Dokchitser, "_gp_eval"), (_Expression, "factor")):
+        sub = hiding("Sub", (base,), {})
+        _calls, original = _recorder()
+        if name.startswith("_"):
+            with pytest.raises(SecurityViolation, match="private attributes"):
+                arguments.guard_method(sub(), name, original)
+        else:
+            with pytest.raises(SecurityViolation):
+                arguments.guard_method(sub(), name, original)(["x;b"])
+    # made where no `__name__` is, a class has no module at all; or one that
+    # is not a string: none of Sage's
+    nameless = eval("type('Nameless', (), {})", {"__builtins__": __builtins__})
+    assert "__module__" not in vars(nameless) and arguments.defined_here(nameless)
+    assert arguments.defined_here(type("Numbered", (), {"__module__": 1}))
+
+
+def test_a_list_is_judged_by_everything_it_holds() -> None:
+    """Review of #376: a plain list passed whole (`number_of_tuples(S, ...)`)
+    is written as its items' text, nested ones too."""
+    for value in ([_Listed([1])], [1, (2, [_Listed([1])])], {1: [_Listed([1])]}):
+        with pytest.raises(SecurityViolation, match="or a list holding one"):
+            arguments.check_text("A set given to GAP", value, arguments.NUMBER_LIST)
+    loop: list[Any] = [1]
+    loop.append(loop)
+    assert not arguments._planted(loop)  # a cycle is walked once
+
+
 def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", None)
     arguments._guard_dynamic_classes()

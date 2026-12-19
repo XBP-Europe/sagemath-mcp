@@ -8712,6 +8712,28 @@ passed for a plain iterable, iterated without holding what it yields, and
 one hashed as a held class could write over that class's verdict. They are
 keyed by identity now.
 
+The review of #376 found two things to correct and two more routes, and the
+same root in item 125's guards. The identity check read a class's
+`__flags__` and `__mro__` by plain attribute lookup, which asks the
+metaclass first: a caller's metaclass answering them with properties passed
+its class for a built-in one, or left Dokchitser's or `Expression`'s class
+out of the MRO the method rules are looked up in. They, and a class's
+module, name and namespace, are now read through `type`'s own descriptors,
+as the boundary reads them. The store rule refused Sage's documented option
+objects (`Partitions.options.display = 'exp'`) and numpy's `a.shape = ...`:
+it now refuses only a store that lands in the object's own dict, and leaves
+a data descriptor the class defines, and an option name Sage's
+`GlobalOptions` validates, to the class. A deep copy refused after its slot
+state set `__class__` left what it built in a memo dict the caller owns:
+such a state is refused before anything is built, and a later refusal takes
+the object out of the memo. A plain list passed whole (`number_of_tuples`'
+set, an unchecked semidirect product's generators) was not looked into: the
+caller-object check now walks plain containers at any depth. And item 125's
+ECL and SymPy guards knew Python's and Sage's numbers and SymPy's `Basic` by
+`(module, name)`, so a `str` subclass named `("builtins", "int")` passed
+for an integer and was handed to `EclObject`, which hands a string to ECL's
+reader; they compare the classes themselves now.
+
 ### How to verify
 
 `tests/test_arguments.py` and `tests/test_boundary.py` check each rule with
@@ -8720,12 +8742,14 @@ refuses an instance `_repr_` and `_maxima_init_`, an attribute on an
 algebraic real, `sage_wraps` onto an algebraic number, a value renamed
 with a caller's string, a falsy-then-truthy `pari_precode`, a caller's
 `algorithm`, a flag equal to everything, a class whose metaclass says it is
-`int` and a copy whose slot state sets `__class__`, each accepted on main
-(or failing past the check); three earlier cases are now
+`int`, a copy whose slot state sets `__class__`, a class whose metaclasses
+fake `__flags__`, and a plain list holding a caller's object, each accepted
+on main (or failing past the check); three earlier cases are now
 refused at the store, before the checks that also stop them. The
 counterweights set attributes on caller code's own objects, functions and
-classes, rename a Sage object with a plain string and decorate with
-`sage_wraps`.
+classes, set `Partitions` and `Tableaux` options and a numpy array's shape,
+rename a Sage object with a plain string, decorate with `sage_wraps`, and
+check that a refused deep copy leaves nothing built in its memo.
 
 ### Status
 

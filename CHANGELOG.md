@@ -15,8 +15,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when SageMath writes them into Maxima, GAP or gp: `a._repr_ = ...` or
   `a._maxima_init_ = ...` on `QQbar(2)` changed that text past the argument
   checks. Setting, deleting or augmenting an attribute of an object of one of
-  SageMath's or Python's classes is now refused (your own objects and
-  functions still take attributes), `sage_wraps` decorates only your own
+  SageMath's or Python's classes is now refused where it would land in the
+  object's own dict (your own objects and functions still take attributes,
+  and Sage's option objects and numpy's own setters still take values:
+  `Partitions.options.display = 'exp'`), `sage_wraps` decorates only your own
   functions, and an argument whose attributes hold an object you made is
   refused. The checks no longer ask a value about itself (its truthiness, its
   `==`, its metaclass's `==`): they compare exact types and identities, and

@@ -131,10 +131,28 @@ CYCLOTOMIC = Grammar(
 NUMBER_LIST = Grammar("a list of numbers", re.compile(r"[0-9,\[\] \-/]*"), names=frozenset())
 
 
+# A class's own flags, MRO, module, name and namespace, read through `type`'s
+# descriptors: plain attribute lookup on a class goes through its metaclass
+# first, and caller code's metaclass can answer `__flags__` or `__mro__` with
+# a property (review of #376). As `boundary` reads them.
+_FLAGS_OF = type.__dict__["__flags__"].__get__
+_MRO_OF = type.__dict__["__mro__"].__get__
+_QUALNAME_OF = type.__dict__["__qualname__"].__get__
+_DICT_OF = type.__dict__["__dict__"].__get__
+
+
+def _module_of(cls: type) -> str:
+    try:
+        module = type.__dict__["__module__"].__get__(cls)
+    except AttributeError:
+        return ""
+    return module if type(module) is str else ""
+
+
 def _bound_where_it_says(cls: Any) -> bool:
     """Is *cls* the object its module binds under its qualified name?"""
-    home: Any = sys.modules.get(getattr(cls, "__module__", None) or "")
-    for part in str(getattr(cls, "__qualname__", "")).split("."):
+    home: Any = sys.modules.get(_module_of(cls))
+    for part in _QUALNAME_OF(cls).split("."):
         home = getattr(home, "__dict__", {}).get(part)
     return home is cls
 
@@ -210,12 +228,12 @@ def _defined_here(cls: type) -> bool:
     whether or not a module binds it by name (item 131)."""
     meta: type = type(cls)
     return any(
-        not each.__flags__ & _IMMUTABLE_TYPE
+        not _FLAGS_OF(each) & _IMMUTABLE_TYPE
         and (
-            getattr(each, "__module__", "") == "__main__"
+            _module_of(each) == "__main__"
             or not (_bound_where_it_says(each) or _built_by_sage(each))
         )
-        for each in (*cls.__mro__, *meta.__mro__)
+        for each in (*_MRO_OF(cls), *_MRO_OF(meta))
     )
 
 
@@ -230,8 +248,8 @@ def caller_made(value: object) -> bool:
     it compiled, or a method bound to either? By exact type, since an object
     can answer `__class__` as it likes (item 131)."""
     kind = type(value)
-    if isinstance(value, type):  # a class: judged as itself, not by its metaclass
-        return _defined_here(value)
+    if issubclass(kind, type):  # a class: judged as itself, not by its metaclass
+        return _defined_here(value)  # type: ignore[arg-type]
     if kind is types.MethodType:
         method: Any = value
         return caller_made(method.__func__) or caller_made(method.__self__)
@@ -242,17 +260,23 @@ def caller_made(value: object) -> bool:
 
 
 def _planted(held: object) -> bool:
-    """Is *held*, an attribute of one of Sage's objects, caller code's object,
-    or a plain container holding one?"""
-    if caller_made(held):
-        return True
-    kind = type(held)
-    if kind is list or kind is tuple or kind is set or kind is frozenset:  # by identity
-        items: Any = held
-        return any(caller_made(item) for item in items)
-    if kind is dict:
-        mapping: Any = held
-        return any(caller_made(key) or caller_made(item) for key, item in mapping.items())
+    """Is *held* caller code's object, or a plain container holding one at any
+    depth (review of #376: a list's text is its items' text)?"""
+    pending: list[Any] = [held]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        kind = type(current)
+        if kind is list or kind is tuple or kind is set or kind is frozenset:  # by identity
+            pending.extend(current)
+        elif kind is dict:
+            pending.extend(current.keys())
+            pending.extend(current.values())
+        elif caller_made(current):
+            return True
     return False
 
 
@@ -266,11 +290,11 @@ def _refuse_caller_objects(where: str, value: object) -> None:
     each time it is asked: once for the check, again when Sage writes it into
     the interpreter's source (review of #372). Its text is judged only for
     the values of Python's and Sage's own classes."""
-    if _defined_here(type(value)):
+    if _planted(value):
         raise SecurityViolation(
             f"{where} is not offered as an object of a class defined here (or built at run "
-            "time): SageMath writes its text into the source another interpreter runs. Give "
-            "a number, a string, a list or a SageMath object"
+            "time), or a list holding one: SageMath writes its text into the source another "
+            "interpreter runs. Give a number, a string, a list or a SageMath object"
         )
     # One of Sage's objects whose own attributes hold caller code's object:
     # its methods ask that object for text when SageMath writes it, by
@@ -604,8 +628,8 @@ def guard_method(value: Any, name: str, method: Any) -> Any:
     if name not in _GUARDED_METHODS:
         return method
     cls = value if isinstance(value, type) else type(value)
-    for each in cls.__mro__:
-        key = (getattr(each, "__module__", ""), getattr(each, "__qualname__", ""))
+    for each in _MRO_OF(cls):
+        key = (_module_of(each), _QUALNAME_OF(each))
         rules = _METHOD_RULES.get(key)
         if rules is not None and name in rules:
             return _checked(method, rules[name], isinstance(value, type))
@@ -617,11 +641,10 @@ def refuse_private(value: Any, name: str) -> None:
     in `_PRIVATE_WITHHELD`."""
     value = behind_super(value)
     cls = value if isinstance(value, type) else type(value)
-    for each in cls.__mro__:
-        if (getattr(each, "__module__", ""), getattr(each, "__qualname__", "")) in \
-                _PRIVATE_WITHHELD:
+    for each in _MRO_OF(cls):
+        if (_module_of(each), _QUALNAME_OF(each)) in _PRIVATE_WITHHELD:
             raise SecurityViolation(
-                f"{each.__qualname__}.{name} is not offered: its private attributes hold "
+                f"{_QUALNAME_OF(each)}.{name} is not offered: its private attributes hold "
                 "and send text to another interpreter as it is. Its public methods are "
                 "offered"
             )
@@ -675,7 +698,7 @@ def _semidirect_product(original: Callable[..., Any]) -> Callable[..., Any]:
 
 def _sage_permutation(where: str, value: object) -> None:
     """A permutation of Sage's own, which converts to GAP as one."""
-    if not type(value).__module__.startswith("sage."):
+    if not _module_of(type(value)).startswith("sage."):
         raise SecurityViolation(
             f"{where} must be a SageMath permutation, not {type(value).__name__}: SageMath "
             "hands it to GAP"

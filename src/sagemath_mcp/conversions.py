@@ -211,12 +211,22 @@ def guarded_to_max(original: Callable[..., Any]) -> Callable[..., Any]:
     """
 
     def pyobject_to_max(obj: Any) -> Any:
-        if (type(obj).__module__, type(obj).__qualname__) not in _ECL_NUMBERS:
+        if not _is_class_named(type(obj), _ECL_NUMBERS):
             raise TypeError(f"{type(obj).__name__} goes to Maxima as text")
         return original(obj)
 
     pyobject_to_max.sagemcp_guarded = True  # type: ignore[attr-defined]
     return pyobject_to_max
+
+
+def _is_class_named(kind: type, names: frozenset[tuple[str, str]]) -> bool:
+    """Is *kind* itself one of the classes *names* gives as (module, name)?
+
+    By identity with what that module binds: three-argument `type()` sets a
+    class's `__module__` and name from a dict, so a `str` subclass named
+    `("builtins", "int")` passed for an integer and reached ECL's reader
+    (item 131)."""
+    return any(getattr(sys.modules.get(module), name, None) is kind for module, name in names)
 
 
 _SYMPY_BASIC = ("sympy.core.basic", "Basic")
@@ -229,8 +239,12 @@ def guarded_sympy_value(original: Callable[..., Any]) -> Callable[..., Any]:
 
     def pyobject(self: Any, ex: Any, obj: Any) -> Any:
         value = original(self, ex, obj)
-        if type(value) in _PYTHON_NUMBERS or any(
-            (cls.__module__, cls.__qualname__) == _SYMPY_BASIC for cls in type(value).__mro__
+        kind = type(value)
+        basic = getattr(sys.modules.get(_SYMPY_BASIC[0]), _SYMPY_BASIC[1], None)
+        # by identity, and SymPy's class itself: the names are a forgeable pair,
+        # and `in` asks a caller's metaclass (item 131)
+        if any(kind is number for number in _PYTHON_NUMBERS) or (
+            isinstance(basic, type) and issubclass(kind, basic)
         ):
             return value
         raise SecurityViolation(

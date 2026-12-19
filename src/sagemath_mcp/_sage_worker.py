@@ -280,6 +280,16 @@ def _guarded_reconstruct(
     """
     if state is None:
         return _RECONSTRUCT(x, memo, func, args, state, *rest, **kwds)
+    slots = state[1] if type(state) is tuple and len(state) == 2 else None
+    if type(slots) is dict and any(type(key) is not str or key.startswith("__")
+                                   for key in slots):
+        # `setattr(y, '__class__', ...)`, refused before anything is built: a
+        # deep copy keeps what it built in a memo the caller may own (review
+        # of #376)
+        raise SecurityViolation(
+            "A copy's slot state sets no special attribute: it would change what the "
+            "object is."
+        )
 
     def build(*given: Any) -> Any:
         built = func(*given)
@@ -293,7 +303,10 @@ def _guarded_reconstruct(
 
     rebuilt = _RECONSTRUCT(x, memo, build, args, state, *rest, **kwds)
     if type(rebuilt) is not type(x):
-        # a `(dict, slots)` state sets `__class__` like any slot (review of #375)
+        # a state that changed the class all the same (review of #375); what
+        # was built leaves the memo with the refusal
+        if type(memo) is dict:
+            memo.pop(id(x), None)
         raise SecurityViolation(
             "A copy applies an object's state only to an object of its own class: this "
             f"{type(x).__name__}'s state made it a {type(rebuilt).__name__}"

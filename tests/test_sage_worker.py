@@ -644,8 +644,23 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
             return (Swapping, (), ({"planted": 1}, {"__class__": Other}))
 
     for copier in (copy.copy, copy.deepcopy):
-        with pytest.raises(SecurityViolation, match="made it a Other"):
-            copier(Swapping())
+        with pytest.raises(SecurityViolation, match="sets no special attribute"):
+            copier(Swapping())  # refused before anything is built (review of #376)
+
+    class Turning:
+        def __reduce__(self):
+            return (Turning, (), {"planted": 1})
+
+        def __setstate__(self, state):  # changes its class all the same
+            self.__class__ = Other
+
+    memo: dict[int, object] = {}
+    turning = Turning()
+    with pytest.raises(SecurityViolation, match="made it a Other"):
+        copy.deepcopy(turning, memo)
+    assert id(turning) not in memo  # nothing built is left in a memo the caller owns
+    with pytest.raises(SecurityViolation, match="made it a Other"):
+        copy.copy(Turning())  # a shallow copy keeps no memo
 
     class Stateless:
         def __reduce__(self):

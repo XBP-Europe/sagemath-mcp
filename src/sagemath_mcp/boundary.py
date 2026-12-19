@@ -64,6 +64,7 @@ from __future__ import annotations
 import ast
 import operator
 import string
+import sys
 import types
 from collections.abc import Callable, Iterator
 from typing import Any, cast
@@ -330,6 +331,7 @@ _MODULE_OF = type.__dict__["__module__"].__get__
 _QUALNAME_OF = type.__dict__["__qualname__"].__get__
 _NAME_OF = type.__dict__["__name__"].__get__
 _MRO_OF = type.__dict__["__mro__"].__get__
+_DICT_OF = type.__dict__["__dict__"].__get__
 # A module's own namespace, read through `ModuleType`'s descriptor: the name a
 # module was made with, which a subclass cannot answer for.
 _MODULE_DICT_OF: Callable[[types.ModuleType], dict[str, Any]] = (
@@ -719,7 +721,7 @@ def store(value: Any, attribute: str) -> Any:
                 "is one of SageMath's or Python's classes, and every object of it would "
                 "change. Subclass it, or keep the value in a variable of your own"
             )
-    elif not caller_made(target):
+    elif not caller_made(target) and not _class_sets(target, attribute):
         raise SecurityViolation(
             f"Setting or deleting '{attribute}' on an object of {type(target).__qualname__} is "
             "not offered: it is one of SageMath's or Python's classes, whose methods read "
@@ -727,6 +729,32 @@ def store(value: Any, attribute: str) -> Any:
             "your own"
         )
     return value
+
+
+# What Sage's option objects (`Partitions.options`) store as they are, past
+# the validation every other name gets (`GlobalOptions.__setattr__`).
+_OPTION_INTERNALS = frozenset({"reset", "dispatch", "default_value"})
+
+
+def _class_sets(target: Any, attribute: str) -> bool:
+    """Does *target*'s class decide what storing *attribute* does, rather
+    than it landing in the object's own dict, where Sage's methods read it?
+    A data descriptor the class defines does (numpy's `shape`, a property
+    with a setter), and so does Sage's option setter for an option's name
+    (`Partitions.options.display = 'exp'`), which it validates (review of
+    #376)."""
+    cls = type(target)
+    for klass in _MRO_OF(cls):
+        found = _DICT_OF(klass).get(attribute)
+        if found is not None:
+            return hasattr(type(found), "__set__")
+    options = getattr(sys.modules.get("sage.structure.global_options"), "GlobalOptions", None)
+    return (
+        options is not None
+        and any(klass is options for klass in _MRO_OF(cls))
+        and not attribute.startswith("_")
+        and attribute not in _OPTION_INTERNALS
+    )
 
 
 def _field_reads_attribute(field: str) -> bool:

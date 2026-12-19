@@ -1949,7 +1949,16 @@ _PASTED_ARGUMENTS = {
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
     "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
-    "copy(copy(C(1, [0], 1, 1)))": "made it a Dokchitser",
+    "copy(copy(C(1, [0], 1, 1)))": "sets no special attribute",
+    # review of #376: a class whose metaclasses answer `__flags__` with a
+    # property, and a plain list holding caller code's object
+    "MM = type('MM', (type,), {'__flags__': property(lambda c: int(256))})\n"
+    "M = MM('M', (type,), {'__flags__': property(lambda c: int(256))})\n"
+    "A = M('A', (str,), {})\nnumber_of_tuples([1, 2], 2, algorithm=A('gap'))":
+        "The algorithm is not offered",
+    "class C:\n    def __repr__(self):\n        return '1'\n"
+    "number_of_tuples([C()], 2, algorithm='gap')": "or a list holding one",
+    "Partitions.options._display = 1": "on an object of",
 }
 
 
@@ -2073,6 +2082,17 @@ async def test_arguments_written_as_source_still_work():
         # 1 and 0 still read as flags, preparsed as Sage's Integer (review of #375)
         "sin(2*x).expand_trig(full=1)": "2*cos(x)*sin(x)",
         "(x^2 - 1).factor(dontfactor=[])": "(x + 1)*(x - 1)",
+        # Sage's option objects and numpy's own setters still take a value, and
+        # a refused deep copy leaves nothing built in its memo (review of #376)
+        "Tableaux.options.convention = 'French'; Tableaux.options('convention')": "'French'",
+        "Partitions.options.display = 'exp'; Partitions.options('display')": "'exp_low'",
+        "a = matrix(RDF, [[1, 2], [3, 4]]).numpy(); a.shape = (4,); a.tolist()":
+            "[1.0, 2.0, 3.0, 4.0]",
+        "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
+        "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
+        "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
+        "m = {}\ntry:\n    deepcopy(C(1, [0], 1, 1), m)\nexcept ValueError:\n    pass\n"
+        "any(isinstance(v, type(L)) for v in m.values())": "False",
         "number_of_tuples([1, 2, 3], 2, algorithm='gap')": "9",
         "PermutationGroup(gap_group='SymmetricGroup(3)').order()": "6",
         "PGL(2, 7).order()": "336",

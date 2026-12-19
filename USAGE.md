@@ -1058,7 +1058,9 @@ neither read nor written, and a class derived from it starts no gp. A list passe
 as such an argument must be a plain list or tuple (or one of Sage's), not one of a
 class you define. Names cannot be set on modules or on SageMath's and Python's
 classes (subclass one instead), nor on their objects (`a.note = 1` on an algebraic
-number); your own objects and functions take attributes. `copy()` applies an
+number); your own objects and functions take attributes, and Sage's option objects
+(`Partitions.options.display = 'exp'`) and numpy's own setters (`a.shape = ...`) take
+values as before. `copy()` applies an
 object's state only to an object of its own class. See REVIEW_ACTIONS.md items
 129 to 131.
 

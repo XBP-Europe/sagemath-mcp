@@ -300,16 +300,19 @@ def _sets_state_itself(cls: type) -> bool:
 
 
 def _plain_names(part: dict[Any, Any], slots: bool = False) -> dict[str, Any]:
-    """A fresh copy of a state dict whose keys are plain names, none of them
-    `__class__` (an inherited `__setstate__` may set each key, ec9e1aa) and,
-    for slots, none special: copy sets each slot with `setattr`."""
-    for key in dict.keys(part):
+    """A fresh, exact copy of a state dict (of any dict class, read through
+    `dict.items`, never a subclass's own methods) whose keys are plain names,
+    none of them `__class__` (an inherited `__setstate__` may set each key,
+    ec9e1aa) and, for slots, none special: copy sets each slot with
+    `setattr`."""
+    items = list(dict.items(part))
+    for key, _ in items:
         if type(key) is not str or key == "__class__" or (slots and key.startswith("__")):
             raise SecurityViolation(
                 "A copy's state sets no class or special attribute: it would change what "
                 "the object is."
             )
-    return dict(part)
+    return dict(items)
 
 
 def _settled_state(state: Any, cls: type) -> Any:
@@ -319,24 +322,29 @@ def _settled_state(state: Any, cls: type) -> Any:
     '__setstate__')` reaches, runs in between: review of 96a852c).
 
     Without an own `__setstate__`, copy reads any tuple of length two as
-    `(dict, slots)` and sets each slot: only an exact tuple of exact dicts (or
-    None) passes, a tuple subclass (whose length is its own to report) not at
-    all. With one, the state is that method's, its exact dicts copied."""
+    `(dict, slots)` and sets each slot: only an exact tuple of dicts (or
+    None) passes, its dicts copied, a tuple subclass (whose length is its own
+    to report) not at all. With one, the state is that method's: its dicts
+    are checked and copied the same way (review of 8942333), and a tuple
+    subclass holding a dict, which cannot be copied as its own class, is
+    refused."""
     own = _sets_state_itself(cls)
-    if isinstance(state, tuple) and type(state) is not tuple and not own:
+    if isinstance(state, tuple) and type(state) is not tuple:
+        if own and not any(isinstance(part, dict) for part in tuple(tuple.__iter__(state))):
+            return state
         raise SecurityViolation(
             "A copy's state is a plain tuple: copy reads one of another class by its own "
             "answers to len() and iteration."
         )
-    if type(state) is dict:
+    if isinstance(state, dict):
         return _plain_names(state)
     if type(state) is tuple and len(state) == 2:
         first, second = state
         if own:
-            return tuple(_plain_names(part) if type(part) is dict else part
+            return tuple(_plain_names(part) if isinstance(part, dict) else part
                          for part in (first, second))
-        if not (first is None or type(first) is dict) or not (
-                second is None or type(second) is dict):
+        if not (first is None or isinstance(first, dict)) or not (
+                second is None or isinstance(second, dict)):
             raise SecurityViolation(
                 "A copy's slot state sets no special attribute: it would change what the "
                 "object is."

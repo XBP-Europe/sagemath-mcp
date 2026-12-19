@@ -8789,7 +8789,10 @@ copy's `hasattr(y, '__setstate__')` reaches) and could edit a dict that had
 passed, and that a tuple subclass answers `len()` as it likes: copy now
 applies a checked copy of the state, given or deep-copied, never an object
 caller code still holds, and a tuple subclass is refused unless the object's
-own `__setstate__` takes it.
+own `__setstate__` takes it. A dict of any class is checked and copied as a
+dict, read through `dict.items` rather than its own methods, on either path
+(the first version of that copy looked only at exact dicts, and let a dict
+subclass naming `__class__` through to an own `__setstate__`).
 
 ### How to verify
 

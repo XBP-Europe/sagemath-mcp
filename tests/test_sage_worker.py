@@ -653,13 +653,19 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
     class Slots(dict):
         pass
 
-    for odd in (Pair(({"planted": 1}, {"z": 1})), ({"planted": 1}, Slots(z=1))):
-        class Shaped:
-            def __reduce__(self, state=odd):  # copy's own tests are looser
-                return (Shaped, (), state)
+    class Shaped:
+        def __reduce__(self):  # copy's own test for a pair is looser
+            return (Shaped, (), Pair(({"planted": 1}, {"z": 1})))
 
-        with pytest.raises(SecurityViolation, match=r"sets no special|is a plain tuple"):
-            copy.copy(Shaped())
+    with pytest.raises(SecurityViolation, match="is a plain tuple"):
+        copy.copy(Shaped())
+    # slots of a dict subclass are copied into an exact dict before copy reads them
+    Shaped.__reduce__ = lambda self: (Shaped, (), ({"planted": 1}, Slots(z=1)))  # type: ignore
+    assert copy.copy(Shaped()).z == 1
+    # slots that are no dict at all, which copy would read with `.items()`
+    Shaped.__reduce__ = lambda self: (Shaped, (), ({}, [("z", 1)]))  # type: ignore
+    with pytest.raises(SecurityViolation, match="sets no special attribute"):
+        copy.copy(Shaped())
 
     class Slotted:
         __slots__ = ("z",)
@@ -798,8 +804,25 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
             self.state = state
 
     assert copy.copy(Owning()).state == ({"v": 1}, [2])
-    Owning.__reduce__ = lambda self: (Owning, (), Lying(({"v": 1}, 2)))  # type: ignore
-    assert copy.copy(Owning()).state == ({"v": 1}, 2)
+    Owning.__reduce__ = lambda self: (Owning, (), Lying(([1], 2)))  # type: ignore
+    assert copy.copy(Owning()).state == ([1], 2)  # no dict in it: that method's as it is
+
+    # a dict of another class is checked as a dict, on either path, and a tuple
+    # subclass holding one refused for an own `__setstate__` (review of 8942333)
+    class Sub(dict):
+        def keys(self):  # copy and the check read the real items, not this
+            return []
+
+    for given in (Sub(__class__=Other), ({}, Sub(__class__=Other)),
+                  Lying(({}, Sub(v=1)))):
+        Owning.__reduce__ = lambda self, g=given: (Owning, (), g)  # type: ignore
+        with pytest.raises(SecurityViolation, match=r"sets no class|is a plain tuple"):
+            copy.copy(Owning())
+    Owning.__reduce__ = lambda self: (Owning, (), Sub(v=1))  # type: ignore
+    settled = copy.copy(Owning()).state
+    assert type(settled) is dict and settled == {"v": 1}  # an exact copy
+    Built.__reduce__ = lambda self: (Built, (), (None, Sub(z=1)))  # type: ignore
+    assert copy.copy(Built()).z == 1  # slots of a dict subclass, copied first
 
     class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
         def __reduce__(self):

@@ -24,8 +24,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ask a value about itself (its truthiness, its
   `==`, its metaclass's `==`): they compare exact types and identities, and
   so do the boundary's caches of classes; a copy's class is checked after its
-  state is applied, and the state a deep copy applies is checked as the state
-  given is. Present in every release. `REVIEW_ACTIONS.md` item 131
+  state is applied, and copy applies a checked copy of the state (as given, or
+  as a deep copy made it), never an object your code still holds. Present in every release. `REVIEW_ACTIONS.md` item 131
   (critical).
 - **A subclass, `super()` or a stored private attribute went around the
   argument checks.** A method read through `super()` was Sage's own, past the

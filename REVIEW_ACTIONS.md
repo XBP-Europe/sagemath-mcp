@@ -8783,7 +8783,13 @@ copy of the state, made by the state's `__deepcopy__` after the object is
 built: that method could hand back a state the checks never saw, and keep
 the object from the memo while its class changed. Fixed after the merge
 (#376): the state a deep copy applies is judged as the state given was,
-before it is applied.
+before it is applied. Its review found that caller code still runs between
+the check and the use (the reduce function copy calls, a `__getattr__` that
+copy's `hasattr(y, '__setstate__')` reaches) and could edit a dict that had
+passed, and that a tuple subclass answers `len()` as it likes: copy now
+applies a checked copy of the state, given or deep-copied, never an object
+caller code still holds, and a tuple subclass is refused unless the object's
+own `__setstate__` takes it.
 
 ### How to verify
 

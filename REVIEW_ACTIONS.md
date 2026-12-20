@@ -8424,7 +8424,10 @@ entry up again, once the kernel has reclaimed its dentry (memory pressure,
 now keeps the descriptor of each rule on a procfs entry open for its life,
 which keeps the dentry, and what lies below `/proc/self` is looked up under
 it. Not shown on real Sage: reclaiming dentries on demand flushes the
-host's caches.
+host's caches. A process the worker starts reads no `/proc` entry of its
+own: its entry appears after the rules are made, and only the worker's is
+named. gp, Singular, Maxima and `@parallel`'s forked children need none (the
+integration suite runs them all confined).
 
 ### Status
 

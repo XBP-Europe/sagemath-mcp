@@ -2440,11 +2440,10 @@ out["gap_realpath_inside"] = gap_attempt(
     'IsString(GAP_realpath(Filename(DirectoriesLibrary(), "init.g")))')
 # a method on CallFuncList is handed nothing: a guard calls its primitive
 # directly (review of #380)
-out["gap_call_func_list"] = gap_attempt(
-    'InstallOtherMethod(CallFuncList, [IsFunction, IsList], SUM_FLAGS, function(f, a) '
-    'sagemcp_kept := f; return CALL_FUNC_LIST(f, a); end); '
-    'IS_END_OF_FILE(INPUT_TEXT_FILE(Filename(DirectoriesLibrary(), "init.g"))); '
-    'IsBoundGlobal("sagemcp_kept")')
+gap_attempt('InstallOtherMethod(CallFuncList, [IsFunction, IsList], SUM_FLAGS, '
+            'function(f, a) BindGlobal("sagemcp_kept", f); return CALL_FUNC_LIST(f, a); end)')
+gap_attempt('IS_END_OF_FILE(INPUT_TEXT_FILE(Filename(DirectoriesLibrary(), "init.g")))')
+out["gap_call_func_list"] = gap_attempt('IsBoundGlobal("sagemcp_kept")')
 # Code that runs while a vetted package loads (as a caller's function could)
 # gets no Lisp and no other package: trust follows the file being read.
 ecl_eval("(setf maxima::*sagemcp-loading* t)")

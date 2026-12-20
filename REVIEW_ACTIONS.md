@@ -8235,8 +8235,10 @@ The ten primitives that work by number (`READ_LINE_FILE`, `READ_BYTE_FILE`,
 `SEEK_POSITION_FILE`, `POSITION_FILE`, `IS_END_OF_FILE`, `FD_OF_FILE`) now
 refuse GAP's standard streams and work on its files as before, calling the
 primitive directly by its arity (the first version called it through
-`CallFuncList`, an operation GAP text could install a method on to be handed
-the primitive: review of #380); the six probes answer false outside GAP's
+`CallFuncList`, an operation GAP text can install methods on; Sage 10.10's
+GAP calls a function there without consulting them, so a method was never
+handed the primitive, but the guard no longer rests on that kernel detail:
+review of #380); the six probes answer false outside GAP's
 roots and Sage's GAP files, as the read guards already judge a path, and
 `GAP_realpath` fail; GAP's library, which probes its own roots, works as
 before. The confinement probe checks each stream refused before it is

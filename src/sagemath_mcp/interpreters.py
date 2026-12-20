@@ -370,8 +370,9 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
       if is_fid then
         # a file GAP opened, never one of its standard streams (in the worker,
         # the server's requests and its standard error); called directly, by
-        # arity, as `CallFuncList` is an operation GAP text can install a
-        # method on, which would be handed the primitive (review of #380)
+        # arity: `CallFuncList` is an operation GAP text can install methods
+        # on, and only a kernel detail keeps them from being handed the
+        # primitive (review of #380)
         if length(arg) >= 1 and is_int(arg[1]) and arg[1] >= @FIRST_FILE@ then
           if length(arg) = 1 then
             return original(arg[1]);

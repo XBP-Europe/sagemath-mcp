@@ -8796,10 +8796,12 @@ subclass naming `__class__` through to an own `__setstate__`). For an own
 `__setstate__` a dict of Python's or Sage's own class (`defaultdict`,
 `Counter`, `OrderedDict`) is copied in that class, its keys checked, so a
 copy keeps what made it so; only caller code's dict classes become plain
-dicts. And only a function or a C or Cython method counts as an object's
-own `__setstate__`: on Python 3.12 a `classmethod` binds through what it
-wraps, a property of caller code's among them, which could hide it from
-copy (follow-up, 2026-12-19).
+dicts. And only a function, a `staticmethod` or a C, Cython or pybind11
+method counts as an object's own `__setstate__`: on Python 3.12 a
+`classmethod` binds through what it wraps, a property of caller code's among
+them, which could hide it from copy (follow-ups, 2026-12-19 and 2026-12-20;
+pybind11's `instancemethod`, which contourpy and scipy's HiGHS bindings use,
+was left out at first, refusing copies of their two-part pickles).
 
 ### How to verify
 

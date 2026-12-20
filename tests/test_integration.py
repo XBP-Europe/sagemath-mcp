@@ -1985,6 +1985,19 @@ _PASTED_ARGUMENTS = {
 
 
 @requires_sage
+def test_pybind11_methods_count_as_an_objects_own_setstate():
+    """Review of 0aa594b: pybind11 makes every method an `instancemethod`, and
+    a pybind11 class's `__setstate__` (contourpy's, scipy's HiGHS bindings')
+    is the object's own: copy hands it the state, which it never reads as
+    slots."""
+    contourpy = pytest.importorskip("contourpy._contourpy")
+    from sagemath_mcp import _sage_worker
+
+    assert type(contourpy.FillType.__dict__["__setstate__"]).__qualname__ == "instancemethod"
+    assert _sage_worker._sets_state_itself(contourpy.FillType)
+
+
+@requires_sage
 @pytest.mark.asyncio
 async def test_caller_strings_reach_no_interpreter_as_source():
     """Item 129. Each string is inert, and before the fix each reached the

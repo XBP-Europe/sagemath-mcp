@@ -295,19 +295,23 @@ def _sets_state_itself(cls: type) -> bool:
     return False
 
 
-# The method kinds whose binding runs no code of anyone's: a function, and
-# C's and Cython's methods. Not a `classmethod` or `staticmethod`: on Python
-# 3.12 a `classmethod` binds through what it wraps, a property of caller
-# code's among them, which can hide the method from copy (review of a8ed7b6).
-_PLAIN_METHODS = (types.FunctionType, types.BuiltinFunctionType,
+# The method kinds whose binding runs no code of anyone's and cannot fail: a
+# function, a `staticmethod` (which hands back what it holds), and C's,
+# Cython's and pybind11's methods (`instancemethod`, review of 0aa594b). Not
+# a `classmethod`: on Python 3.12 it binds through what it wraps, a property
+# of caller code's among them, which can hide the method from copy (review
+# of a8ed7b6).
+_PLAIN_METHODS = (types.FunctionType, types.BuiltinFunctionType, staticmethod,
                   types.MethodDescriptorType, types.WrapperDescriptorType)
-_CYTHON_METHODS = frozenset({"cython_function_or_method", "fused_cython_function"})
+_CYTHON_METHODS = frozenset({"cython_function_or_method", "fused_cython_function",
+                             "instancemethod"})
 
 
 def _plain_method(kind: type) -> bool:
     """Is *kind* a method kind copy finds as it is? By identity, and for
-    Cython's by name on an immutable class, which only C makes (its flags
-    read through `type`, as a metaclass of caller code's can answer them)."""
+    Cython's and pybind11's by name on an immutable class, which only C makes
+    (its flags read through `type`, as a metaclass of caller code's can
+    answer them)."""
     return any(kind is plain for plain in _PLAIN_METHODS) or (
         bool(_CLASS_FLAGS(kind) & _IMMUTABLE_TYPE)
         and type.__dict__["__qualname__"].__get__(kind) in _CYTHON_METHODS

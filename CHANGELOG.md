@@ -61,8 +61,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The worker, and every process it starts, could read, write and connect
   as the user.** On Linux the worker now confines itself with Landlock once
   Sage has started: it reads what is installed but nothing else in the home
-  directory, writes only a directory of its own, opens no TCP connection and
-  no UNIX socket, and signals no process outside it. The interpreters Sage
+  directory, writes only a directory of its own (and its semaphores in
+  `/dev/shm`, which it cannot list), reads its own `/proc` entry but no other
+  process's, opens no TCP connection and no UNIX socket, and signals no
+  process outside it. The interpreters Sage
   starts as processes (gp, Singular, Maxima) inherit that from the kernel.
   Each worker's directory, made and removed by the server, holds its home
   (`HOME`, `DOT_SAGE` and what `sage-env` derives from it) and its temporary

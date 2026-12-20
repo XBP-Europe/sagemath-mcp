@@ -93,6 +93,11 @@ WRITE = (
     | MAKE_FIFO | MAKE_SYM | REFER | TRUNCATE
 )
 DEVICE = READ_FILE | WRITE_FILE | IOCTL_DEV
+# What a POSIX semaphore or shared memory object takes (glibc creates it under
+# a temporary name, links it into place and unlinks it): not listing the
+# directory, which holds every process's objects, nor making directories,
+# links, sockets or FIFOs there.
+SHARED_MEMORY = READ_FILE | WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE
 
 REQUIRE_VARIABLE = "SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK"
 
@@ -318,6 +323,12 @@ def _program_directories() -> list[str]:
     return stores + [os.path.realpath(entry) for entry in entries if os.path.isabs(entry)]
 
 
+# The system-wide files under /proc that programs read (CPU and memory
+# counts, kernel settings, mounts); not the other processes' entries.
+_PROC_FILES = ("cpuinfo", "meminfo", "stat", "loadavg", "uptime", "version", "filesystems",
+               "mounts", "sys")
+
+
 def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rules:
     """What a Sage worker needs. It writes only in *writable* (its own
     directory, which holds its home and its temporary directory, so no worker
@@ -335,11 +346,18 @@ def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rule
                           if not any(_within(os.path.realpath(path), root) for root in own)])
     rules.add(READ_EXEC, [path for path in _program_directories()
                           if not any(_within(path, os.path.realpath(home)) for home in protected)])
-    rules.add(READ, ["/etc", "/proc", "/sys", "/dev", "/run/systemd/resolve"])
+    # Not all of /proc: every process's command line is there; the worker's
+    # own entry (resolved now, as the rule is made) and the system-wide
+    # files programs read are enough. Not all of /dev: the devices the
+    # worker uses, and /dev/shm below (follow-up to #371).
+    rules.add(READ, ["/etc", "/sys", "/run/systemd/resolve", "/proc/self",
+                     *(f"/proc/{name}" for name in _PROC_FILES)])
     rules.add(DEVICE, ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
                        "/dev/tty", "/dev/ptmx"])
     rules.add(DEVICE | READ_DIR, ["/dev/pts"])
-    rules.add(WRITE, ["/dev/shm"])  # noqa: S108 - POSIX shared memory, not a temp file
+    # Singular's resources.lib, which its interface loads at start, and
+    # multiprocessing's locks take POSIX semaphores (follow-up to #371)
+    rules.add(SHARED_MEMORY, ["/dev/shm"])  # noqa: S108 - POSIX shared memory, not a temp file
     rules.add(WRITE, [os.environ.get("MPLCONFIGDIR")])
     rules.add(WRITE, writable)
     return rules.keeping_out(protected)

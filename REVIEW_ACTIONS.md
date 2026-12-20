@@ -8387,9 +8387,39 @@ confinement as whole; it now names what the kernel could not confine.
 Unit tests cover the private home, the filters, the store and `sage.env`
 locations, `PYTHONSAFEPATH` and the startup message.
 
+### Follow-up: shared memory, `/dev` and `/proc`
+
+The inventory of known issues before 0.16.0 found three rules wider than the
+worker needs. `/dev/shm` was writable, and so listable, by every worker:
+it holds the POSIX shared memory and semaphores of every process of the
+user (a browser's on a desktop, the other workers' in a container), so a
+worker could list them and make directories, links, sockets and FIFOs there.
+All of `/dev` was readable, every device node the user may open. And all of
+`/proc` was: Landlock keeps a confined process from another's environment
+and memory, which need ptrace access, but not from its command line. Shown
+on main with a confined interpreter: it listed `/dev/shm` and read
+`/proc/1/cmdline`.
+
+Now `/dev/shm` takes only what a semaphore needs (glibc makes one under a
+temporary name, links it into place and unlinks it: reading, writing,
+making, removing and truncating a file), not listing; Singular's
+`resources.lib`, which its interface loads at start, and multiprocessing's
+locks take semaphores, and Singular's interface failed to start without
+them. Landlock judges a directory, not the files in it, so that is the
+narrowest rule that keeps Singular. `/dev` is the device nodes the worker
+uses (`null`, `zero`, `urandom`, the terminals, ...), and `/proc` the
+worker's own entry and the system-wide files programs read (`cpuinfo`,
+`meminfo`, `mounts`, `sys`, ...).
+
+The Landlock probe now checks that listing `/dev/shm` and making a directory
+there are refused while a multiprocessing lock is taken, that another
+process's command line is refused, and that the worker's own `/proc` entry and
+`/proc/cpuinfo` are read; a unit test pins the rules. Singular's interface, gp,
+Maxima, plotting and `@parallel` work as before.
+
 ### Status
 
-Fixed 2026-12-18; two reviews of #371 fixed 2026-12-18; its last review's note followed up 2026-12-18.
+Fixed 2026-12-18; two reviews of #371 fixed 2026-12-18; its last review's note followed up 2026-12-18; shared memory, `/dev` and `/proc` narrowed 2026-12-20.
 
 ## 129. Sage pasted caller strings into the source it sends Maxima, GAP, PARI, Singular and gp — critical — DONE
 

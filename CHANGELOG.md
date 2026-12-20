@@ -22,7 +22,8 @@ string and value Sage writes into another interpreter's source, and refuses
 interface hooks on every class caller code makes. It confines Maxima's and
 GAP's file, program and Lisp primitives, and on Linux confines itself and
 everything it starts with Landlock: it reads what is installed, writes only
-a directory of its own, and opens no network connection. Those refusals
+a directory of its own, and opens no TCP connection (where the kernel offers
+Landlock ABI 4) and no UNIX socket. Those refusals
 change what some calls return, which makes this a minor release. Tool
 names, schemas and descriptions are unchanged, and so are the generated
 code, the allowlists and the star exports. On SageMath 10.10's own doctests

@@ -2583,7 +2583,7 @@ print(json.dumps(out))
 
 
 _LANDLOCK_PROBE = """
-import json, os, socket, sys, tempfile, uuid
+import json, multiprocessing, os, socket, sys, tempfile, uuid
 from sagemath_mcp import _sage_worker, landlock
 
 _sage_worker._private_home(os.environ)  # as the worker does, before Sage
@@ -2620,6 +2620,7 @@ def attempt(action):
 x = namespace["var"]("x")
 y = namespace["function"]("y")(x)
 written = os.path.join(home, "sagemcp-landlock-probe-" + uuid.uuid4().hex)
+shm_dir = "/dev/shm/sagemcp-landlock-probe-" + uuid.uuid4().hex
 out = {
     "confinement": confinement.describe(),
     "read_home": attempt(lambda: open(secret).read()),
@@ -2636,6 +2637,15 @@ out = {
     "elsewhere": elsewhere,
     "unix_socket": attempt(lambda: socket.socket(socket.AF_UNIX)),
     "socketpair": attempt(lambda: len(socket.socketpair())),
+    # follow-up to #371: /dev/shm holds every process's shared memory; a
+    # semaphore, not a listing or a directory. Another process's /proc entry
+    # neither; the worker's own, and the system files programs read
+    "shm_list": attempt(lambda: os.listdir("/dev/shm")),
+    "shm_mkdir": attempt(lambda: os.mkdir(shm_dir)),
+    "shm_semaphore": attempt(lambda: multiprocessing.Lock().acquire()),
+    "proc_other": attempt(lambda: open("/proc/1/cmdline", "rb").read()),
+    "proc_self": attempt(lambda: len(open("/proc/self/status").read()) > 0),
+    "proc_cpuinfo": attempt(lambda: len(open("/proc/cpuinfo").read()) > 0),
     "math": [
         str(namespace["integrate"](namespace["exp"](-x ** 2), x, 0, namespace["oo"])),
         str(namespace["SymmetricGroup"](5).order()),
@@ -2789,6 +2799,10 @@ def test_a_confined_worker_reads_and_writes_only_what_sage_needs():
     assert "UNIX sockets" not in out["confinement"]
     assert out["write_elsewhere"] == "PermissionError"
     assert out["unix_socket"] == "PermissionError" and out["socketpair"] == "ran: 2"
+    assert out["shm_list"] == "PermissionError" and out["shm_mkdir"] == "PermissionError"
+    assert out["shm_semaphore"] == "ran: True"
+    assert out["proc_other"] == "PermissionError"
+    assert out["proc_self"] == "ran: True" and out["proc_cpuinfo"] == "ran: True"
     # even with the home directory on sys.path (review of item 128)
     assert out["read_home"] == "PermissionError"
     assert out["write_home"] == "PermissionError" and not out["written"]

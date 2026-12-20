@@ -15,14 +15,17 @@ worker process only, and the processes it starts inherit it:
   Sage's prefixes, `sys.path`, the locations `sage.env` resolves and where the
   programs on `PATH` really are), but no rule covers the home directory or a
   directory holding it;
-- it may read the system's configuration, `/proc` and `/sys` (Landlock also
-  keeps it from reading another process's `/proc` entries, such as the
-  server's environment), and nothing else in the home directory: not
-  `~/.ssh`, not cloud credentials, not your projects;
+- it may read the system's configuration and `/sys`, its own `/proc` entry
+  and the system-wide `/proc` files programs read (not another process's
+  entry, its command line included), and the devices it uses, and nothing
+  else in the home directory: not `~/.ssh`, not cloud credentials, not your
+  projects;
 - it may write only in its own directory, which the server makes for it and
   removes, holding its home (because what Sage keeps in `DOT_SAGE` runs in
   every later Sage) and its temporary files, and in an `MPLCONFIGDIR` an
-  operator set, never where code is, and run nothing it wrote;
+  operator set, never where code is, and run nothing it wrote; in
+  `/dev/shm` it may make and remove the files POSIX semaphores are (Singular
+  needs them), but not list the directory, which holds every process's;
 - it may open no TCP connection and bind no TCP port (from Landlock ABI 4),
   create no UNIX socket (a seccomp filter: Landlock does not cover the
   session bus, through which `systemd-run --user` runs anything), and send no
@@ -93,6 +96,11 @@ WRITE = (
     | MAKE_FIFO | MAKE_SYM | REFER | TRUNCATE
 )
 DEVICE = READ_FILE | WRITE_FILE | IOCTL_DEV
+# What a POSIX semaphore or shared memory object takes (glibc creates it under
+# a temporary name, links it into place and unlinks it): not listing the
+# directory, which holds every process's objects, nor making directories,
+# links, sockets or FIFOs there.
+SHARED_MEMORY = READ_FILE | WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE
 
 REQUIRE_VARIABLE = "SAGEMATH_MCP_SECURITY_REQUIRE_LANDLOCK"
 
@@ -318,6 +326,12 @@ def _program_directories() -> list[str]:
     return stores + [os.path.realpath(entry) for entry in entries if os.path.isabs(entry)]
 
 
+# The system-wide files under /proc that programs read (CPU and memory
+# counts, kernel settings, mounts); not the other processes' entries.
+_PROC_FILES = ("cpuinfo", "meminfo", "stat", "loadavg", "uptime", "version", "filesystems",
+               "mounts", "sys")
+
+
 def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rules:
     """What a Sage worker needs. It writes only in *writable* (its own
     directory, which holds its home and its temporary directory, so no worker
@@ -335,11 +349,19 @@ def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rule
                           if not any(_within(os.path.realpath(path), root) for root in own)])
     rules.add(READ_EXEC, [path for path in _program_directories()
                           if not any(_within(path, os.path.realpath(home)) for home in protected)])
-    rules.add(READ, ["/etc", "/proc", "/sys", "/dev", "/run/systemd/resolve"])
+    # Not all of /proc: every process's command line is there; the worker's
+    # own entry (resolved now, as the rule is made) and the system-wide
+    # files programs read are enough (their descriptors stay open: `_add`).
+    # Not all of /dev: the devices the worker uses, and /dev/shm below
+    # (follow-up to #371).
+    rules.add(READ, ["/etc", "/sys", "/run/systemd/resolve", "/proc/self",
+                     *(f"/proc/{name}" for name in _PROC_FILES)])
     rules.add(DEVICE, ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
                        "/dev/tty", "/dev/ptmx"])
     rules.add(DEVICE | READ_DIR, ["/dev/pts"])
-    rules.add(WRITE, ["/dev/shm"])  # noqa: S108 - POSIX shared memory, not a temp file
+    # Singular's resources.lib, which its interface loads at start, and
+    # multiprocessing's locks take POSIX semaphores (follow-up to #371)
+    rules.add(SHARED_MEMORY, ["/dev/shm"])  # noqa: S108 - POSIX shared memory, not a temp file
     rules.add(WRITE, [os.environ.get("MPLCONFIGDIR")])
     rules.add(WRITE, writable)
     return rules.keeping_out(protected)
@@ -409,18 +431,32 @@ def _threads() -> int:
         return 1
 
 
+# The descriptors of the rules on procfs entries, held for the process's
+# life. A Landlock rule is tied to an inode, and procfs makes a fresh one each
+# time it looks an entry up again, once the kernel has reclaimed its dentry
+# (memory pressure, `drop_caches`): the path would lead to an inode without
+# the rule. An open descriptor keeps the dentry, and what lies below it is
+# looked up under it (review of #382).
+_PINNED: list[int] = []
+
+
 def _add(kernel: Kernel, ruleset: int, path: str, rights: int) -> None:
     try:
         fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
     except OSError:
         return  # not on this system
+    kept = False
     try:
         if not stat.S_ISDIR(os.fstat(fd).st_mode):
             rights &= FILE_RIGHTS
         if rights:
             kernel.add_path(ruleset, rights, fd)
+            kept = path.startswith("/proc/")
     finally:
-        os.close(fd)
+        if kept:
+            _PINNED.append(fd)
+        else:
+            os.close(fd)
 
 
 def required() -> bool:

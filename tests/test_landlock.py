@@ -170,6 +170,27 @@ class _Kernel:
         self.filtered = machine
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="procfs is Linux only")
+def test_a_rule_on_a_procfs_entry_keeps_its_descriptor(monkeypatch, tmp_path) -> None:
+    """Review of #382: procfs makes a fresh inode for an entry looked up again
+    once its dentry is reclaimed, and the rule is on the inode; the open
+    descriptor keeps the dentry, for the process's life. Other rules close
+    theirs."""
+    monkeypatch.setattr(landlock, "_PINNED", [])
+    kernel = _Kernel(6)
+    landlock._add(kernel, 3, "/proc/self", landlock.READ)
+    landlock._add(kernel, 3, "/proc/cpuinfo", landlock.READ)
+    landlock._add(kernel, 3, str(tmp_path), landlock.READ)
+    pinned = list(landlock._PINNED)
+    try:
+        assert len(pinned) == 2 and len(kernel.rules) == 3
+        assert os.readlink(f"/proc/self/fd/{pinned[0]}") == f"/proc/{os.getpid()}"
+        assert all(os.get_inheritable(fd) is False for fd in pinned)
+    finally:
+        for fd in pinned:
+            os.close(fd)
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="O_PATH is Linux only")
 def test_confine_adds_the_rules_it_can_and_restricts(monkeypatch, tmp_path) -> None:
     file = tmp_path / "file"
@@ -266,6 +287,22 @@ def test_the_worker_rules_keep_the_home_directory_out(monkeypatch, tmp_path) -> 
     assert rules["/usr"] == landlock.READ_EXEC and rules[sys.prefix] == landlock.READ_EXEC
     assert str(home) not in rules and "/" not in rules and str(tmp_path) not in rules
     assert not [path for path in rules if path.startswith(str(home))]
+
+
+def test_the_worker_lists_no_shared_memory_and_reads_its_own_proc_entry() -> None:
+    """Follow-up to #371: /dev/shm holds the shared memory of every process
+    of the user (a browser's, other workers'), and all of /proc every
+    process's command line; the worker makes and removes its semaphores
+    without listing /dev/shm, and reads its own /proc entry, the system-wide
+    files programs read, and the devices it uses."""
+    rules = dict(landlock.worker_rules([]).entries)
+    assert "/dev" not in rules and "/proc" not in rules
+    # a semaphore is made, linked into place and unlinked; nothing is listed
+    assert rules["/dev/shm"] == landlock.SHARED_MEMORY
+    assert not rules["/dev/shm"] & (landlock.READ_DIR | landlock.MAKE_DIR | landlock.MAKE_SYM)
+    assert rules["/proc/self"] == landlock.READ
+    assert all(rules[f"/proc/{name}"] == landlock.READ for name in ("cpuinfo", "meminfo", "sys"))
+    assert rules["/dev/urandom"] == landlock.DEVICE and rules["/dev/null"] == landlock.DEVICE
 
 
 def test_nothing_in_the_workers_own_directories_counts_as_installed(monkeypatch) -> None:

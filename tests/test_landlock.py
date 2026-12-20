@@ -171,6 +171,26 @@ class _Kernel:
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="O_PATH is Linux only")
+def test_a_rule_on_a_procfs_entry_keeps_its_descriptor(monkeypatch, tmp_path) -> None:
+    """Review of #382: procfs makes a fresh inode for an entry looked up again
+    once its dentry is reclaimed, and the rule is on the inode; the open
+    descriptor keeps the dentry, for the process's life. Other rules close
+    theirs."""
+    monkeypatch.setattr(landlock, "_PINNED", [])
+    kernel = _Kernel(6)
+    landlock._add(kernel, 3, "/proc/self", landlock.READ)
+    landlock._add(kernel, 3, "/proc/cpuinfo", landlock.READ)
+    landlock._add(kernel, 3, str(tmp_path), landlock.READ)
+    pinned = list(landlock._PINNED)
+    try:
+        assert len(pinned) == 2 and len(kernel.rules) == 3
+        assert os.readlink(f"/proc/self/fd/{pinned[0]}") == f"/proc/{os.getpid()}"
+        assert all(os.get_inheritable(fd) is False for fd in pinned)
+    finally:
+        for fd in pinned:
+            os.close(fd)
+
+
 def test_confine_adds_the_rules_it_can_and_restricts(monkeypatch, tmp_path) -> None:
     file = tmp_path / "file"
     file.write_text("")

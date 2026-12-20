@@ -8417,9 +8417,18 @@ process's command line is refused, and that the worker's own `/proc` entry and
 `/proc/cpuinfo` are read; a unit test pins the rules. Singular's interface, gp,
 Maxima, plotting and `@parallel` work as before.
 
+Its review found the narrower `/proc` rules could be lost: a Landlock rule
+is tied to an inode, and procfs makes a fresh inode each time it looks an
+entry up again, once the kernel has reclaimed its dentry (memory pressure,
+`drop_caches`); the rule on `/proc`, the mount's root, never was. The worker
+now keeps the descriptor of each rule on a procfs entry open for its life,
+which keeps the dentry, and what lies below `/proc/self` is looked up under
+it. Not shown on real Sage: reclaiming dentries on demand flushes the
+host's caches.
+
 ### Status
 
-Fixed 2026-12-18; two reviews of #371 fixed 2026-12-18; its last review's note followed up 2026-12-18; shared memory, `/dev` and `/proc` narrowed 2026-12-20.
+Fixed 2026-12-18; two reviews of #371 fixed 2026-12-18; its last review's note followed up 2026-12-18; shared memory, `/dev` and `/proc` narrowed 2026-12-20; its review fixed 2026-12-20.
 
 ## 129. Sage pasted caller strings into the source it sends Maxima, GAP, PARI, Singular and gp — critical — DONE
 

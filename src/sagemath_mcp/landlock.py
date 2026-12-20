@@ -348,8 +348,9 @@ def worker_rules(writable: Iterable[str], protected: Iterable[str] = ()) -> Rule
                           if not any(_within(path, os.path.realpath(home)) for home in protected)])
     # Not all of /proc: every process's command line is there; the worker's
     # own entry (resolved now, as the rule is made) and the system-wide
-    # files programs read are enough. Not all of /dev: the devices the
-    # worker uses, and /dev/shm below (follow-up to #371).
+    # files programs read are enough (their descriptors stay open: `_add`).
+    # Not all of /dev: the devices the worker uses, and /dev/shm below
+    # (follow-up to #371).
     rules.add(READ, ["/etc", "/sys", "/run/systemd/resolve", "/proc/self",
                      *(f"/proc/{name}" for name in _PROC_FILES)])
     rules.add(DEVICE, ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
@@ -427,18 +428,32 @@ def _threads() -> int:
         return 1
 
 
+# The descriptors of the rules on procfs entries, held for the process's
+# life. A Landlock rule is tied to an inode, and procfs makes a fresh one each
+# time it looks an entry up again, once the kernel has reclaimed its dentry
+# (memory pressure, `drop_caches`): the path would lead to an inode without
+# the rule. An open descriptor keeps the dentry, and what lies below it is
+# looked up under it (review of #382).
+_PINNED: list[int] = []
+
+
 def _add(kernel: Kernel, ruleset: int, path: str, rights: int) -> None:
     try:
         fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
     except OSError:
         return  # not on this system
+    kept = False
     try:
         if not stat.S_ISDIR(os.fstat(fd).st_mode):
             rights &= FILE_RIGHTS
         if rights:
             kernel.add_path(ruleset, rights, fd)
+            kept = path.startswith("/proc/")
     finally:
-        os.close(fd)
+        if kept:
+            _PINNED.append(fd)
+        else:
+            os.close(fd)
 
 
 def required() -> bool:

@@ -9,6 +9,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A value's text could change between the check and Sage's reading of
+  it.** The checks on text Sage pastes into another interpreter read it
+  once, and Sage read it again; an object of a class you define, kept
+  inside a word, an `ElementWrapper`, a numpy object array or a symbolic
+  expression, answered differently the second time (`desolve_rk4`'s initial
+  condition read `1` to the check and `5` to Maxima). Such an argument is
+  now refused wherever inside it the object is. `REVIEW_ACTIONS.md` item 133
+  (high).
 - **An object of a class you define could choose what Sage writes into GAP
   and Maxima.** Sage asks an object for its interpreter text through methods
   such as `_gap_init_` and `_maxima_init_`; `GL(2, R)` and `assume(x,

@@ -244,7 +244,13 @@ _Dokchitser.__qualname__ = "Dokchitser"
 
 
 class _Expression:
-    pass
+    """Sage's symbolic expression: a symbol, with no operands."""
+
+    def is_numeric(self) -> bool:
+        return False
+
+    def operands(self) -> list[Any]:
+        return []
 
 
 _Expression.__module__ = "sage.symbolic.expression"
@@ -459,7 +465,9 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     # final review of #372: any value Sage writes into gp as its text, not
     # only strings; the point itself becomes a complex number first, so a
     # symbolic point (`L(zeta(3))`) stays offered (review of #373)
-    symbolic = type("Expression", (), {"__str__": lambda self: "f(2)"})
+    symbolic = type("Expression", (), {"__str__": lambda self: "f(2)",
+                                       "is_numeric": lambda self: False,
+                                       "operands": lambda self: []})
     _bind(monkeypatch, symbolic, "sage.symbolic.expression")
     with pytest.raises(SecurityViolation, match="An L-series argument written as 'f\\(2\\)'"):
         dok.check_functional_equation(L, symbolic())
@@ -873,6 +881,87 @@ def test_a_super_proxy_is_judged_by_the_object_behind_it() -> None:
     assert arguments.behind_super(super(space["H"])) is space["H"]
 
 
+class _Slotted:
+    """One of Sage's objects holding what it is given where no dict shows it
+    (a word's letters in its C-level `_data`)."""
+
+    __slots__ = ("held",)
+
+    def __init__(self, held: Any) -> None:
+        self.held = held
+
+
+class _Parent:
+    """Sage's `Parent`: what an element points to, not part of its text."""
+
+    __slots__ = ("held",)
+
+    def __init__(self, held: Any = None) -> None:
+        self.held = held
+
+
+_Parent.__qualname__ = "Parent"
+
+
+class _NumpyArray:
+    """numpy's array, whose object items the collector does not see."""
+
+    __slots__ = ("dtype", "flat")
+
+    def __init__(self, items: list[Any], objects: bool = True) -> None:
+        self.flat = items
+        self.dtype = types.SimpleNamespace(hasobject=objects)
+
+
+class _Wrapping:
+    """A numeric symbolic expression wrapping a Python object, or a compound
+    one with operands."""
+
+    __slots__ = ("_operands", "_wrapped")
+
+    def __init__(self, wrapped: Any = None, operands: list[Any] | None = None) -> None:
+        self._wrapped, self._operands = wrapped, operands
+
+    def is_numeric(self) -> bool:
+        return self._operands is None
+
+    def pyobject(self) -> Any:
+        return self._wrapped
+
+    def operands(self) -> list[Any]:
+        return list(self._operands or [])
+
+
+def test_a_check_looks_inside_what_an_argument_holds(monkeypatch) -> None:
+    """Pre-release review of #381: a check reads an argument's text once and
+    Sage reads it again; a word of letters made here (in its C-level
+    `_data`), a wrapper's value, a numpy object array's items or the Python
+    object a symbolic expression wraps chose another text the second time.
+    The check looks wherever the collector sees and where it does not."""
+    _bind(monkeypatch, _Slotted, "sage.combinat.words.word_datatypes")
+    _bind(monkeypatch, _Parent, "sage.structure.parent")
+    monkeypatch.setitem(sys.modules, "sage.symbolic.expression",
+                        _fake_module("e", Expression=_Wrapping))
+    monkeypatch.setitem(sys.modules, "numpy", _fake_module("numpy", ndarray=_NumpyArray))
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("class H:\n    pass\n", "<sagecell>", "exec"), space, space)
+    h = space["H"]()
+    for value in (_Slotted(h), _Slotted([_Slotted(h)]), _Slotted(weakref.ref(h)),
+                  _NumpyArray([1, h]), _Wrapping(h), _Wrapping(operands=[_Wrapping(1),
+                                                                         _Wrapping(h)]),
+                  _Parent(h)):  # a parent passed itself is looked into
+        with pytest.raises(SecurityViolation, match="it holds an object made here"):
+            arguments.check_text("An initial condition", value, arguments.NUMBER)
+    # what an element points to is not looked into, nor a number array, nor a
+    # function's namespace
+    for value in (_Slotted(_Parent(h)), _NumpyArray([1, 2], objects=False), _Wrapping(1),
+                  _Slotted(test_a_check_looks_inside_what_an_argument_holds)):
+        arguments._refuse_caller_objects("An initial condition", value)
+    monkeypatch.setattr(arguments, "_INSIDE_LIMIT", 3)
+    with pytest.raises(SecurityViolation, match="more than 3 objects to look through"):
+        arguments._refuse_caller_objects("An initial condition", _Slotted([1, 2, 3, 4, 5]))
+
+
 class _Swallowing:
     """A descriptor that takes a store and keeps nothing."""
 
@@ -960,6 +1049,12 @@ class _RingsCategory:
 
 class _SymbolicExpression:
     """Sage's symbolic expression class, as `GenericDeclaration` meets it."""
+
+    def is_numeric(self) -> bool:
+        return False
+
+    def operands(self) -> list[Any]:
+        return []
 
 
 def test_a_matrix_groups_ring_and_an_assumptions_variable_are_sages(monkeypatch) -> None:

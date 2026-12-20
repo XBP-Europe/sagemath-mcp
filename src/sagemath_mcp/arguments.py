@@ -23,6 +23,7 @@ admits what Sage sends.
 
 from __future__ import annotations
 
+import gc
 import importlib
 import re
 import sys
@@ -559,6 +560,89 @@ def _refuse_caller_objects(where: str, value: object) -> None:
                 "which chooses the text SageMath writes into the source another interpreter "
                 "runs. Build the value afresh, from numbers or SageMath objects"
             )
+    # Anywhere else inside it: a check reads the value's text once and Sage
+    # reads it again when it writes it, and a word of letters made here
+    # (their list in its C-level `_data`) read `1` to the check and `5` to
+    # `desolve_rk4`'s Maxima command (pre-release review of #381)
+    inside = _held_inside(value)
+    if inside is not None:
+        raise SecurityViolation(
+            f"{where} is not offered: {inside}, which chooses the text SageMath writes into "
+            "the source another interpreter runs each time it is read. Build the value "
+            "from numbers or SageMath objects"
+        )
+
+
+# How many objects a check looks at inside an argument before it refuses
+# rather than looks further.
+_INSIDE_LIMIT = 200_000
+# What a check does not look into, reached inside an argument: modules,
+# classes, functions and code lead into all of Sage's namespaces (a class or
+# function is judged itself first), and a parent or category an element
+# points to is not part of the element's text.
+_OPAQUE_TYPES: tuple[type, ...] = (
+    type, types.ModuleType, types.FunctionType, types.CodeType, types.FrameType,
+    types.TracebackType, types.BuiltinFunctionType, types.MethodDescriptorType,
+    types.WrapperDescriptorType, types.GetSetDescriptorType, types.MemberDescriptorType,
+)
+_OPAQUE_SAGE = frozenset({
+    ("sage.structure.parent", "Parent"), ("sage.categories.category", "Category"),
+})
+_OPAQUE_NAMES = frozenset({"cython_function_or_method", "fused_cython_function"})
+
+
+def _is_sage_class(kind: type, names: frozenset[tuple[str, str]]) -> bool:
+    """Is one of Sage's classes *names* gives in *kind*'s MRO, by identity?"""
+    return any((_module_of(each), _QUALNAME_OF(each)) in names and _bound_where_it_says(each)
+               for each in _MRO_OF(kind))
+
+
+def _opaque(value: object) -> bool:
+    kind = type(value)
+    return (issubclass(kind, _OPAQUE_TYPES)
+            or (bool(_FLAGS_OF(kind) & _IMMUTABLE_TYPE) and _QUALNAME_OF(kind) in _OPAQUE_NAMES)
+            or _is_sage_class(kind, _OPAQUE_SAGE))
+
+
+def _contents(value: object) -> list[Any]:
+    """What *value* holds: what the collector sees (an object's slots and C
+    fields, a container's items, its dict), and what it does not: a weak
+    reference's referent, a numpy object array's items, and a symbolic
+    expression's operands and the Python object a numeric one wraps
+    (`SR(f)` keeps a `float` subclass as it is)."""
+    kind = type(value)
+    held: Any = value
+    if kind is weakref.ReferenceType:
+        return [held()]
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and kind is getattr(numpy, "ndarray", None):
+        return list(held.flat) if held.dtype.hasobject else []
+    expression = getattr(sys.modules.get("sage.symbolic.expression"), "Expression", None)
+    if expression is not None and kind is expression:
+        if held.is_numeric():
+            return [held.pyobject()]
+        return list(held.operands())
+    return gc.get_referents(value)
+
+
+def _held_inside(value: object) -> str | None:
+    """What makes *value* hold caller code's object anywhere inside it, or
+    None. The value itself is looked into whatever it is (a parent passed as
+    an argument), what it holds unless it is opaque (`_opaque`)."""
+    pending = _contents(value)
+    seen = {id(value)}
+    while pending:
+        current = behind_super(pending.pop())
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if len(seen) > _INSIDE_LIMIT:
+            return f"it holds more than {_INSIDE_LIMIT} objects to look through"
+        if caller_made(current):
+            return "it holds an object made here"
+        if not _opaque(current):
+            pending.extend(_contents(current))
+    return None
 
 
 def check_text(where: str, value: object, grammar: Grammar, advice: str = "") -> None:

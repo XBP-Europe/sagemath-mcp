@@ -8933,6 +8933,20 @@ stored name is the text checked; `function()` with an evaluation callback
 still integrates, and solving an ODE through Maxima, `GL(2, 3)`, assumptions
 and printing work as before.
 
+The next review found three more. The `__getattribute__` wrapper went on a
+class whose `__getattribute__` was Python's or Sage's (`dict`'s,
+`Element`'s), and copy then counted it as caller code's and dropped the
+class's own `__setstate__`: only a `__getattribute__` of a class not
+certainly Python's or Sage's is wrapped now, and copy judges whose
+`__getattribute__` answers in the same fail-closed way. `GL(2, super(H, h))`
+handed Sage a proxy that looks hooks up past the class's refused ones: the
+argument check now judges the object behind a `super()` proxy, read through
+`super`'s own descriptors, which a subclass cannot answer for. And `rename()`
+names could open a comment (`/*` in Maxima, gp and Singular, `//` in
+Singular): a name now holds letters, digits, spaces and the signs a
+mathematical name uses (`. , ( ) [ ] { } + - * / < > = |`, the caret), and
+no comment's opener or end.
+
 ### Status
 
-Fixed 2026-12-20; the review of #381 fixed 2026-12-20.
+Fixed 2026-12-20; the review of #381 fixed 2026-12-20; its next review fixed 2026-12-20.

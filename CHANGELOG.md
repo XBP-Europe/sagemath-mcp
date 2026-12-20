@@ -16,9 +16,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refuses those interface hooks, however it was made (a class statement,
   `type()`, inside another call), none can be set on an object, the rings of
   matrix groups and the variables of assumptions must be Sage's, and a name
-  `rename()` gives holds no `;`, `$`, quote, backslash, `#`, `?`, backtick
-  or line break (Sage stores the text that was checked). `REVIEW_ACTIONS.md`
-  item 132 (high).
+  `rename()` gives holds letters, digits, spaces and the signs a
+  mathematical name uses, and opens no comment (Sage stores the text that
+  was checked). `REVIEW_ACTIONS.md` item 132 (high).
 - **Caller code could rewrite what one of Sage's own objects writes into
   another interpreter.** Sage's Python-level objects (algebraic numbers,
   quotient ring elements, `oo`, graphs) keep attributes their methods read

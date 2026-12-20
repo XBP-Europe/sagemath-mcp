@@ -842,6 +842,37 @@ def test_no_name_or_route_spares_a_caller_class_the_hook_refusal() -> None:
         plain._maxima_init_()
 
 
+def test_a_getattribute_of_python_or_sage_is_not_wrapped() -> None:
+    """Review of 30d17e7: `dict`'s and `Element`'s `__getattribute__` look a
+    hook up as `object`'s does; wrapped, the class counted as one whose
+    `__getattribute__` is caller code's where copy judges it, and lost its
+    own `__setstate__`."""
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("class D(dict):\n    pass\n", "<sagecell>", "exec"), space, space)
+    arguments.refuse_hooks_if_made_here(space["D"])
+    assert "__getattribute__" not in vars(space["D"])
+    assert vars(space["D"])["_gap_init_"] is arguments._REFUSED_HOOK
+    assert arguments.certainly_theirs(dict) and not arguments.certainly_theirs(space["D"])
+
+
+def test_a_super_proxy_is_judged_by_the_object_behind_it() -> None:
+    """Review of 30d17e7: `GL(2, super(H, h))` asked the proxy for
+    `_gap_init_`, past the class's refused hooks; a subclass of `super` can
+    answer `__self__` as it likes, so it is read through `super`'s own."""
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile(
+        "class H:\n    pass\n"
+        "class S(super):\n    __self__ = property(lambda proxy: None)\n"
+        "    __thisclass__ = property(lambda proxy: int)\n",
+        "<sagecell>", "exec"), space, space)
+    h = space["H"]()
+    for proxy in (super(space["H"], h), space["S"](space["H"], h)):
+        assert arguments.behind_super(proxy) is h
+        with pytest.raises(SecurityViolation, match="class defined here"):
+            arguments._refuse_caller_objects("A matrix group's ring", proxy)
+    assert arguments.behind_super(super(space["H"])) is space["H"]
+
+
 class _Swallowing:
     """A descriptor that takes a store and keeps nothing."""
 
@@ -933,10 +964,14 @@ def test_a_name_holds_nothing_that_ends_a_statement() -> None:
     its `rename()` name into GAP, Maxima, gp or Singular as it is."""
     _calls, original = _recorder()
     rename = arguments.guard_method(_SageObject(), "rename", original)
-    for name in ("Ring of integers modulo 5", "A", None, "x_1 (order 6)"):
+    for name in ("Ring of integers modulo 5", "A", None, "x_1 (order 6)", "Z/5Z [x, y]",
+                 "Q(sqrt(2)) <= K", "Ring Ä"):
         assert rename(name) == "ran"
-    for name in ("a;b", "a$b", 'a"b', "a'b", "a\\b", "a#b", "a?b", "a`b", "a\nb"):
-        with pytest.raises(SecurityViolation, match="holds no ;"):
+    # and no comment's opener or end (review of 30d17e7), nor a sign outside
+    # the list
+    for name in ("a;b", "a$b", 'a"b', "a'b", "a\\b", "a#b", "a?b", "a`b", "a\nb",
+                 "a /* b", "a // b", "b */", "a:b", "a%b", "a\tb"):
+        with pytest.raises(SecurityViolation, match="holds letters, digits"):
             rename(name)
     with pytest.raises(SecurityViolation, match="class defined here"):
         rename(_Falsy("A"))
@@ -948,7 +983,7 @@ def test_a_name_holds_nothing_that_ends_a_statement() -> None:
     for call in (bound, lambda x: unbound("self", x), lambda x: unbound("self", x=x)):
         changing = _ChangingText()
         call(changing)
-        with pytest.raises(SecurityViolation, match="holds no ;"):
+        with pytest.raises(SecurityViolation, match="holds letters, digits"):
             call(changing)  # read again, it is another text
     assert calls == [(("A",), {}), (("self", "A"), {}), (("self", "A"), {})]
     assert all(type(args[-1]) is str for args, _ in calls)

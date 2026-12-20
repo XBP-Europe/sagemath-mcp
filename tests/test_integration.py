@@ -1955,7 +1955,8 @@ _PASTED_ARGUMENTS = {
         "An assumption's variable is not offered",
     "class H:\n    pass\nH()._gap_init_()": "not written into another interpreter",
     "class H:\n    pass\nh = H(); h._gap_init_ = lambda: 'x'": "SageMath asks an object for it",
-    "R = QQ['t']; R.rename('a;b')": "holds no ;",
+    "R = QQ['t']; R.rename('a;b')": "holds letters, digits",
+    "R = QQ['t']; R.rename('A /* B')": "holds letters, digits",  # review of 30d17e7
     # review of #381: the mark the refusal left, held by a class body; a
     # `__module__` a `type()` dict or a metaclass chose; a class made inside
     # `map` and unpacked, never held itself
@@ -1968,6 +1969,8 @@ _PASTED_ARGUMENTS = {
         "not written into another interpreter",
     "T, = map(type, ['T'], [()], [{'_gap_init_': lambda s: 'x'}])\nT()._gap_init_()":
         "not written into another interpreter",
+    # review of 30d17e7: the ring behind a `super()` proxy
+    "class H:\n    pass\nh = H()\nGL(2, super(H, h))": "A matrix group's ring is not offered",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
     "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
@@ -2182,6 +2185,11 @@ async def test_arguments_written_as_source_still_work():
         # function()'s class and its evaluation callbacks are Sage's
         "g = function('g', eval_func=lambda self, z: None)\nstr(integrate(g(x), x))":
             "'integrate(g(x), x)'",
+        # a class of yours on one of Python's copies with its own state, and a
+        # name with the signs a ring's name uses (review of 30d17e7)
+        "class D(dict):\n    pass\nd = D(a=1); d.tag = 2; e = deepcopy(d)\n(dict(e), e.tag)":
+            "({'a': 1}, 2)",
+        "R = QQ['t']; R.rename('Z/5Z [x] (order 6)'); str(R)": "'Z/5Z [x] (order 6)'",
         "class P:\n    def __init__(self, v):\n        self.v = v\n"
         "    def __repr__(self):\n        return 'P(%s)' % self.v\nrepr(P(3))": "'P(3)'",
         # the state a deep copy applies is its own deep copy of the state, made

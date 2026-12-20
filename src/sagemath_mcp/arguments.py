@@ -385,9 +385,12 @@ def refuse_interface_hooks(cls: type) -> None:
     class's dict: a metaclass's descriptor of a hook's name is given the
     store instead, and may drop it (review of #381)."""
     wanted: dict[str, Any] = dict.fromkeys(INTERFACE_HOOKS, _REFUSED_HOOK)
-    found = next((_DICT_OF(each)["__getattribute__"] for each in _MRO_OF(cls)
-                  if "__getattribute__" in _DICT_OF(each)), _OBJECT_GETATTRIBUTE)
-    if found is not _OBJECT_GETATTRIBUTE:
+    owner = next((each for each in _MRO_OF(cls) if "__getattribute__" in _DICT_OF(each)), object)
+    found = _DICT_OF(owner).get("__getattribute__", _OBJECT_GETATTRIBUTE)
+    # Python's and Sage's own (`dict`'s, `Element`'s) look the hooks up as
+    # `object`'s does, and a wrapper would count as caller code's where copy
+    # judges whose `__getattribute__` answers (review of 30d17e7)
+    if not _spared(owner):
         def __getattribute__(self: Any, name: str, _found: Any = found) -> Any:
             if name in INTERFACE_HOOKS:
                 raise SecurityViolation(_HOOK_REFUSAL.format(name=name))
@@ -455,6 +458,13 @@ def _spared(cls: type) -> bool:
     )
 
 
+def certainly_theirs(cls: type) -> bool:
+    """Public: is *cls*, judged alone, certainly Python's or Sage's, never
+    caller code's (by any route, a `__module__` from a `type()` dict
+    included)?"""
+    return _spared(cls)
+
+
 def refuse_hooks_if_made_here(value: object) -> None:
     """`refuse_interface_hooks` for a class that is not certainly Python's or
     Sage's, once: one in whose MRO a class is caller code's by any route, a
@@ -477,7 +487,9 @@ def _planted(held: object) -> bool:
     pending: list[Any] = [held]
     seen: set[int] = set()
     while pending:
-        current = pending.pop()
+        # a `super()` proxy is judged by the object behind it: Sage asks it
+        # for hooks past the class's own (review of 30d17e7)
+        current = behind_super(pending.pop())
         if id(current) in seen:
             continue
         seen.add(id(current))
@@ -792,11 +804,14 @@ def _expression_arguments(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
                 check_text("An argument", item, NUMBER)
 
 
-# What a name `rename()` gives an object may not hold: an object whose
+# What a name `rename()` gives an object may hold: an object whose
 # interpreter text is its printed form writes the name into GAP, Maxima, gp or
-# Singular as it is, where these end a statement, open a string or a comment,
-# or reach Lisp (item 132).
-_NAME_BREAKS = frozenset(';$"\'\\#?`\n\r')
+# Singular as it is (item 132). Letters, digits, spaces and the signs a
+# mathematical name uses, nothing that ends a statement, opens a string or
+# reaches Lisp; and not a comment's opener or end (`/*` in Maxima, gp and
+# Singular, `//` in Singular: review of 30d17e7).
+_NAME = re.compile(r"[\w .,()\[\]{}+\-*/^<>=|]*")
+_NAME_COMMENTS = ("//", "/*", "*/")
 
 
 def _rename(args: tuple[Any, ...], kwds: dict[str, Any]) -> _Settled:
@@ -808,11 +823,11 @@ def _rename(args: tuple[Any, ...], kwds: dict[str, Any]) -> _Settled:
     # the text once, as a plain str, and that text is what Sage stores: an
     # object's text can change between two readings (review of #381)
     text = str.__str__(name if type(name) is str else str(name))
-    if _NAME_BREAKS & set(text):
+    if not _NAME.fullmatch(text) or any(mark in text for mark in _NAME_COMMENTS):
         raise SecurityViolation(
             f"A name written as {text[:40]!r} is not offered: SageMath writes an object's "
-            "name into the source other interpreters run, so it holds no ; $ quotes, "
-            "backslash, # ? ` or line break"
+            "name into the source other interpreters run, so it holds letters, digits, "
+            "spaces and . , ( ) [ ] { } + - * / < > = | or a caret only, and no // /* or */"
         )
     return (text,), {}
 
@@ -860,9 +875,15 @@ def behind_super(value: Any) -> Any:
     bound to, or its class. `super(E, e).factor` was Sage's own method, past
     the rules looked up by `type(super(...))` (review of #373)."""
     if isinstance(value, super):
-        proxy: Any = value  # typeshed's `super` declares neither attribute
-        return proxy.__thisclass__ if proxy.__self__ is None else proxy.__self__
+        # through `super`'s own descriptors: a subclass of caller code's can
+        # answer `__self__` as it likes (review of 30d17e7)
+        bound = _SUPER_SELF(value)
+        return _SUPER_THISCLASS(value) if bound is None else bound
     return value
+
+
+_SUPER_SELF = super.__dict__["__self__"].__get__
+_SUPER_THISCLASS = super.__dict__["__thisclass__"].__get__
 
 
 def guard_method(value: Any, name: str, method: Any) -> Any:

@@ -286,7 +286,9 @@ def _sets_state_itself(cls: type) -> bool:
     it), and no `__getattribute__` of caller code's can answer otherwise
     (reviews of 6354be4 and d474367)."""
     mro = _CLASS_MRO(cls)
-    if any("__getattribute__" in _CLASS_DICT(klass) and arguments.made_here(klass)
+    # judged as refusals are: a class not certainly Python's or Sage's, its
+    # `__module__` taken from a `type()` dict included (review of 30d17e7)
+    if any("__getattribute__" in _CLASS_DICT(klass) and not arguments.certainly_theirs(klass)
            for klass in mro):
         return False
     for klass in mro:

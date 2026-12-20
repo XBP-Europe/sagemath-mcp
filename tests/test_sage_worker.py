@@ -860,6 +860,14 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
 
     assert _sage_worker._sets_state_itself(Described)
 
+    class Static:  # a staticmethod hands back what it holds: copy finds it
+        __setstate__ = staticmethod(lambda state: None)
+
+    assert _sage_worker._sets_state_itself(Static)
+    # a mutable class named as pybind11's method kind is caller code's, not C's
+    posing_kind = type("instancemethod", (), {"__get__": lambda self, obj, kind=None: 1})
+    assert not _sage_worker._plain_method(posing_kind)
+
     class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
         def __reduce__(self):
             return (Inheriting, (), {"__class__": Other})

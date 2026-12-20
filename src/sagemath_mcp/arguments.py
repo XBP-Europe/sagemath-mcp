@@ -332,10 +332,14 @@ def made_here(value: object) -> bool:
 _INTERFACES = (
     "axiom", "fricas", "gap", "gap3", "giac", "gp", "kash", "libgap", "lie", "lisp",
     "macaulay2", "magma", "maple", "mathematica", "mathics", "matlab", "maxima",
-    "maxima_lib", "mupad", "octave", "pari", "polymake", "qepcad", "r", "scilab", "singular",
+    "maxima_lib", "mupad", "octave", "pari", "polymake", "python", "qepcad", "r", "scilab",
+    "singular",
 )
+# `_<name>_init_evaled_` is what the expression converter asks an operator
+# for before `_<name>_init_` (review of e2d9ad7).
 INTERFACE_HOOKS = frozenset(
     {f"_{name}_" for name in _INTERFACES} | {f"_{name}_init_" for name in _INTERFACES}
+    | {f"_{name}_init_evaled_" for name in _INTERFACES}
     | {"_interface_", "_interface_init_", "__pari__", "_sympy_"}
 )
 # Classes whose hooks were judged, refused or spared, by id (a weak value,
@@ -409,9 +413,18 @@ def refuse_interface_hooks(cls: type) -> None:
         )
 
 
+_RECORDED: list[bool] = []
+
+
 def _record_unbound_classes() -> None:
     """Record the mutable classes no module binds that are alive now, before
-    caller code runs: none of them is caller code's."""
+    caller code first runs: none of them is caller code's. Once: a reset
+    builds the namespace again while classes caller code made are still
+    alive (the boundary's verdicts keep them), and no class of caller code's
+    namespace (`__main__`) counts in any case (review of e2d9ad7)."""
+    if _RECORDED:
+        return
+    _RECORDED.append(True)
     pending: list[type] = [object]
     seen: set[int] = set()
     while pending:
@@ -421,7 +434,7 @@ def _record_unbound_classes() -> None:
                 seen.add(id(sub))
                 pending.append(sub)
                 if not (_FLAGS_OF(sub) & _IMMUTABLE_TYPE or _bound_where_it_says(sub)
-                        or _built_by_sage(sub)):
+                        or _built_by_sage(sub) or _module_of(sub) == "__main__"):
                     _PREEXISTING[id(sub)] = sub
 
 
@@ -1114,6 +1127,15 @@ def _vectorspace_ring(original: Callable[..., Any]) -> Callable[..., Any]:
     def normalize_args_vectorspace(*args: Any, **kwds: Any) -> Any:
         degree, ring = original(*args, **kwds)
         _refuse_caller_objects("A matrix group's ring", ring)
+        # one of Sage's rings, not any object of Sage's: a graph's or a
+        # word's GAP text is its printed form, which a name or letters given
+        # to it choose (review of e2d9ad7)
+        rings = getattr(sys.modules.get("sage.categories.rings"), "Rings", None)
+        if rings is None or ring not in rings():
+            raise SecurityViolation(
+                f"A matrix group's ring must be a SageMath ring, not {type(ring).__name__}: "
+                "SageMath writes it into the GAP command it runs"
+            )
         return degree, ring
 
     return normalize_args_vectorspace
@@ -1125,6 +1147,15 @@ def _declared_variable(original: Callable[..., Any]) -> Callable[..., Any]:
 
     def __init__(self: Any, var: Any, assumption: Any) -> None:
         _refuse_caller_objects("An assumption's variable", var)
+        # a symbolic expression, whose Maxima text the guarded converter
+        # writes, not any object of Sage's that prints what it was given
+        # (review of e2d9ad7)
+        expression = getattr(sys.modules.get("sage.symbolic.expression"), "Expression", None)
+        if expression is None or type(var) is not expression:
+            raise SecurityViolation(
+                f"An assumption's variable must be a symbolic variable, not "
+                f"{type(var).__name__}: SageMath writes it into Maxima's declare"
+            )
         original(self, var, assumption)
 
     return __init__

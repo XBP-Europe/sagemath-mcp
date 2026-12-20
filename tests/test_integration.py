@@ -1971,6 +1971,13 @@ _PASTED_ARGUMENTS = {
         "not written into another interpreter",
     # review of 30d17e7: the ring behind a `super()` proxy
     "class H:\n    pass\nh = H()\nGL(2, super(H, h))": "A matrix group's ring is not offered",
+    # review of e2d9ad7: an object of Sage's that prints what it was given
+    # (a graph's name, a word's letters), and the hook the expression
+    # converter asks first
+    "GL(2, Graph(name='Integers', immutable=True))": "must be a SageMath ring",
+    "assume(Word('x'), 'integer')": "must be a symbolic variable",
+    "class F:\n    def _maxima_init_evaled_(self):\n        return 'x'\n"
+    "F()._maxima_init_evaled_()": "not written into another interpreter",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
     "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
@@ -2190,6 +2197,12 @@ async def test_arguments_written_as_source_still_work():
         "class D(dict):\n    pass\nd = D(a=1); d.tag = 2; e = deepcopy(d)\n(dict(e), e.tag)":
             "({'a': 1}, 2)",
         "R = QQ['t']; R.rename('Z/5Z [x] (order 6)'); str(R)": "'Z/5Z [x] (order 6)'",
+        # the groups GL's normalisation serves, both kinds of assumption, and
+        # the hooks of Sage's own functions (review of e2d9ad7)
+        "(SL(2, GF(4)).order(), Sp(4, 3).order())": "(60, 51840)",
+        "assume(x, 'integer'); assume(x > 0); a = assumptions(); forget(); a":
+            "[x is integer, x > 0]",
+        "str(integrate(polylog(2, x), x))": "'x*dilog(x) + (x - 1)*log(-x + 1) - x'",
         "class P:\n    def __init__(self, v):\n        self.v = v\n"
         "    def __repr__(self):\n        return 'P(%s)' % self.v\nrepr(P(3))": "'P(3)'",
         # the state a deep copy applies is its own deep copy of the state, made

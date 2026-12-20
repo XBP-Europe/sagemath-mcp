@@ -8987,6 +8987,19 @@ Singular): a name now holds letters, digits, spaces and the signs a
 mathematical name uses (`. , ( ) [ ] { } + - * / < > = |`, the caret), and
 no comment's opener or end.
 
+The review of the merged branch found that a reset spared what caller code
+had made: the namespace is built again on a reset, which recorded the
+unbound classes alive then, caller code's among them (the boundary's
+verdicts keep them), as pre-existing. They are recorded once now, before
+caller code first runs, and never from caller code's namespace. It also
+found the two guarded sites took any object of Sage's: `assume(Word('x'),
+'integer')` wrote the word's letters into Maxima's `declare` (shown on real
+Sage), and a graph's name would reach GAP's `GL` command. An assumption's
+variable must now be a symbolic expression and a matrix group's ring one of
+Sage's rings. And the expression converter asks an operator for
+`_<name>_init_evaled_` before `_<name>_init_`: that family, and the
+`python` interface's hooks, are refused with the rest.
+
 ### Status
 
-Fixed 2026-12-20; the review of #381 fixed 2026-12-20; its next review fixed 2026-12-20.
+Fixed 2026-12-20; the review of #381 fixed 2026-12-20; its next two reviews fixed 2026-12-20.

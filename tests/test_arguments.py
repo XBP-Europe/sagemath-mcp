@@ -922,33 +922,69 @@ def test_what_lived_before_caller_code_or_is_a_sage_functions_own_is_spared(monk
     mpmath context makes its `mpf` with `type()`) and a class a Sage function
     defines, whose functions are its own body's, are Python's and Sage's."""
     monkeypatch.setattr(arguments, "_PREEXISTING", weakref.WeakValueDictionary())
+    monkeypatch.setattr(arguments, "_RECORDED", [])
     early = type("early", (), {"context": 1})
+    callers = type("callers", (), {"context": 1, "__module__": "__main__"})
     arguments._record_unbound_classes()
     late = type("late", (), {"context": 1})
+    # once: a reset builds the namespace again while caller code's classes
+    # live, and caller code's namespace never counts (review of e2d9ad7)
+    arguments._record_unbound_classes()
+    assert arguments._PREEXISTING.get(id(late)) is None
+    assert arguments._PREEXISTING.get(id(callers)) is None
     for cls in (early, _factory(), _factory(attach=lambda self, z: None)):
         arguments.refuse_hooks_if_made_here(cls)
         assert "_gap_init_" not in vars(cls), cls
     assert _factory()()._maxima_init_() == "'f"
     copied = type("Local", (_SageRing,), {"__qualname__": _factory().__qualname__,
                                           "_gap_init_": vars(_SageRing)["_gap_init_"]})
-    for cls in (late, _factory(data=True), copied):
+    for cls in (late, callers, _factory(data=True), copied):
         arguments.refuse_hooks_if_made_here(cls)
         assert vars(cls)["_gap_init_"] is arguments._REFUSED_HOOK, cls
 
 
-def test_a_matrix_groups_ring_and_an_assumptions_variable_are_not_caller_codes() -> None:
+class _RingsCategory:
+    """Sage's category of rings, holding what it is told."""
+
+    members: tuple[Any, ...] = ()
+
+    def __contains__(self, value: Any) -> bool:
+        return any(value is member for member in self.members)
+
+
+class _SymbolicExpression:
+    """Sage's symbolic expression class, as `GenericDeclaration` meets it."""
+
+
+def test_a_matrix_groups_ring_and_an_assumptions_variable_are_sages(monkeypatch) -> None:
     """Item 132: the two sites where Sage calls a hook on an argument, guarded
-    as the argument arrives."""
+    as the argument arrives; and only a ring of Sage's, or a symbolic
+    expression, not any object of Sage's whose text is what it printed (a
+    graph's name, a word's letters: review of e2d9ad7)."""
+    ring, variable, graph = object(), _SymbolicExpression(), object()
+    monkeypatch.setattr(_RingsCategory, "members", (ring,))
+    monkeypatch.setitem(sys.modules, "sage.categories.rings",
+                        _fake_module("r", Rings=_RingsCategory))
+    monkeypatch.setitem(sys.modules, "sage.symbolic.expression",
+                        _fake_module("e", Expression=_SymbolicExpression))
     normalize = arguments._vectorspace_ring(lambda *args, **kwds: (args[0], args[1]))
-    assert normalize(2, 7) == (2, 7)
+    assert normalize(2, ring) == (2, ring)
     with pytest.raises(SecurityViolation, match="A matrix group's ring is not offered"):
         normalize(2, _Listed([1]))
+    with pytest.raises(SecurityViolation, match="must be a SageMath ring, not object"):
+        normalize(2, graph)
     seen: list[Any] = []
     declare = arguments._declared_variable(lambda self, var, assumption: seen.append(var))
-    declare(None, "x", "integer")
+    declare(None, variable, "integer")
     with pytest.raises(SecurityViolation, match="An assumption's variable is not offered"):
         declare(None, _Listed([1]), "integer")
-    assert seen == ["x"]
+    for other in (graph, "x"):
+        with pytest.raises(SecurityViolation, match="must be a symbolic variable"):
+            declare(None, other, "integer")
+    assert seen == [variable]
+    monkeypatch.setitem(sys.modules, "sage.categories.rings", None)
+    with pytest.raises(SecurityViolation, match="must be a SageMath ring"):
+        normalize(2, ring)
 
 
 class _SageObject:

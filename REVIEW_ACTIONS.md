@@ -9133,6 +9133,16 @@ objects. And a cached function's wrapped function was hidden with its
 cache: what a cached function or method wraps and is bound to is looked
 into, its cache of earlier answers still not.
 
+Its last review, after the merge, noted three more, closed in a follow-up: a
+record of a structured array on its own (`a[0]`, a `numpy.void`; on main its
+text reached Maxima) is read as Python objects too; the answers a cached
+function keeps are looked into, since its public `set_cache` sets them (the
+arguments they were asked for still not, which hold caller code's objects
+where it asked a parent about them); and a symbolic expression's function
+is looked into unless it is certainly Sage's or Python's (`sin`, or the
+class `function()` defines when called), as the interface-hook refusal
+judges classes.
+
 ### Status
 
-Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20.
+Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20; its last review's notes followed up 2026-12-20.

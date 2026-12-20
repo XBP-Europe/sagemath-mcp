@@ -677,13 +677,28 @@ def _contents(value: object) -> list[Any]:
         # as Python objects: a structured array's records are `numpy.void`,
         # whose object fields the collector does not see (review of 7c5b334)
         return [numpy.ndarray.tolist(held)] if held.dtype.hasobject else []
+    if numpy is not None and kind is getattr(numpy, "void", None):
+        # and such a record on its own, `a[0]` (review of 6c0d623)
+        return [numpy.void.item(held)] if held.dtype.hasobject else []
     if _kind(kind) == "cached":
-        return [getattr(held, "f", None), getattr(held, "_instance", None)]
+        # what it wraps, what it is bound to and the answers it keeps, which
+        # `set_cache` can set; not the arguments they were asked for, which
+        # caller code's objects may be where it asked a parent about them
+        # (review of 6c0d623)
+        cache = getattr(held, "cache", None)
+        answers = list(dict.values(cache)) if isinstance(cache, dict) else [cache]
+        return [getattr(held, "f", None), getattr(held, "_instance", None), *answers]
     expression = getattr(sys.modules.get("sage.symbolic.expression"), "Expression", None)
     if expression is not None and kind is expression:
         if held.is_numeric():
             return [held.pyobject()]
-        return list(held.operands())
+        # and its function, unless that is certainly Sage's or Python's
+        # (`sin`, or `function('y')`'s, which Sage defines when called): an
+        # object of a class defined here prints the function's name as it
+        # likes (review of 6c0d623)
+        operator = held.operator()
+        mine = operator is not None and not all(map(_spared, _MRO_OF(type(operator))))
+        return [*held.operands(), *([operator] if mine else [])]
     return gc.get_referents(value)
 
 

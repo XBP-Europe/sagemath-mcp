@@ -252,6 +252,9 @@ class _Expression:
     def operands(self) -> list[Any]:
         return []
 
+    def operator(self) -> Any:
+        return None
+
 
 _Expression.__module__ = "sage.symbolic.expression"
 _Expression.__qualname__ = "Expression"
@@ -467,7 +470,8 @@ def test_install_guards_sages_methods_and_the_namespace(monkeypatch) -> None:
     # symbolic point (`L(zeta(3))`) stays offered (review of #373)
     symbolic = type("Expression", (), {"__str__": lambda self: "f(2)",
                                        "is_numeric": lambda self: False,
-                                       "operands": lambda self: []})
+                                       "operands": lambda self: [],
+                                       "operator": lambda self: None})
     _bind(monkeypatch, symbolic, "sage.symbolic.expression")
     with pytest.raises(SecurityViolation, match="An L-series argument written as 'f\\(2\\)'"):
         dok.check_functional_equation(L, symbolic())
@@ -921,12 +925,16 @@ class _Record:
     collector does not see."""
 
     __slots__ = ()
+    dtype = types.SimpleNamespace(hasobject=True)
 
     def __init__(self, *fields: Any) -> None:
         _RECORDS[id(self)] = fields
 
     def __iter__(self) -> Any:
         return iter(_RECORDS[id(self)])
+
+    def item(self) -> tuple[Any, ...]:
+        return _RECORDS[id(self)]
 
 
 _RECORDS: dict[int, tuple[Any, ...]] = {}
@@ -936,10 +944,14 @@ class _Wrapping:
     """A numeric symbolic expression wrapping a Python object, or a compound
     one with operands."""
 
-    __slots__ = ("_operands", "_wrapped")
+    __slots__ = ("_function", "_operands", "_wrapped")
 
-    def __init__(self, wrapped: Any = None, operands: list[Any] | None = None) -> None:
-        self._wrapped, self._operands = wrapped, operands
+    def __init__(self, wrapped: Any = None, operands: list[Any] | None = None,
+                 function: Any = None) -> None:
+        self._wrapped, self._operands, self._function = wrapped, operands, function
+
+    def operator(self) -> Any:
+        return self._function
 
     def is_numeric(self) -> bool:
         return self._operands is None
@@ -961,18 +973,21 @@ def test_a_check_looks_inside_what_an_argument_holds(monkeypatch) -> None:
     _bind(monkeypatch, _Parent, "sage.structure.parent")
     monkeypatch.setitem(sys.modules, "sage.symbolic.expression",
                         _fake_module("e", Expression=_Wrapping))
-    monkeypatch.setitem(sys.modules, "numpy", _fake_module("numpy", ndarray=_NumpyArray))
+    monkeypatch.setitem(sys.modules, "numpy",
+                        _fake_module("numpy", ndarray=_NumpyArray, void=_Record))
     space: dict[str, Any] = {"__name__": "__main__"}
     exec(compile("class H:\n    pass\n", "<sagecell>", "exec"), space, space)
     h = space["H"]()
     for value in (_Slotted(h), _Slotted([_Slotted(h)]), _Slotted(weakref.ref(h)),
-                  _NumpyArray([1, h]), _NumpyArray([_Record(1, h)]), _Wrapping(h),
+                  _NumpyArray([1, h]), _NumpyArray([_Record(1, h)]), _Record(1, h),
+                  _Wrapping(operands=[_Wrapping(1)], function=h), _Wrapping(h),
                   _Wrapping(operands=[_Wrapping(1), _Wrapping(h)]),
                   _Parent(h), _Slotted(_Parent(h))):  # an element prints through its parent
         with pytest.raises(SecurityViolation, match="it holds an object made here"):
             arguments.check_text("An initial condition", value, arguments.NUMBER)
     # not a number array, nor a function's namespace
     for value in (_NumpyArray([1, 2], objects=False), _Wrapping(1),
+                  _Wrapping(operands=[_Wrapping(1)], function=len),  # Python's function
                   _Slotted(test_a_check_looks_inside_what_an_argument_holds)):
         arguments._refuse_caller_objects("An initial condition", value)
     monkeypatch.setattr(arguments, "_INSIDE_LIMIT", 3)
@@ -1024,6 +1039,13 @@ def test_a_check_looks_into_what_a_function_holds_not_its_globals(monkeypatch) -
     remembered = cached()
     remembered.f, remembered._instance, remembered.cache = len, None, {(h,): 1}
     arguments._refuse_caller_objects("An argument", _Slotted(remembered))
+    # but an answer it keeps, which `set_cache` sets (review of 6c0d623), as
+    # a dict's value or a method's single answer
+    for kept in ({(1,): h}, h):
+        planted = cached()
+        planted.f, planted._instance, planted.cache = len, None, kept
+        with pytest.raises(SecurityViolation, match="it holds an object made here"):
+            arguments._refuse_caller_objects("An argument", _Slotted(planted))
 
 
 class _Swallowing:
@@ -1119,6 +1141,9 @@ class _SymbolicExpression:
 
     def operands(self) -> list[Any]:
         return []
+
+    def operator(self) -> Any:
+        return None
 
 
 def test_a_matrix_groups_ring_and_an_assumptions_variable_are_sages(monkeypatch) -> None:

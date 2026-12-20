@@ -2007,6 +2007,16 @@ _PASTED_ARGUMENTS = {
     "a[0] = (H(),)\ny = function('y')(x)\n"
     "desolve_rk4(diff(y, x) - y, y, ics=[0, a.reshape(())], end_points=0.2, step=0.1)":
         "it holds an object made here",
+    # review of 6c0d623: a record on its own (it reached Maxima on main), and
+    # an answer planted in a cached function's cache
+    "class H:\n    pass\na = matrix(QQ, [[1]]).numpy().reshape(1).astype([('v', object)])\n"
+    "a[0] = (H(),)\ny = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, a[0]], end_points=0.2, step=0.1)":
+        "it holds an object made here",
+    "class H:\n    pass\nf = cached_function(lambda i: i)\nf.set_cache(H(), 1)\n"
+    "y = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, Family([1], f)], end_points=0.2, step=0.1)":
+        "it holds an object made here",
     # review of 0e4b1d4: the feature's text, and the order hooks are looked up in
     "class S(str):\n    pass\nassume(x, S('integer'))": "feature must be a string",
     "class A:\n    pass\nM = type('M', (type,), {'mro': lambda c: (A, c, object)})\n"
@@ -2242,6 +2252,12 @@ async def test_arguments_written_as_source_still_work():
         "y = function('y')(x)\ndesolve_rk4(diff(y, x) - y, y, ics=[0, sqrt(2)/sqrt(2)],"
         " end_points=0.2, step=0.1)[-1]": "[0.2, 1.2214025708506944]",
         "PermutationGroup([[(i, i + 1)] for i in range(1, 2001)]).degree()": "2001",
+        # an expression of Sage's functions, and a ring asked about objects of
+        # yours before (its cached answers are looked into, not its questions)
+        "y = function('y')(x)\ndesolve_rk4(diff(y, x) - y, y, ics=[0, sin(pi/2)],"
+        " end_points=0.2, step=0.1)[-1]": "[0.2, 1.2214025708506944]",
+        "class K:\n    pass\ntry:\n    QQ.hom([K()])\nexcept Exception:\n    pass\n"
+        "GL(2, QQ).is_finite()": "False",
         # parents are looked into: an element of a polynomial ring (an
         # L-series' check is above)
         "R = QQ['t']\ny = function('y')(x)\n"

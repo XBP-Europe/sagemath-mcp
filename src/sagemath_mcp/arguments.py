@@ -574,8 +574,11 @@ def _refuse_caller_objects(where: str, value: object) -> None:
 
 
 # How many objects a check looks into inside an argument before it refuses
-# rather than looks further. Numbers and strings, which hold nothing, are not
-# counted: a coefficient list may be long (review of #383).
+# rather than looks further. Only an object that leads somewhere new counts:
+# not a number or string, which holds nothing (a coefficient list may be
+# long: review of #383), nor an element whose only content is its parent,
+# already seen (a field's cached listing of 300,007 elements refused `GL`
+# over it: review of 6f7b2bf).
 _INSIDE_LIMIT = 200_000
 # What a check does not look into, reached inside an argument: modules,
 # classes and code lead into all of Sage's namespaces (a class is judged
@@ -597,6 +600,12 @@ _OPAQUE_SAGE = frozenset({
 # A cached function or method is looked into through what it wraps and the
 # object it is bound to, not its cache of earlier answers (review of 7c5b334).
 _CACHED_SAGE = frozenset({("sage.misc.cachefunc", "CachedFunction")})
+# One with no arguments keeps a single answer, a dict among them, which is
+# looked into whole (review of 6f7b2bf).
+_SINGLE_ANSWER = frozenset({("sage.misc.cachefunc", "CachedMethodCallerNoArgs")})
+# An expression's operator that stands for a function, judged as one (review
+# of 6f7b2bf: `diff(F(x), x)`'s operator holds `F`).
+_DERIVATIVE = frozenset({("sage.symbolic.operators", "FDerivativeOperator")})
 # The verdict on each class reached, by id and checked by identity.
 _KINDS: dict[int, tuple[type, str]] = {}
 # A function is looked into through what it holds itself (its closure, its
@@ -618,6 +627,7 @@ def _kind(kind: type) -> str:
     if entry is not None and entry[0] is kind:
         return entry[1]
     verdict = ("opaque" if issubclass(kind, _OPAQUE_TYPES) or _is_sage_class(kind, _OPAQUE_SAGE)
+               else "single" if _is_sage_class(kind, _SINGLE_ANSWER)
                else "cached" if _is_sage_class(kind, _CACHED_SAGE) else "plain")
     _KINDS[id(kind)] = (kind, verdict)
     return verdict
@@ -680,13 +690,15 @@ def _contents(value: object) -> list[Any]:
     if numpy is not None and kind is getattr(numpy, "void", None):
         # and such a record on its own, `a[0]` (review of 6c0d623)
         return [numpy.void.item(held)] if held.dtype.hasobject else []
-    if _kind(kind) == "cached":
+    verdict = _kind(kind)
+    if verdict == "cached" or verdict == "single":
         # what it wraps, what it is bound to and the answers it keeps, which
         # `set_cache` can set; not the arguments they were asked for, which
         # caller code's objects may be where it asked a parent about them
         # (review of 6c0d623)
         cache = getattr(held, "cache", None)
-        answers = list(dict.values(cache)) if isinstance(cache, dict) else [cache]
+        answers = (list(dict.values(cache)) if verdict == "cached" and isinstance(cache, dict)
+                   else [cache])
         return [getattr(held, "f", None), getattr(held, "_instance", None), *answers]
     expression = getattr(sys.modules.get("sage.symbolic.expression"), "Expression", None)
     if expression is not None and kind is expression:
@@ -697,8 +709,12 @@ def _contents(value: object) -> list[Any]:
         # object of a class defined here prints the function's name as it
         # likes (review of 6c0d623)
         operator = held.operator()
-        mine = operator is not None and not all(map(_spared, _MRO_OF(type(operator))))
-        return [*held.operands(), *([operator] if mine else [])]
+        functions = [operator]
+        if operator is not None and _is_sage_class(type(operator), _DERIVATIVE):
+            functions.append(operator.function())
+        mine = [function for function in functions if function is not None
+                and not all(map(_spared, _MRO_OF(type(function))))]
+        return [*held.operands(), *mine]
     return gc.get_referents(value)
 
 
@@ -720,10 +736,12 @@ def _held_inside(value: object) -> str | None:
         if caller_made(current):
             return "it holds an object made here"
         if not _opaque(current):
-            looked += 1
-            if looked > _INSIDE_LIMIT:
-                return f"it holds more than {_INSIDE_LIMIT} objects to look through"
-            pending.extend(_contents(current))
+            contents = _contents(current)
+            if any(id(item) not in seen and not _leaf(item) for item in contents):
+                looked += 1
+                if looked > _INSIDE_LIMIT:
+                    return f"it holds more than {_INSIDE_LIMIT} objects to look through"
+            pending.extend(contents)
     return None
 
 

@@ -2258,6 +2258,9 @@ async def test_arguments_written_as_source_still_work():
         " end_points=0.2, step=0.1)[-1]": "[0.2, 1.2214025708506944]",
         "class K:\n    pass\ntry:\n    QQ.hom([K()])\nexcept Exception:\n    pass\n"
         "GL(2, QQ).is_finite()": "False",
+        # a ring whose large listing is cached: its elements lead nowhere new
+        # and do not count toward the limit (review of 6f7b2bf)
+        "F = GF(300007)\nn = len(F.list())\n(n, GL(2, F).is_finite())": "(300007, True)",
         # parents are looked into: an element of a polynomial ring (an
         # L-series' check is above)
         "R = QQ['t']\ny = function('y')(x)\n"

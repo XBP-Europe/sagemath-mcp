@@ -69,7 +69,14 @@ import types
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
-from .arguments import behind_super, guard_method, made_here, refuse_private
+from .arguments import (
+    INTERFACE_HOOKS,
+    behind_super,
+    guard_method,
+    made_here,
+    refuse_hooks_if_made_here,
+    refuse_private,
+)
 from .conversions import check_name
 from .policy import SecurityViolation
 from .scrub_catalog import DANGEROUS_SAGE_MODULES
@@ -373,7 +380,11 @@ def is_module(value: Any) -> bool:
 
 
 def _classify(cls: type) -> Any:
-    """The verdict for values of type *cls*, computed once and cached."""
+    """The verdict for values of type *cls*, computed once and cached. A class
+    caller code made refuses every interface hook from the first value of it
+    held here, however the class itself came to be: inside a builtin's call,
+    or unpacked from one, it never passed `hold` (review of #381)."""
+    refuse_hooks_if_made_here(cls)
     verdict: Any = next((kind for internal, kind in _INTERNAL_TYPES.items()
                          if internal is cls), _CLEAN)
     if verdict is not _CLEAN:
@@ -571,6 +582,7 @@ def _refuse_contents(container: Any, where: str) -> None:
             kind = verdict if isinstance(verdict, str) else None
             if verdict is _CLASS:
                 kind = _class_kind(item)
+                refuse_hooks_if_made_here(item)
             elif verdict is _MODULE:
                 kind = _module_kind(item)
             elif verdict is _LAZY:
@@ -617,10 +629,13 @@ def _held(value: Any, verdict: Any, where: str) -> Any:
             return _view(NAMESPACE_KIND, value, where)
         _refuse_contents(value, where)
         return value
-    # A class: an interpreter class constructs an interpreter, or is one.
+    # A class: an interpreter class constructs an interpreter, or is one. One
+    # caller code made with `type()` refuses every interface hook, as one its
+    # class statements made does (item 132).
     kind = _class_kind(value)
     if kind is not None:
         return _view(kind, value, where)
+    refuse_hooks_if_made_here(value)
     return value
 
 
@@ -700,8 +715,15 @@ def store(value: Any, attribute: str) -> Any:
     #375). Nor an object of one of those classes: Sage's methods read its
     attributes when they write its text into another interpreter's source,
     and `a._repr_ = ...` or `a._maxima_init_ = ...` replaced what they read
-    (item 131). Caller code's own objects and functions take attributes."""
+    (item 131). Caller code's own objects and functions take attributes, but
+    no interface hook (`_gap_init_` and the like) on any object: Sage asks
+    for them when it writes an object into another interpreter (item 132)."""
     reach(value, attribute)
+    if attribute in INTERFACE_HOOKS:
+        raise SecurityViolation(
+            f"Setting or deleting '{attribute}' is not offered: SageMath asks an object for "
+            "it when it writes the object into another interpreter's source"
+        )
     if is_module(value):
         raise SecurityViolation(
             f"Setting or deleting '{attribute}' on a module is not offered: the module's "

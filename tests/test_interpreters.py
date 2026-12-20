@@ -36,16 +36,30 @@ def test_the_lists_hold_plain_names_once() -> None:
     # library functions that print to string streams are left alone; reads
     # are guarded, not refused
     assert not {"PrintTo", "AppendTo", "LogTo", "OutputTextFile", "Read", "READ"} & set(gap)
-    assert {"ACTIVATE_PROFILING", "ContentsLVars", "LOAD_DYN"} <= set(gap)
+    assert {"ACTIVATE_PROFILING", "ContentsLVars", "LOAD_DYN", "DumpWorkspace"} <= set(gap)
     # no kernel module loads (a package's binds primitives no list can name),
     # and the probe answers false, so LoadPackage skips rather than fails
     # (third and fourth reviews of #370)
     guarded = interpreters.GAP_GUARDED
-    assert guarded == {
+    assert {name: kind for name, kind in guarded.items()
+            if kind not in ("probe", "resolve", "fid")} == {
         "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
+        # each opens the name itself, `*stdin*` included (review of #380)
+        "GAP_CRC": "path", "READ_NORECOVERY": "path",
         "IS_LOADABLE_DYN": "absent", "LoadKernelExtension": "absent",
         "READ_GAP_ROOT": "relative",
     }
+    # what tells whether a path exists, and what works on GAP's standard
+    # streams by file id, the worker's protocol (follow-up to #370)
+    assert {name for name, kind in guarded.items() if kind == "probe"} == {
+        "IS_DIR", "IsExistingFile", "IsReadableFile", "IsWritableFile", "IsExecutableFile",
+        "IsDirectoryPathString"}
+    assert {name for name, kind in guarded.items() if kind == "resolve"} == {"GAP_realpath"}
+    assert {name for name, kind in guarded.items() if kind == "fid"} == {
+        "READ_LINE_FILE", "READ_BYTE_FILE", "READ_ALL_FILE", "READ_STRING_FILE",
+        "WRITE_BYTE_FILE", "CLOSE_FILE", "SEEK_POSITION_FILE", "POSITION_FILE",
+        "IS_END_OF_FILE", "FD_OF_FILE"}
+    assert interpreters.GAP_FIRST_FILE == 4
     assert not set(guarded) & set(gap)
 
 
@@ -82,8 +96,14 @@ def test_the_gap_program_names_its_refusals() -> None:
     # every helper a guard calls is taken when the program runs, before GAP
     # text could rebind it (final review of #370)
     body = program.split("guard := function", 1)[1].split("for name in RecNames", 1)[0]
-    for helper in ("CallFuncList(", "Error(", "IsInputStream(", "StartsWith(", "Length("):
+    for helper in ("CallFuncList(", "Error(", "IsInputStream(", "StartsWith(", "Length(",
+                   "IsInt("):
         assert helper not in body
+    assert "arg[1] >= 4" in body  # GAP's standard streams are ids 0 to 3
+    # and no operation is taken as a helper either, which a method could
+    # redirect: a primitive is called directly (review of #380)
+    assert ":= CallFuncList" not in program.split("guard := function", 1)[0]
+    assert "call(" not in body and "original(arg[1], arg[2])" in body
     # and only kernel functions and filters, which no method can redirect
     # (review of #373)
     head = program.split("guard := function", 1)[0]

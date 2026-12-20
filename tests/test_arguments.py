@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import types
+import weakref
 from typing import Any
 
 import pytest
@@ -780,6 +781,271 @@ def test_an_option_takes_no_value_caller_code_made() -> None:
     for value in (_Falsy("French"), [_Falsy("x")]):
         with pytest.raises(SecurityViolation, match="An option's value is not offered"):
             setitem(None, "convention", value)
+
+
+class _SageRing:
+    """One of Sage's classes with an interface hook a subclass inherits."""
+
+    def _gap_init_(self) -> str:
+        return repr(self)
+
+
+def test_a_class_caller_code_made_refuses_every_interface_hook() -> None:
+    """Item 132: `GL(2, h)` formats `h._gap_init_()` into a GAP command, and
+    `assume(h, 'integer')` writes `h._maxima_init_()` into Maxima, wherever
+    the class defines them or inherits them."""
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile(
+        "class H:\n    def _gap_init_(self):\n        return 'payload'\n"
+        "class R(S):\n    def __repr__(self):\n        return 'payload'\n"
+        "class G:\n    def __getattribute__(self, name):\n"
+        "        return (lambda: 'payload') if name.startswith('_') else 1\n",
+        "<sagecell>", "exec"), {**space, "S": _SageRing}, space)
+    for cls in (space["H"], space["R"], space["G"]):
+        arguments.refuse_hooks_if_made_here(cls)
+        arguments.refuse_hooks_if_made_here(cls)  # once
+        for hook in ("_gap_init_", "_maxima_init_", "_libgap_", "_interface_init_", "__pari__"):
+            with pytest.raises(SecurityViolation, match="not written into another interpreter"):
+                getattr(cls(), hook)()
+    assert space["G"]().anything == 1  # its own lookup otherwise, as before
+    for theirs in (_SageRing, int, _SageRing()):
+        arguments.refuse_hooks_if_made_here(theirs)  # not caller code's: untouched
+    assert _SageRing()._gap_init_().startswith("<")
+    assert {"_gap_init_", "_maxima_init_", "_singular_init_", "_gp_", "_interface_init_",
+            "__pari__", "_sympy_", "_libgap_"} <= arguments.INTERFACE_HOOKS
+
+
+def test_no_name_or_route_spares_a_caller_class_the_hook_refusal() -> None:
+    """Review of #381: a class body could hold the mark the refusal left, a
+    `type()` dict a `__module__` other than `__main__`, a base a
+    `__getattribute__` the class does not define itself, and an instance an
+    entry of its own under a hook's name."""
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile(
+        "class Marked:\n    _sagemcp_hooks_refused = 1\n"
+        "    def _gap_init_(self):\n        return 'payload'\n"
+        "Forged = type('Forged', (), {'__module__': 'sage.rings.ring',"
+        " '_gap_init_': lambda self: 'payload'})\n"
+        "class Looked:\n    def __getattribute__(self, name):\n"
+        "        return (lambda: 'payload') if name.startswith('_') else 1\n"
+        "class Derived(Looked):\n    pass\n"
+        "class Plain:\n    pass\n",
+        "<sagecell>", "exec"), space, space)
+    for name in ("Marked", "Forged", "Derived", "Plain"):
+        arguments.refuse_hooks_if_made_here(space[name])
+        with pytest.raises(SecurityViolation, match="not written into another interpreter"):
+            space[name]()._gap_init_()
+    assert space["Derived"]().anything == 1
+    plain = space["Plain"]()
+    vars(plain)["_maxima_init_"] = lambda: "payload"
+    with pytest.raises(SecurityViolation, match="not written into another interpreter"):
+        plain._maxima_init_()
+
+
+def test_a_getattribute_of_python_or_sage_is_not_wrapped() -> None:
+    """Review of 30d17e7: `dict`'s and `Element`'s `__getattribute__` look a
+    hook up as `object`'s does; wrapped, the class counted as one whose
+    `__getattribute__` is caller code's where copy judges it, and lost its
+    own `__setstate__`."""
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("class D(dict):\n    pass\n", "<sagecell>", "exec"), space, space)
+    arguments.refuse_hooks_if_made_here(space["D"])
+    assert "__getattribute__" not in vars(space["D"])
+    assert vars(space["D"])["_gap_init_"] is arguments._REFUSED_HOOK
+    assert arguments.certainly_theirs(dict) and not arguments.certainly_theirs(space["D"])
+
+
+def test_a_super_proxy_is_judged_by_the_object_behind_it() -> None:
+    """Review of 30d17e7: `GL(2, super(H, h))` asked the proxy for
+    `_gap_init_`, past the class's refused hooks; a subclass of `super` can
+    answer `__self__` as it likes, so it is read through `super`'s own."""
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile(
+        "class H:\n    pass\n"
+        "class S(super):\n    __self__ = property(lambda proxy: None)\n"
+        "    __thisclass__ = property(lambda proxy: int)\n",
+        "<sagecell>", "exec"), space, space)
+    h = space["H"]()
+    for proxy in (super(space["H"], h), space["S"](space["H"], h)):
+        assert arguments.behind_super(proxy) is h
+        with pytest.raises(SecurityViolation, match="class defined here"):
+            arguments._refuse_caller_objects("A matrix group's ring", proxy)
+    assert arguments.behind_super(super(space["H"])) is space["H"]
+
+
+class _Swallowing:
+    """A descriptor that takes a store and keeps nothing."""
+
+    def __get__(self, obj: Any, owner: Any = None) -> Any:
+        return lambda *args: "payload"
+
+    def __set__(self, obj: Any, value: Any) -> None:
+        pass
+
+
+def test_a_metaclass_cannot_keep_a_hook_from_being_refused() -> None:
+    """Review of #381: a store on a class goes to its metaclass's descriptor
+    of that name, which may drop it or refuse it; the class is refused then.
+    A metaclass itself is left as it is: it decides lookups on classes, not on
+    the objects SageMath asks."""
+    for descriptor in (_Swallowing(), property(lambda cls: "payload")):
+        meta = type("Meta", (type,), {"_gap_init_": descriptor, "__module__": "__main__"})
+        built = meta("Built", (), {"_gap_init_": lambda self: "payload",
+                                   "__module__": "__main__"})
+        with pytest.raises(SecurityViolation, match="metaclass decides its interface hooks"):
+            arguments.refuse_hooks_if_made_here(built)
+        arguments.refuse_hooks_if_made_here(meta)
+        assert vars(meta)["_gap_init_"] is descriptor
+    # nor put another class ahead of the class itself (review of 0e4b1d4)
+    ahead = type("Ahead", (type,), {"mro": lambda cls: (_SageRing, cls, object),
+                                    "__module__": "__main__"})
+    reordered = ahead("Reordered", (), {"__module__": "__main__"})
+    with pytest.raises(SecurityViolation, match="the order they are looked up in"):
+        arguments.refuse_hooks_if_made_here(reordered)
+
+
+def _factory(attach: Any = None, data: bool = False) -> type:
+    """A Sage function that defines a class when called, as `function_factory`
+    does, attaching what it was given."""
+
+    class Local(_SageRing):
+        def __init__(self) -> None:
+            pass
+
+        def _maxima_init_(self) -> str:
+            return "'f"
+
+    if attach is not None:
+        Local._eval_ = attach  # type: ignore[attr-defined]
+    if data:
+        Local._name = "payload"  # type: ignore[attr-defined]
+    return Local
+
+
+def test_what_lived_before_caller_code_or_is_a_sage_functions_own_is_spared(monkeypatch) -> None:
+    """Review of #381: the refusal now judges every class no module binds,
+    whatever its `__module__`, but those alive before caller code ran (an
+    mpmath context makes its `mpf` with `type()`) and a class a Sage function
+    defines, whose functions are its own body's, are Python's and Sage's."""
+    monkeypatch.setattr(arguments, "_PREEXISTING", weakref.WeakValueDictionary())
+    monkeypatch.setattr(arguments, "_RECORDED", [])
+    early = type("early", (), {"context": 1})
+    callers = type("callers", (), {"context": 1, "__module__": "__main__"})
+    arguments._record_unbound_classes()
+    late = type("late", (), {"context": 1})
+    # once: a reset builds the namespace again while caller code's classes
+    # live, and caller code's namespace never counts (review of e2d9ad7)
+    arguments._record_unbound_classes()
+    assert arguments._PREEXISTING.get(id(late)) is None
+    assert arguments._PREEXISTING.get(id(callers)) is None
+    for cls in (early, _factory(), _factory(attach=lambda self, z: None)):
+        arguments.refuse_hooks_if_made_here(cls)
+        assert "_gap_init_" not in vars(cls), cls
+    assert _factory()()._maxima_init_() == "'f"
+    copied = type("Local", (_SageRing,), {"__qualname__": _factory().__qualname__,
+                                          "_gap_init_": vars(_SageRing)["_gap_init_"]})
+    for cls in (late, callers, _factory(data=True), copied):
+        arguments.refuse_hooks_if_made_here(cls)
+        assert vars(cls)["_gap_init_"] is arguments._REFUSED_HOOK, cls
+
+
+class _RingsCategory:
+    """Sage's category of rings, holding what it is told."""
+
+    members: tuple[Any, ...] = ()
+
+    def __contains__(self, value: Any) -> bool:
+        return any(value is member for member in self.members)
+
+
+class _SymbolicExpression:
+    """Sage's symbolic expression class, as `GenericDeclaration` meets it."""
+
+
+def test_a_matrix_groups_ring_and_an_assumptions_variable_are_sages(monkeypatch) -> None:
+    """Item 132: the two sites where Sage calls a hook on an argument, guarded
+    as the argument arrives; and only a ring of Sage's, or a symbolic
+    expression, not any object of Sage's whose text is what it printed (a
+    graph's name, a word's letters: review of e2d9ad7)."""
+    ring, variable, graph = object(), _SymbolicExpression(), object()
+    monkeypatch.setattr(_RingsCategory, "members", (ring,))
+    monkeypatch.setitem(sys.modules, "sage.categories.rings",
+                        _fake_module("r", Rings=_RingsCategory))
+    monkeypatch.setitem(sys.modules, "sage.symbolic.expression",
+                        _fake_module("e", Expression=_SymbolicExpression))
+    normalize = arguments._vectorspace_ring(lambda *args, **kwds: (args[0], args[1]))
+    assert normalize(2, ring) == (2, ring)
+    with pytest.raises(SecurityViolation, match="A matrix group's ring is not offered"):
+        normalize(2, _Listed([1]))
+    with pytest.raises(SecurityViolation, match="must be a SageMath ring, not object"):
+        normalize(2, graph)
+    seen: list[Any] = []
+    declare = arguments._declared_variable(lambda self, var, assumption: seen.append(var))
+    declare(None, variable, "integer")
+    with pytest.raises(SecurityViolation, match="An assumption's variable is not offered"):
+        declare(None, _Listed([1]), "integer")
+    for other in (graph, "x"):
+        with pytest.raises(SecurityViolation, match="must be a symbolic variable"):
+            declare(None, other, "integer")
+    with pytest.raises(SecurityViolation, match="feature must be a string"):
+        declare(None, variable, _Named("integer"))  # review of 0e4b1d4
+    assert seen == [variable]
+    monkeypatch.setitem(sys.modules, "sage.categories.rings", None)
+    with pytest.raises(SecurityViolation, match="must be a SageMath ring"):
+        normalize(2, ring)
+
+
+class _SageObject:
+    pass
+
+
+_SageObject.__module__ = "sage.structure.sage_object"
+_SageObject.__qualname__ = "SageObject"
+
+
+def test_a_name_holds_nothing_that_ends_a_statement() -> None:
+    """Item 132: an object whose interpreter text is its printed form writes
+    its `rename()` name into GAP, Maxima, gp or Singular as it is."""
+    _calls, original = _recorder()
+    rename = arguments.guard_method(_SageObject(), "rename", original)
+    for name in ("Ring of integers modulo 5", "A", None, "x_1 (order 6)", "Z/5Z [x, y]",
+                 "Q(sqrt(2)) <= K", "Ring Ä"):
+        assert rename(name) == "ran"
+    # and no comment's opener or end (review of 30d17e7), nor a sign outside
+    # the list
+    for name in ("a;b", "a$b", 'a"b', "a'b", "a\\b", "a#b", "a?b", "a`b", "a\nb",
+                 "a /* b", "a // b", "b */", "a:b", "a%b", "a\tb"):
+        with pytest.raises(SecurityViolation, match="holds letters, digits"):
+            rename(name)
+    with pytest.raises(SecurityViolation, match="class defined here"):
+        rename(_Falsy("A"))
+    # Sage is given the text that was checked, a plain str: an object's text
+    # can change between two readings (review of #381)
+    calls, original = _recorder()
+    bound = arguments.guard_method(_SageObject(), "rename", original)
+    unbound = arguments.guard_method(_SageObject, "rename", original)
+    for call in (bound, lambda x: unbound("self", x), lambda x: unbound("self", x=x)):
+        changing = _ChangingText()
+        call(changing)
+        with pytest.raises(SecurityViolation, match="holds letters, digits"):
+            call(changing)  # read again, it is another text
+    assert calls == [(("A",), {}), (("self", "A"), {}), (("self", "A"), {})]
+    assert all(type(args[-1]) is str for args, _ in calls)
+
+
+class _ChangingText:
+    """One of Sage's objects whose text changes each time it is read."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def __str__(self) -> str:
+        self.reads += 1
+        return _Named("A") if self.reads == 1 else "a;b"
+
+
+class _Named(str):
+    pass
 
 
 def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:

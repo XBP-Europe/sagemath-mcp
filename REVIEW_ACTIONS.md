@@ -8215,9 +8215,49 @@ and `PSL(2, 13)`'s Hurwitz-curve module (which reads Sage's GAP files) still
 give their answers. The full integration suite passes and the corpus
 fingerprint is unchanged.
 
+### GAP's standard streams and its path probes
+
+Two more of GAP's kernel primitives reached past these guards, found while
+listing what stayed open before 0.16.0 (2026-12-20). GAP works on a file it
+opened by a number, and its standard streams are numbers 0 to 3 (a file it
+opens gets 4 or more): in the worker number 0 is its standard input, where
+the server's requests arrive, so `READ_LINE_FILE(0)` read the next request,
+and 1 to 3 are its standard error (the worker writes its replies through a
+descriptor of its own, which GAP has no number for). And `IS_DIR`,
+`IsExistingFile`, the other `Is...File` probes, `IsDirectoryPathString` and
+`GAP_realpath` answered for any path on the machine (Landlock governs
+opening a file, not asking about one). Shown on main: `FD_OF_FILE(1)` gave
+1 and `IS_DIR("/etc")`, `IsExistingFile("/etc/hostname")` and
+`IsDirectoryPathString("/etc")` gave true.
+
+The ten primitives that work by number (`READ_LINE_FILE`, `READ_BYTE_FILE`,
+`READ_ALL_FILE`, `READ_STRING_FILE`, `WRITE_BYTE_FILE`, `CLOSE_FILE`,
+`SEEK_POSITION_FILE`, `POSITION_FILE`, `IS_END_OF_FILE`, `FD_OF_FILE`) now
+refuse GAP's standard streams and work on its files as before, calling the
+primitive directly by its arity (the first version called it through
+`CallFuncList`, an operation GAP text can install methods on; Sage 10.10's
+GAP calls a function there without consulting them, so a method was never
+handed the primitive, but the guard no longer rests on that kernel detail:
+review of #380); the six probes answer false outside GAP's
+roots and Sage's GAP files, as the read guards already judge a path, and
+`GAP_realpath` fail; GAP's library, which probes its own roots, works as
+before. The confinement probe checks each stream refused before it is
+touched, a library file read by number, a method on `CallFuncList` handed
+nothing, and every probe.
+
+The review of #380 found two more primitives that open a name themselves,
+where `*stdin*` is id 0: `GAP_CRC` (behind `CrcFile`) returned a checksum of
+any readable file, `/etc/hostname` on main, and would have read the request
+stream to its end; `DumpWorkspace` opens a saved workspace to print it, and on
+an ordinary file made GAP panic, which ends the worker. `GAP_CRC` now takes
+the path rule (`CrcFile` of a library file works), as does `READ_NORECOVERY`,
+which older GAPs bind; `DumpWorkspace` is refused. A sweep of the kernel's
+functions found no other that opens a name: the remaining readers take a
+stream, which only `INPUT_TEXT_FILE` (guarded) or a string makes.
+
 ### Status
 
-Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18.
+Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18; GAP's standard streams and path probes fixed 2026-12-20; the review of #380 fixed 2026-12-20.
 
 ## 128. The worker and the processes it starts could read, write and connect as the user — high — DONE
 
@@ -8873,3 +8913,142 @@ as a `Parent` whose class Sage swapped.
 ### Status
 
 Fixed 2026-12-19; the last review's deep-copy finding fixed in a follow-up 2026-12-19.
+
+## 132. An object of caller code's could choose the source Sage writes into GAP and Maxima — high — DONE
+
+### What was wrong
+
+Sage writes an object into another interpreter's source by asking it: an
+interface's converter asks its `_<name>_` and `_interface_init_` methods
+(and only then falls back to `str()`), libgap asks `_libgap_` and
+`_gap_init_`, and Sage's own code calls `_<name>_init_` directly. Caller code
+could define those methods on its own classes, or inherit them from Sage's
+classes (a subclass of a ring inherits a `_gap_init_` that writes its
+`_repr_`), and then hand Sage such an object where it wanted one of its own:
+`GL(2, R)` formats `R._gap_init_()` into the GAP command it runs (`SL` and
+`Sp` likewise), and `assume(x, 'integer')` writes `x._maxima_init_()` into
+Maxima's `declare`. And a name `rename()` gave one of Sage's objects reached
+the source as it was, for an object whose interpreter text is its printed
+form.
+
+Found 2026-12-20 while listing what stayed open before 0.16.0, by a sweep of
+36 Sage functions with an object whose hooks only recorded that they were
+asked: `GL` (and `groups.matrix.GL`) asked `_gap_init_`, `assume` asked
+`_maxima_init_`; the rest converted the object through Sage's own code or
+refused it. Shown on main with inert text: each case reached Sage past the
+boundary, and `R.rename('a;b')` and setting a hook were accepted.
+
+### Why high
+
+The text is GAP's or Maxima's source. Items 127 and 128 confine what it can
+do there (no programs, no file writes, no files outside the interpreters'
+own), so this is not critical; it is still the interpreter running what
+caller code chose.
+
+### The fix
+
+- Every class caller code makes refuses every interface hook (the
+  `_<interface>_` and `_<interface>_init_` methods of the 26 interfaces Sage
+  has, `_interface_init_`, `__pari__`, `_sympy_`), over what it defines or
+  inherits, and its own `__getattribute__` cannot hand one out: set as its
+  class statements make it (the worker's `__build_class__`) or as `type()`
+  hands it back (the boundary's `hold`). A refusing hook raises the
+  refusal, so Sage's converters never reach their `str()` fallback.
+- No interface hook is set on any object, caller code's own included, or
+  arrives in a copy's state.
+- The two sites where Sage asks an argument for its hook refuse an object of
+  caller code's as it arrives: the ring `GL`, `SL`, `Sp`, `GO` and `GU` take
+  (`normalize_args_vectorspace`, in each module that binds it) and an
+  assumption's variable (`GenericDeclaration`).
+- A name `rename()` gives holds none of `; $ " ' \ # ? `` ` `` or a line
+  break, which end a statement, open a string or a comment, or reach Lisp in
+  those interpreters.
+
+### How to verify
+
+`tests/test_arguments.py`, `tests/test_boundary.py` and
+`tests/test_sage_worker.py` check each rule with stand-ins. On real Sage,
+`test_caller_strings_reach_no_interpreter_as_source` refuses `GL(2, H())`,
+`assume(H(), 'integer')`, a hook on a class defined here, setting one, and
+`R.rename('a;b')`, each accepted on main; the counterweights build `GL(2, 3)`
+and `GL(2, GF(4))`, assume an integer and forget it, rename a ring `Ring A`,
+and print an object of a class defined here.
+
+### Review of #381
+
+The review found four ways past the first version, each shown on real Sage
+with inert text before the fix and refused after:
+
+- **A class could carry the mark.** The refusal left a mark in the class's
+  own dict and skipped a class already holding it, which a class body or a
+  `type()` dict could. It is now a registry of the classes judged, by id and
+  compared by identity, which caller code cannot write.
+- **A `__module__` other than `__main__` spared a class.** The refusal took
+  only classes whose module is caller code's namespace, and three-argument
+  `type()` takes `__module__` from its dict (a metaclass can do the same in
+  a class statement). Now a class is spared only when every class in its MRO
+  is certainly Python's or Sage's: immutable, bound by its module where it
+  says, built by Sage's `dynamic_class`, alive before caller code ran (an
+  mpmath context makes its `mpf` with `type()`; recorded at install), or
+  holding nothing but functions compiled under its own qualified name from a
+  file caller code cannot name. The last is how a class a Sage function
+  defines when called is recognised (`function()`'s `NewSymbolicFunction`,
+  with the evaluation callbacks `function()` attaches); a class holding a
+  data entry, a callable of another kind or another class's function is not.
+  A metaclass is left alone (it decides lookups on classes, not on the
+  objects Sage asks), and a class whose metaclass keeps a hook from being
+  replaced is refused.
+- **A class made inside a builtin never passed `hold`.** `map(type, ...)`
+  makes the class in C, and unpacking it is not guarded. Now a class is
+  judged when the boundary first classifies an object of it, and when a
+  container holding it is held; a base's `__getattribute__`, not only the
+  class's own, is kept from handing out a hook; and the refused hooks are
+  data descriptors, which no entry in an object's own dict stands in for.
+- **`rename()` checked one text and Sage stored another.** The rule read
+  the name's text, then Sage read it again; an object whose text changes (a
+  `Word` of letters defined here, whose `_data` no check reads) gave `x` to
+  the check and `a;b` to Sage. Sage is now given the exact text checked, as
+  a plain string.
+
+The integration test refuses each of the four routes and checks that the
+stored name is the text checked; `function()` with an evaluation callback
+still integrates, and solving an ODE through Maxima, `GL(2, 3)`, assumptions
+and printing work as before.
+
+The next review found three more. The `__getattribute__` wrapper went on a
+class whose `__getattribute__` was Python's or Sage's (`dict`'s,
+`Element`'s), and copy then counted it as caller code's and dropped the
+class's own `__setstate__`: only a `__getattribute__` of a class not
+certainly Python's or Sage's is wrapped now, and copy judges whose
+`__getattribute__` answers in the same fail-closed way. `GL(2, super(H, h))`
+handed Sage a proxy that looks hooks up past the class's refused ones: the
+argument check now judges the object behind a `super()` proxy, read through
+`super`'s own descriptors, which a subclass cannot answer for. And `rename()`
+names could open a comment (`/*` in Maxima, gp and Singular, `//` in
+Singular): a name now holds letters, digits, spaces and the signs a
+mathematical name uses (`. , ( ) [ ] { } + - * / < > = |`, the caret), and
+no comment's opener or end.
+
+The review of the merged branch found that a reset spared what caller code
+had made: the namespace is built again on a reset, which recorded the
+unbound classes alive then, caller code's among them (the boundary's
+verdicts keep them), as pre-existing. They are recorded once now, before
+caller code first runs, and never from caller code's namespace. It also
+found the two guarded sites took any object of Sage's: `assume(Word('x'),
+'integer')` wrote the word's letters into Maxima's `declare` (shown on real
+Sage), and a graph's name would reach GAP's `GL` command. An assumption's
+variable must now be a symbolic expression and a matrix group's ring one of
+Sage's rings. And the expression converter asks an operator for
+`_<name>_init_evaled_` before `_<name>_init_`: that family, and the
+`python` interface's hooks, are refused with the rest.
+
+Its last review noted two more: a metaclass's `mro()` could put another
+class ahead of the class itself, whose hooks lookup then found, so a class
+not first in its own MRO is refused; and the feature an assumption names,
+the other value Maxima's `declare` is given, could be a `str` subclass that
+passes Sage's check by its `__eq__` and chooses its text by its `__str__`,
+so it must be a plain string.
+
+### Status
+
+Fixed 2026-12-20; the review of #381 fixed 2026-12-20; its next three reviews fixed 2026-12-20.

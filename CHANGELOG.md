@@ -9,6 +9,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **An object of a class you define could choose what Sage writes into GAP
+  and Maxima.** Sage asks an object for its interpreter text through methods
+  such as `_gap_init_` and `_maxima_init_`; `GL(2, R)` and `assume(x,
+  'integer')` asked an object of yours for them. Every class you define now
+  refuses those interface hooks, however it was made (a class statement,
+  `type()`, inside another call), none can be set on an object, a matrix
+  group's ring must be one of Sage's rings and an assumption's variable a
+  symbolic expression (its feature a plain string), and a name
+  `rename()` gives holds letters, digits, spaces and the signs a
+  mathematical name uses, and opens no comment (Sage stores the text that
+  was checked). `REVIEW_ACTIONS.md` item 132 (high).
 - **Caller code could rewrite what one of Sage's own objects writes into
   another interpreter.** Sage's Python-level objects (algebraic numbers,
   quotient ring elements, `oo`, graphs) keep attributes their methods read
@@ -86,7 +97,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plot and Lisp functions refuse, `?name` does not parse, and only the
   packages Sage uses load; GAP's kernel primitives for processes, file output,
   kernel modules, profiling and exit refuse, and GAP reads files only from its
-  own and Sage's GAP files. The mathematics is unchanged. Present in
+  own and Sage's GAP files, never touches its standard streams (where the
+  worker's requests arrive) by file number, and asks whether a path exists,
+  where it leads or what its checksum is only inside its own files. The mathematics is unchanged. Present in
   every release. `REVIEW_ACTIONS.md` item 127 (critical).
 - **Sage evaluated caller strings as Python with the worker's builtins.**
   Building a multivariate polynomial from a string, `R('a*b')`, runs `eval` in

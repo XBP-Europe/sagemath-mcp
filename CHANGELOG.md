@@ -16,7 +16,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refuses those interface hooks, however it was made (a class statement,
   `type()`, inside another call), none can be set on an object, a matrix
   group's ring must be one of Sage's rings and an assumption's variable a
-  symbolic expression, and a name
+  symbolic expression (its feature a plain string), and a name
   `rename()` gives holds letters, digits, spaces and the signs a
   mathematical name uses, and opens no comment (Sage stores the text that
   was checked). `REVIEW_ACTIONS.md` item 132 (high).

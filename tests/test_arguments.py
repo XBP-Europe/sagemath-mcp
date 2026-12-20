@@ -896,6 +896,12 @@ def test_a_metaclass_cannot_keep_a_hook_from_being_refused() -> None:
             arguments.refuse_hooks_if_made_here(built)
         arguments.refuse_hooks_if_made_here(meta)
         assert vars(meta)["_gap_init_"] is descriptor
+    # nor put another class ahead of the class itself (review of 0e4b1d4)
+    ahead = type("Ahead", (type,), {"mro": lambda cls: (_SageRing, cls, object),
+                                    "__module__": "__main__"})
+    reordered = ahead("Reordered", (), {"__module__": "__main__"})
+    with pytest.raises(SecurityViolation, match="the order they are looked up in"):
+        arguments.refuse_hooks_if_made_here(reordered)
 
 
 def _factory(attach: Any = None, data: bool = False) -> type:
@@ -981,6 +987,8 @@ def test_a_matrix_groups_ring_and_an_assumptions_variable_are_sages(monkeypatch)
     for other in (graph, "x"):
         with pytest.raises(SecurityViolation, match="must be a symbolic variable"):
             declare(None, other, "integer")
+    with pytest.raises(SecurityViolation, match="feature must be a string"):
+        declare(None, variable, _Named("integer"))  # review of 0e4b1d4
     assert seen == [variable]
     monkeypatch.setitem(sys.modules, "sage.categories.rings", None)
     with pytest.raises(SecurityViolation, match="must be a SageMath ring"):

@@ -1976,6 +1976,10 @@ _PASTED_ARGUMENTS = {
     # converter asks first
     "GL(2, Graph(name='Integers', immutable=True))": "must be a SageMath ring",
     "assume(Word('x'), 'integer')": "must be a symbolic variable",
+    # review of 0e4b1d4: the feature's text, and the order hooks are looked up in
+    "class S(str):\n    pass\nassume(x, S('integer'))": "feature must be a string",
+    "class A:\n    pass\nM = type('M', (type,), {'mro': lambda c: (A, c, object)})\n"
+    "class H(metaclass=M):\n    pass": "the order they are looked up in",
     "class F:\n    def _maxima_init_evaled_(self):\n        return 'x'\n"
     "F()._maxima_init_evaled_()": "not written into another interpreter",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"

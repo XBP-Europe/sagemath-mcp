@@ -9000,6 +9000,13 @@ Sage's rings. And the expression converter asks an operator for
 `_<name>_init_evaled_` before `_<name>_init_`: that family, and the
 `python` interface's hooks, are refused with the rest.
 
+Its last review noted two more: a metaclass's `mro()` could put another
+class ahead of the class itself, whose hooks lookup then found, so a class
+not first in its own MRO is refused; and the feature an assumption names,
+the other value Maxima's `declare` is given, could be a `str` subclass that
+passes Sage's check by its `__eq__` and chooses its text by its `__str__`,
+so it must be a plain string.
+
 ### Status
 
-Fixed 2026-12-20; the review of #381 fixed 2026-12-20; its next two reviews fixed 2026-12-20.
+Fixed 2026-12-20; the review of #381 fixed 2026-12-20; its next three reviews fixed 2026-12-20.

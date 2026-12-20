@@ -406,9 +406,14 @@ def refuse_interface_hooks(cls: type) -> None:
             type.__setattr__(cls, name, refusal)
     except (AttributeError, TypeError):
         pass  # judged below, by what the class holds
-    if any(_DICT_OF(cls).get(name) is not refusal for name, refusal in wanted.items()):
+    # and searched first: a metaclass's `mro()` can put another class ahead
+    # of the class itself, whose hooks lookup then finds (review of 0e4b1d4)
+    if _MRO_OF(cls)[0] is not cls or any(
+        _DICT_OF(cls).get(name) is not refusal for name, refusal in wanted.items()
+    ):
         raise SecurityViolation(
-            "A class whose metaclass decides its interface hooks is not offered: SageMath "
+            "A class whose metaclass decides its interface hooks or the order they are "
+            "looked up in is not offered: SageMath "
             "asks an object for them when it writes it into another interpreter's source"
         )
 
@@ -1155,6 +1160,14 @@ def _declared_variable(original: Callable[..., Any]) -> Callable[..., Any]:
             raise SecurityViolation(
                 f"An assumption's variable must be a symbolic variable, not "
                 f"{type(var).__name__}: SageMath writes it into Maxima's declare"
+            )
+        # and the feature a plain string, which `declare(%s, %s)` writes as
+        # it is: a subclass's `__eq__` passes Sage's check of the name and its
+        # `__str__` chooses the text (review of 0e4b1d4)
+        if type(assumption) is not str:
+            raise SecurityViolation(
+                "An assumption's feature must be a string such as 'integer': SageMath "
+                "writes it into Maxima's declare"
             )
         original(self, var, assumption)
 

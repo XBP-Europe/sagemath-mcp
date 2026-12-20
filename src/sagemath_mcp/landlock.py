@@ -15,14 +15,17 @@ worker process only, and the processes it starts inherit it:
   Sage's prefixes, `sys.path`, the locations `sage.env` resolves and where the
   programs on `PATH` really are), but no rule covers the home directory or a
   directory holding it;
-- it may read the system's configuration, `/proc` and `/sys` (Landlock also
-  keeps it from reading another process's `/proc` entries, such as the
-  server's environment), and nothing else in the home directory: not
-  `~/.ssh`, not cloud credentials, not your projects;
+- it may read the system's configuration and `/sys`, its own `/proc` entry
+  and the system-wide `/proc` files programs read (not another process's
+  entry, its command line included), and the devices it uses, and nothing
+  else in the home directory: not `~/.ssh`, not cloud credentials, not your
+  projects;
 - it may write only in its own directory, which the server makes for it and
   removes, holding its home (because what Sage keeps in `DOT_SAGE` runs in
   every later Sage) and its temporary files, and in an `MPLCONFIGDIR` an
-  operator set, never where code is, and run nothing it wrote;
+  operator set, never where code is, and run nothing it wrote; in
+  `/dev/shm` it may make and remove the files POSIX semaphores are (Singular
+  needs them), but not list the directory, which holds every process's;
 - it may open no TCP connection and bind no TCP port (from Landlock ABI 4),
   create no UNIX socket (a seccomp filter: Landlock does not cover the
   session bus, through which `systemd-run --user` runs anything), and send no

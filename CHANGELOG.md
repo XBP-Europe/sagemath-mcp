@@ -7,6 +7,28 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-20
+
+**The interpreter-source release.** Sage writes text into the interpreters it
+runs, Maxima, GAP, PARI, Singular and gp, and caller code could choose that
+text. Names and wrapped objects went into the source as they were. Caller
+strings reached it through Sage's own methods, a subclass or `super()`. An
+object of a class defined here answered Sage's interface hooks, and a value
+could read one way to a check and another to Sage. Sage itself evaluated
+caller strings as Python with the worker's builtins, and Maxima and GAP,
+which run inside the worker, could start programs, write files and reach
+Lisp. Six of the nine were critical. The worker now judges every name,
+string and value Sage writes into another interpreter's source, and refuses
+interface hooks on every class caller code makes. It confines Maxima's and
+GAP's file, program and Lisp primitives, and on Linux confines itself and
+everything it starts with Landlock: it reads what is installed, writes only
+a directory of its own, and opens no TCP connection (where the kernel offers
+Landlock ABI 4) and no UNIX socket. Those refusals
+change what some calls return, which makes this a minor release. Tool
+names, schemas and descriptions are unchanged, and so are the generated
+code, the allowlists and the star exports. On SageMath 10.10's own doctests
+the verdicts are those of 0.15.0: 98.8781% are accepted.
+
 ### Security
 
 - **A value's text could change between the check and Sage's reading of

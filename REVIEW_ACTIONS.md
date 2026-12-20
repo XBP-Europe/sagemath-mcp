@@ -8245,9 +8245,19 @@ before. The confinement probe checks each stream refused before it is
 touched, a library file read by number, a method on `CallFuncList` handed
 nothing, and every probe.
 
+The review of #380 found two more primitives that open a name themselves,
+where `*stdin*` is id 0: `GAP_CRC` (behind `CrcFile`) returned a checksum of
+any readable file, `/etc/hostname` on main, and would have read the request
+stream to its end; `DumpWorkspace` opens a saved workspace to print it, and on
+an ordinary file made GAP panic, which ends the worker. `GAP_CRC` now takes
+the path rule (`CrcFile` of a library file works), as does `READ_NORECOVERY`,
+which older GAPs bind; `DumpWorkspace` is refused. A sweep of the kernel's
+functions found no other that opens a name: the remaining readers take a
+stream, which only `INPUT_TEXT_FILE` (guarded) or a string makes.
+
 ### Status
 
-Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18; GAP's standard streams and path probes fixed 2026-12-20.
+Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18; GAP's standard streams and path probes fixed 2026-12-20; the review of #380 fixed 2026-12-20.
 
 ## 128. The worker and the processes it starts could read, write and connect as the user — high — DONE
 

@@ -128,6 +128,8 @@ GAP_REFUSED: tuple[str, ...] = (
     "WRITE_STRING_FILE_NC", "CreateDir", "RemoveDir", "RemoveFile", "SaveWorkspace",
     "SetAlnuthExternalExecutablePermanently", "RestoreAlnuthExternalExecutablePermanently",
     "GAP_chdir", "LOAD_STAT", "QUIT_GAP", "FORCE_QUIT_GAP", "GAP_EXIT_CODE",
+    # opens a saved workspace by name to print its contents (review of #380)
+    "DumpWorkspace",
     # the line profiler writes its file with fopen, or through `gzip >` in a
     # shell for a name ending in .gz
     "ACTIVATE_PROFILING",
@@ -161,6 +163,9 @@ GAP_REFUSED: tuple[str, ...] = (
 # through a descriptor of its own) (follow-up to #370).
 GAP_GUARDED: dict[str, str] = {
     "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
+    # a checksum of a file's contents (`CrcFile`), and the read older GAPs
+    # bind: each opens its name itself, `*stdin*` included (review of #380)
+    "GAP_CRC": "path", "READ_NORECOVERY": "path",
     # the library's entry, which loads a package's module without asking the
     # probe (final review of #370)
     "IS_LOADABLE_DYN": "absent", "LoadKernelExtension": "absent",

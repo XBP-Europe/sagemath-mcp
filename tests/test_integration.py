@@ -2436,6 +2436,10 @@ out["gap_exists_outside"] = gap_attempt('IsExistingFile("/etc/hostname")')
 out["gap_exists_inside"] = gap_attempt('IsExistingFile(Filename(DirectoriesLibrary(), "init.g"))')
 out["gap_dir_path_outside"] = gap_attempt('IsDirectoryPath("/etc")')
 out["gap_realpath_outside"] = gap_attempt('GAP_realpath("/etc")')
+# a file's checksum, and a saved workspace's contents, by name (review of #380)
+out["gap_crc_outside"] = gap_attempt('GAP_CRC("/etc/hostname")')
+out["gap_crc_inside"] = gap_attempt('IsInt(CrcFile(Filename(DirectoriesLibrary(), "init.g")))')
+out["gap_dump_workspace"] = gap_attempt('DumpWorkspace("/etc/hostname")')
 out["gap_realpath_inside"] = gap_attempt(
     'IsString(GAP_realpath(Filename(DirectoriesLibrary(), "init.g")))')
 # a method on CallFuncList is handed nothing: a guard calls its primitive
@@ -2664,6 +2668,9 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert out["gap_dir_path_outside"] == "ran: false"
     assert out["gap_realpath_outside"] == "ran: fail"
     assert out["gap_realpath_inside"] == "ran: true"
+    assert "GAP_CRC is not offered" in out["gap_crc_outside"], out["gap_crc_outside"]
+    assert out["gap_crc_inside"] == "ran: true"
+    assert "DumpWorkspace is not offered" in out["gap_dump_workspace"], out["gap_dump_workspace"]
     assert out["gap_call_func_list"] == "ran: false", out["gap_call_func_list"]
     # final review of #370
     assert out["kernel_extension_entry"] == "ran: true"

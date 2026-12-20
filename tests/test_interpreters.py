@@ -36,7 +36,7 @@ def test_the_lists_hold_plain_names_once() -> None:
     # library functions that print to string streams are left alone; reads
     # are guarded, not refused
     assert not {"PrintTo", "AppendTo", "LogTo", "OutputTextFile", "Read", "READ"} & set(gap)
-    assert {"ACTIVATE_PROFILING", "ContentsLVars", "LOAD_DYN"} <= set(gap)
+    assert {"ACTIVATE_PROFILING", "ContentsLVars", "LOAD_DYN", "DumpWorkspace"} <= set(gap)
     # no kernel module loads (a package's binds primitives no list can name),
     # and the probe answers false, so LoadPackage skips rather than fails
     # (third and fourth reviews of #370)
@@ -44,6 +44,8 @@ def test_the_lists_hold_plain_names_once() -> None:
     assert {name: kind for name, kind in guarded.items()
             if kind not in ("probe", "resolve", "fid")} == {
         "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
+        # each opens the name itself, `*stdin*` included (review of #380)
+        "GAP_CRC": "path", "READ_NORECOVERY": "path",
         "IS_LOADABLE_DYN": "absent", "LoadKernelExtension": "absent",
         "READ_GAP_ROOT": "relative",
     }

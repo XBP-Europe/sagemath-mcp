@@ -19,7 +19,7 @@ import types
 
 import pytest
 
-from sagemath_mcp import boundary
+from sagemath_mcp import arguments, boundary
 from sagemath_mcp.policy import SecurityViolation
 
 
@@ -465,6 +465,18 @@ def test_a_class_type_makes_for_caller_code_refuses_interface_hooks() -> None:
     namespace = _run("T = type('T', (), {'_gap_init_': lambda self: 'payload'})\nt = T()")
     with pytest.raises(SecurityViolation, match="not written into another interpreter"):
         namespace["t"]._gap_init_()
+
+
+def test_a_class_made_inside_a_builtin_refuses_hooks_once_held() -> None:
+    """Review of #381: a class `type()` makes inside `map` and caller code
+    unpacks never passes `hold` itself; its first object held does, and so
+    does a container holding the class."""
+    made = "map(type, ['T'], [()], [{'_gap_init_': lambda s: 'payload'}])"
+    namespace = _run(f"T, = {made}\nt = T()")
+    with pytest.raises(SecurityViolation, match="not written into another interpreter"):
+        namespace["t"]._gap_init_()
+    classes = _run(f"L = list({made})")["L"]
+    assert vars(classes[0])["_gap_init_"] is arguments._REFUSED_HOOK
 
 
 def test_a_store_the_class_decides_is_left_to_it(monkeypatch) -> None:

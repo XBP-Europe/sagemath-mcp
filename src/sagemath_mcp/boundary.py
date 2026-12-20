@@ -380,7 +380,11 @@ def is_module(value: Any) -> bool:
 
 
 def _classify(cls: type) -> Any:
-    """The verdict for values of type *cls*, computed once and cached."""
+    """The verdict for values of type *cls*, computed once and cached. A class
+    caller code made refuses every interface hook from the first value of it
+    held here, however the class itself came to be: inside a builtin's call,
+    or unpacked from one, it never passed `hold` (review of #381)."""
+    refuse_hooks_if_made_here(cls)
     verdict: Any = next((kind for internal, kind in _INTERNAL_TYPES.items()
                          if internal is cls), _CLEAN)
     if verdict is not _CLEAN:
@@ -578,6 +582,7 @@ def _refuse_contents(container: Any, where: str) -> None:
             kind = verdict if isinstance(verdict, str) else None
             if verdict is _CLASS:
                 kind = _class_kind(item)
+                refuse_hooks_if_made_here(item)
             elif verdict is _MODULE:
                 kind = _module_kind(item)
             elif verdict is _LAZY:

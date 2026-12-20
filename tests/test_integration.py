@@ -1956,6 +1956,18 @@ _PASTED_ARGUMENTS = {
     "class H:\n    pass\nH()._gap_init_()": "not written into another interpreter",
     "class H:\n    pass\nh = H(); h._gap_init_ = lambda: 'x'": "SageMath asks an object for it",
     "R = QQ['t']; R.rename('a;b')": "holds no ;",
+    # review of #381: the mark the refusal left, held by a class body; a
+    # `__module__` a `type()` dict or a metaclass chose; a class made inside
+    # `map` and unpacked, never held itself
+    "class H:\n    _sagemcp_hooks_refused = 1\n    def _gap_init_(self):\n"
+    "        return 'x'\nH()._gap_init_()": "not written into another interpreter",
+    "T = type('H', (), {'__module__': 'sage.rings.ring', '_gap_init_': lambda self: 'x'})\n"
+    "T()._gap_init_()": "not written into another interpreter",
+    "class H(metaclass=lambda n, b, d: type(n, b, {**d, '__module__': 'sage.x'})):\n"
+    "    def _gap_init_(self):\n        return 'x'\nH()._gap_init_()":
+        "not written into another interpreter",
+    "T, = map(type, ['T'], [()], [{'_gap_init_': lambda s: 'x'}])\nT()._gap_init_()":
+        "not written into another interpreter",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
     "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
@@ -2163,6 +2175,13 @@ async def test_arguments_written_as_source_still_work():
         "(GL(2, 3).order(), GL(2, GF(4)).order())": "(48, 180)",
         "assume(x, 'integer'); a = assumptions(); forget(); a": "[x is integer]",
         "R = QQ['t']; R.rename('Ring A'); str(R)": "'Ring A'",
+        # the name Sage stores is the text checked, read once (review of #381)
+        "class H:\n    n = 0\n    def __repr__(self):\n        self.n += 1\n"
+        "        return 'x' if self.n == 1 else 'a;b'\n"
+        "R = QQ['t']; R.rename(Word([H()])); str(R)": "'x'",
+        # function()'s class and its evaluation callbacks are Sage's
+        "g = function('g', eval_func=lambda self, z: None)\nstr(integrate(g(x), x))":
+            "'integrate(g(x), x)'",
         "class P:\n    def __init__(self, v):\n        self.v = v\n"
         "    def __repr__(self):\n        return 'P(%s)' % self.v\nrepr(P(3))": "'P(3)'",
         # the state a deep copy applies is its own deep copy of the state, made

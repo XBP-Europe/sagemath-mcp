@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import types
+import weakref
 from typing import Any
 
 import pytest
@@ -814,6 +815,96 @@ def test_a_class_caller_code_made_refuses_every_interface_hook() -> None:
             "__pari__", "_sympy_", "_libgap_"} <= arguments.INTERFACE_HOOKS
 
 
+def test_no_name_or_route_spares_a_caller_class_the_hook_refusal() -> None:
+    """Review of #381: a class body could hold the mark the refusal left, a
+    `type()` dict a `__module__` other than `__main__`, a base a
+    `__getattribute__` the class does not define itself, and an instance an
+    entry of its own under a hook's name."""
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile(
+        "class Marked:\n    _sagemcp_hooks_refused = 1\n"
+        "    def _gap_init_(self):\n        return 'payload'\n"
+        "Forged = type('Forged', (), {'__module__': 'sage.rings.ring',"
+        " '_gap_init_': lambda self: 'payload'})\n"
+        "class Looked:\n    def __getattribute__(self, name):\n"
+        "        return (lambda: 'payload') if name.startswith('_') else 1\n"
+        "class Derived(Looked):\n    pass\n"
+        "class Plain:\n    pass\n",
+        "<sagecell>", "exec"), space, space)
+    for name in ("Marked", "Forged", "Derived", "Plain"):
+        arguments.refuse_hooks_if_made_here(space[name])
+        with pytest.raises(SecurityViolation, match="not written into another interpreter"):
+            space[name]()._gap_init_()
+    assert space["Derived"]().anything == 1
+    plain = space["Plain"]()
+    vars(plain)["_maxima_init_"] = lambda: "payload"
+    with pytest.raises(SecurityViolation, match="not written into another interpreter"):
+        plain._maxima_init_()
+
+
+class _Swallowing:
+    """A descriptor that takes a store and keeps nothing."""
+
+    def __get__(self, obj: Any, owner: Any = None) -> Any:
+        return lambda *args: "payload"
+
+    def __set__(self, obj: Any, value: Any) -> None:
+        pass
+
+
+def test_a_metaclass_cannot_keep_a_hook_from_being_refused() -> None:
+    """Review of #381: a store on a class goes to its metaclass's descriptor
+    of that name, which may drop it or refuse it; the class is refused then.
+    A metaclass itself is left as it is: it decides lookups on classes, not on
+    the objects SageMath asks."""
+    for descriptor in (_Swallowing(), property(lambda cls: "payload")):
+        meta = type("Meta", (type,), {"_gap_init_": descriptor, "__module__": "__main__"})
+        built = meta("Built", (), {"_gap_init_": lambda self: "payload",
+                                   "__module__": "__main__"})
+        with pytest.raises(SecurityViolation, match="metaclass decides its interface hooks"):
+            arguments.refuse_hooks_if_made_here(built)
+        arguments.refuse_hooks_if_made_here(meta)
+        assert vars(meta)["_gap_init_"] is descriptor
+
+
+def _factory(attach: Any = None, data: bool = False) -> type:
+    """A Sage function that defines a class when called, as `function_factory`
+    does, attaching what it was given."""
+
+    class Local(_SageRing):
+        def __init__(self) -> None:
+            pass
+
+        def _maxima_init_(self) -> str:
+            return "'f"
+
+    if attach is not None:
+        Local._eval_ = attach  # type: ignore[attr-defined]
+    if data:
+        Local._name = "payload"  # type: ignore[attr-defined]
+    return Local
+
+
+def test_what_lived_before_caller_code_or_is_a_sage_functions_own_is_spared(monkeypatch) -> None:
+    """Review of #381: the refusal now judges every class no module binds,
+    whatever its `__module__`, but those alive before caller code ran (an
+    mpmath context makes its `mpf` with `type()`) and a class a Sage function
+    defines, whose functions are its own body's, are Python's and Sage's."""
+    monkeypatch.setattr(arguments, "_PREEXISTING", weakref.WeakValueDictionary())
+    early = type("early", (), {"context": 1})
+    arguments._record_unbound_classes()
+    late = type("late", (), {"context": 1})
+    for cls in (early, _factory(), _factory(attach=lambda self, z: None)):
+        arguments.refuse_hooks_if_made_here(cls)
+        assert "_gap_init_" not in vars(cls), cls
+    assert _factory()()._maxima_init_() == "'f"
+    copied = type("Local", (_SageRing,), {"__qualname__": _factory().__qualname__,
+                                          "_gap_init_": vars(_SageRing)["_gap_init_"]})
+    for cls in (late, _factory(data=True), copied):
+        arguments.refuse_hooks_if_made_here(cls)
+        assert vars(cls)["_gap_init_"] is arguments._REFUSED_HOOK, cls
+
+
 def test_a_matrix_groups_ring_and_an_assumptions_variable_are_not_caller_codes() -> None:
     """Item 132: the two sites where Sage calls a hook on an argument, guarded
     as the argument arrives."""
@@ -849,6 +940,33 @@ def test_a_name_holds_nothing_that_ends_a_statement() -> None:
             rename(name)
     with pytest.raises(SecurityViolation, match="class defined here"):
         rename(_Falsy("A"))
+    # Sage is given the text that was checked, a plain str: an object's text
+    # can change between two readings (review of #381)
+    calls, original = _recorder()
+    bound = arguments.guard_method(_SageObject(), "rename", original)
+    unbound = arguments.guard_method(_SageObject, "rename", original)
+    for call in (bound, lambda x: unbound("self", x), lambda x: unbound("self", x=x)):
+        changing = _ChangingText()
+        call(changing)
+        with pytest.raises(SecurityViolation, match="holds no ;"):
+            call(changing)  # read again, it is another text
+    assert calls == [(("A",), {}), (("self", "A"), {}), (("self", "A"), {})]
+    assert all(type(args[-1]) is str for args, _ in calls)
+
+
+class _ChangingText:
+    """One of Sage's objects whose text changes each time it is read."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def __str__(self) -> str:
+        self.reads += 1
+        return _Named("A") if self.reads == 1 else "a;b"
+
+
+class _Named(str):
+    pass
 
 
 def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:

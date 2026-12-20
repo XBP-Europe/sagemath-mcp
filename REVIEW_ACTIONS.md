@@ -8892,6 +8892,47 @@ caller code chose.
 and `GL(2, GF(4))`, assume an integer and forget it, rename a ring `Ring A`,
 and print an object of a class defined here.
 
+### Review of #381
+
+The review found four ways past the first version, each shown on real Sage
+with inert text before the fix and refused after:
+
+- **A class could carry the mark.** The refusal left a mark in the class's
+  own dict and skipped a class already holding it, which a class body or a
+  `type()` dict could. It is now a registry of the classes judged, by id and
+  compared by identity, which caller code cannot write.
+- **A `__module__` other than `__main__` spared a class.** The refusal took
+  only classes whose module is caller code's namespace, and three-argument
+  `type()` takes `__module__` from its dict (a metaclass can do the same in
+  a class statement). Now a class is spared only when every class in its MRO
+  is certainly Python's or Sage's: immutable, bound by its module where it
+  says, built by Sage's `dynamic_class`, alive before caller code ran (an
+  mpmath context makes its `mpf` with `type()`; recorded at install), or
+  holding nothing but functions compiled under its own qualified name from a
+  file caller code cannot name. The last is how a class a Sage function
+  defines when called is recognised (`function()`'s `NewSymbolicFunction`,
+  with the evaluation callbacks `function()` attaches); a class holding a
+  data entry, a callable of another kind or another class's function is not.
+  A metaclass is left alone (it decides lookups on classes, not on the
+  objects Sage asks), and a class whose metaclass keeps a hook from being
+  replaced is refused.
+- **A class made inside a builtin never passed `hold`.** `map(type, ...)`
+  makes the class in C, and unpacking it is not guarded. Now a class is
+  judged when the boundary first classifies an object of it, and when a
+  container holding it is held; a base's `__getattribute__`, not only the
+  class's own, is kept from handing out a hook; and the refused hooks are
+  data descriptors, which no entry in an object's own dict stands in for.
+- **`rename()` checked one text and Sage stored another.** The rule read
+  the name's text, then Sage read it again; an object whose text changes (a
+  `Word` of letters defined here, whose `_data` no check reads) gave `x` to
+  the check and `a;b` to Sage. Sage is now given the exact text checked, as
+  a plain string.
+
+The integration test refuses each of the four routes and checks that the
+stored name is the text checked; `function()` with an evaluation callback
+still integrates, and solving an ODE through Maxima, `GL(2, 3)`, assumptions
+and printing work as before.
+
 ### Status
 
-Fixed 2026-12-20.
+Fixed 2026-12-20; the review of #381 fixed 2026-12-20.

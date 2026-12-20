@@ -338,7 +338,27 @@ INTERFACE_HOOKS = frozenset(
     {f"_{name}_" for name in _INTERFACES} | {f"_{name}_init_" for name in _INTERFACES}
     | {"_interface_", "_interface_init_", "__pari__", "_sympy_"}
 )
-_HOOKS_REFUSED = "_sagemcp_hooks_refused"
+# Classes whose hooks were judged, refused or spared, by id (a weak value,
+# compared by identity). Not a mark in the class's own dict, which a class
+# body or a `type()` dict could already hold (review of #381).
+_HOOKS_JUDGED: weakref.WeakValueDictionary[int, type] = weakref.WeakValueDictionary()
+# Mutable classes no module binds that were alive before caller code ran:
+# the standard library's and mpmath's own (an mpmath context makes its `mpf`
+# with `type()`), Sage's few. Recorded at install (`_record_unbound_classes`).
+_PREEXISTING: weakref.WeakValueDictionary[int, type] = weakref.WeakValueDictionary()
+# What a class's creation puts in its dict, whoever made it.
+_CLASS_METADATA = frozenset({
+    "__module__", "__qualname__", "__doc__", "__dict__", "__weakref__", "__slots__",
+    "__annotations__", "__firstlineno__", "__static_attributes__", "__orig_bases__",
+    "__parameters__", "__type_params__",
+})
+# What `function_factory` attaches to the class it defines, from its
+# arguments: evaluation callbacks, none of them text Sage writes into another
+# interpreter (`print_func`, the one that is, is refused: `conversions`).
+_FACTORY_ATTACHED = frozenset({
+    "_eval_", "_evalf_", "_conjugate_", "_real_part_", "_imag_part_", "_derivative_",
+    "_tderivative_", "_power_", "_series_", "_print_latex_",
+})
 _HOOK_REFUSAL = (
     "An object of a class defined here is not written into another interpreter's "
     "source: SageMath asks it for that text ({name}), and its class chooses it. "
@@ -346,34 +366,109 @@ _HOOK_REFUSAL = (
 )
 
 
-def _refused_hook(self: Any, *args: Any, **kwds: Any) -> Any:
+def _refused_hook(self: Any) -> Any:
     raise SecurityViolation(_HOOK_REFUSAL.format(name="its interface hooks"))
+
+
+# A data descriptor: it is found before an instance's own dict, so no entry
+# there stands in for it; asked for, it refuses (not an `AttributeError`, on
+# which Sage's converters fall back to the object's `str()`).
+_REFUSED_HOOK = property(_refused_hook)
+_OBJECT_GETATTRIBUTE = object.__dict__["__getattribute__"]
 
 
 def refuse_interface_hooks(cls: type) -> None:
     """Give a class caller code made a refusal for every interface hook, over
     what it defines or inherits (a subclass of a Sage ring inherits a
-    `_gap_init_` that writes its `_repr_`), and keep its own
-    `__getattribute__` from handing one out (item 132)."""
-    if _HOOKS_REFUSED in _DICT_OF(cls):
-        return
-    for name in INTERFACE_HOOKS:
-        type.__setattr__(cls, name, _refused_hook)
-    own = _DICT_OF(cls).get("__getattribute__")
-    if own is not None:
-        def __getattribute__(self: Any, name: str, _own: Any = own) -> Any:
+    `_gap_init_` that writes its `_repr_`), and keep a `__getattribute__` of
+    its own or a base's from handing one out (item 132). Read back from the
+    class's dict: a metaclass's descriptor of a hook's name is given the
+    store instead, and may drop it (review of #381)."""
+    wanted: dict[str, Any] = dict.fromkeys(INTERFACE_HOOKS, _REFUSED_HOOK)
+    found = next((_DICT_OF(each)["__getattribute__"] for each in _MRO_OF(cls)
+                  if "__getattribute__" in _DICT_OF(each)), _OBJECT_GETATTRIBUTE)
+    if found is not _OBJECT_GETATTRIBUTE:
+        def __getattribute__(self: Any, name: str, _found: Any = found) -> Any:
             if name in INTERFACE_HOOKS:
                 raise SecurityViolation(_HOOK_REFUSAL.format(name=name))
-            return _own(self, name)
+            return _found(self, name)
 
-        type.__setattr__(cls, "__getattribute__", __getattribute__)
-    type.__setattr__(cls, _HOOKS_REFUSED, True)
+        wanted["__getattribute__"] = __getattribute__
+    try:
+        for name, refusal in wanted.items():
+            type.__setattr__(cls, name, refusal)
+    except (AttributeError, TypeError):
+        pass  # judged below, by what the class holds
+    if any(_DICT_OF(cls).get(name) is not refusal for name, refusal in wanted.items()):
+        raise SecurityViolation(
+            "A class whose metaclass decides its interface hooks is not offered: SageMath "
+            "asks an object for them when it writes it into another interpreter's source"
+        )
+
+
+def _record_unbound_classes() -> None:
+    """Record the mutable classes no module binds that are alive now, before
+    caller code runs: none of them is caller code's."""
+    pending: list[type] = [object]
+    seen: set[int] = set()
+    while pending:
+        sub: type
+        for sub in type.__subclasses__(pending.pop()):
+            if id(sub) not in seen:
+                seen.add(id(sub))
+                pending.append(sub)
+                if not (_FLAGS_OF(sub) & _IMMUTABLE_TYPE or _bound_where_it_says(sub)
+                        or _built_by_sage(sub)):
+                    _PREEXISTING[id(sub)] = sub
+
+
+def _plainly_its_own(cls: type) -> bool:
+    """Does *cls* hold nothing but what its creation puts there and functions
+    compiled, under its own qualified name, from a file caller code cannot
+    name? So is a class a Sage function defines when called
+    (`function_factory`'s `NewSymbolicFunction`, which no module binds): its
+    behaviour is Sage's code. A data entry, a callable of another kind
+    (`functools.partial`, a bound method of a string) or a function of
+    another class or of caller code is not (review of #381)."""
+    qualname = _QUALNAME_OF(cls)
+    for key, value in list(_DICT_OF(cls).items()):
+        if key in _CLASS_METADATA or (key in _FACTORY_ATTACHED and callable(value)):
+            continue
+        functions = list(_functions_of(value))
+        if not functions or not all(
+            function.__code__.co_qualname == f"{qualname}.{function.__code__.co_name}"
+            and function.__code__.co_filename not in CALLER_FILENAMES
+            for function in functions
+        ):
+            return False
+    return True
+
+
+def _spared(cls: type) -> bool:
+    """Is *cls*, judged alone, certainly not caller code's?"""
+    return bool(
+        _FLAGS_OF(cls) & _IMMUTABLE_TYPE
+        or (_module_of(cls) != "__main__" and _bound_where_it_says(cls))
+        or _built_by_sage(cls)
+        or _PREEXISTING.get(id(cls)) is cls
+        or (_module_of(cls) != "__main__" and _plainly_its_own(cls))
+    )
 
 
 def refuse_hooks_if_made_here(value: object) -> None:
-    """`refuse_interface_hooks` for a class caller code made, once."""
-    if issubclass(type(value), type) and _made_by_caller(value):  # type: ignore[arg-type]
-        refuse_interface_hooks(value)  # type: ignore[arg-type]
+    """`refuse_interface_hooks` for a class that is not certainly Python's or
+    Sage's, once: one in whose MRO a class is caller code's by any route, a
+    `__module__` taken from a `type()` dict included (review of #381)."""
+    if not issubclass(type(value), type):
+        return
+    cls: Any = value
+    if _HOOKS_JUDGED.get(id(cls)) is cls:
+        return
+    # a metaclass decides lookups on its classes, not on their objects, which
+    # are what SageMath asks
+    if not issubclass(cls, type) and not all(_spared(each) for each in _MRO_OF(cls)):
+        refuse_interface_hooks(cls)
+    _HOOKS_JUDGED[id(cls)] = cls
 
 
 def _planted(held: object) -> bool:
@@ -704,22 +799,28 @@ def _expression_arguments(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
 _NAME_BREAKS = frozenset(';$"\'\\#?`\n\r')
 
 
-def _rename(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+def _rename(args: tuple[Any, ...], kwds: dict[str, Any]) -> _Settled:
     # rename(x=None): the name, or None to reset it
     name = _argument(args, kwds, 0, "x")
     if name is None:
-        return
+        return None
     _refuse_caller_objects("A name", name)
-    text = name if type(name) is str else str(name)
+    # the text once, as a plain str, and that text is what Sage stores: an
+    # object's text can change between two readings (review of #381)
+    text = str.__str__(name if type(name) is str else str(name))
     if _NAME_BREAKS & set(text):
         raise SecurityViolation(
             f"A name written as {text[:40]!r} is not offered: SageMath writes an object's "
             "name into the source other interpreters run, so it holds no ; $ quotes, "
             "backslash, # ? ` or line break"
         )
+    return (text,), {}
 
 
-_Rule = Callable[[tuple[Any, ...], dict[str, Any]], None]
+# A rule's own copy of the arguments, which the method is then given, or None
+# to give it the arguments as they came.
+_Settled = tuple[tuple[Any, ...], dict[str, Any]] | None
+_Rule = Callable[[tuple[Any, ...], dict[str, Any]], _Settled]
 _METHOD_RULES: dict[tuple[str, str], dict[str, _Rule]] = {
     ("sage.structure.sage_object", "SageObject"): {"rename": _rename},
     ("sage.lfunctions.dokchitser", "Dokchitser"): {
@@ -798,7 +899,10 @@ def refuse_private(value: Any, name: str) -> None:
 
 def _checked(method: Any, rule: _Rule, unbound: bool) -> Callable[..., Any]:
     def guarded(*args: Any, **kwds: Any) -> Any:
-        rule(_bound(args, unbound), kwds)
+        settled = rule(_bound(args, unbound), kwds)
+        if settled is not None:
+            given, kwds = settled
+            args = (*args[:1], *given) if unbound else given
         return method(*args, **kwds)
 
     return guarded
@@ -1054,6 +1158,7 @@ def install(ns: dict[str, Any]) -> None:
     """Guard the namespace's functions, `sage.all`'s and Sage's methods.
     Again, on a reset."""
     _guard_dynamic_classes()
+    _record_unbound_classes()
     guard_namespace(ns)
     try:
         import sage.all

@@ -23,6 +23,7 @@ admits what Sage sends.
 
 from __future__ import annotations
 
+import gc
 import importlib
 import re
 import sys
@@ -559,6 +560,156 @@ def _refuse_caller_objects(where: str, value: object) -> None:
                 "which chooses the text SageMath writes into the source another interpreter "
                 "runs. Build the value afresh, from numbers or SageMath objects"
             )
+    # Anywhere else inside it: a check reads the value's text once and Sage
+    # reads it again when it writes it, and a word of letters made here
+    # (their list in its C-level `_data`) read `1` to the check and `5` to
+    # `desolve_rk4`'s Maxima command (pre-release review of #381)
+    inside = _held_inside(value)
+    if inside is not None:
+        raise SecurityViolation(
+            f"{where} is not offered: {inside}, which chooses the text SageMath writes into "
+            "the source another interpreter runs each time it is read. Build the value "
+            "from numbers or SageMath objects"
+        )
+
+
+# How many objects a check looks into inside an argument before it refuses
+# rather than looks further. Numbers and strings, which hold nothing, are not
+# counted: a coefficient list may be long (review of #383).
+_INSIDE_LIMIT = 200_000
+# What a check does not look into, reached inside an argument: modules,
+# classes and code lead into all of Sage's namespaces (a class is judged
+# itself first); a category is Sage's, built from Sage's classes; and Sage's
+# coercion bookkeeping keeps what was asked of a parent, caller code's
+# classes among it, and is no part of its text (review of #383). A parent is
+# looked into: an element can print through it (a `CombinatorialFreeModule`
+# element through the parent's print options: review of 7c5b334).
+_OPAQUE_TYPES: tuple[type, ...] = (
+    type, types.ModuleType, types.CodeType, types.FrameType, types.TracebackType,
+    types.MethodDescriptorType, types.WrapperDescriptorType, types.GetSetDescriptorType,
+    types.MemberDescriptorType,
+)
+_OPAQUE_SAGE = frozenset({
+    ("sage.categories.category", "Category"),
+    ("sage.structure.coerce_dict", "MonoDict"), ("sage.structure.coerce_dict", "TripleDict"),
+    ("sage.categories.map", "Map"), ("sage.categories.action", "Action"),
+})
+# A cached function or method is looked into through what it wraps and the
+# object it is bound to, not its cache of earlier answers (review of 7c5b334).
+_CACHED_SAGE = frozenset({("sage.misc.cachefunc", "CachedFunction")})
+# The verdict on each class reached, by id and checked by identity.
+_KINDS: dict[int, tuple[type, str]] = {}
+# A function is looked into through what it holds itself (its closure, its
+# defaults, the object a method is bound to), never its globals, which are
+# a module's namespace (review of #383).
+_CYTHON_FUNCTIONS = frozenset({"cython_function_or_method", "fused_cython_function"})
+_LEAF_TYPES: tuple[type, ...] = (int, float, complex, str, bytes, type(None))
+
+
+def _is_sage_class(kind: type, names: frozenset[tuple[str, str]]) -> bool:
+    """Is one of Sage's classes *names* gives in *kind*'s MRO, by identity?"""
+    return any((_module_of(each), _QUALNAME_OF(each)) in names and _bound_where_it_says(each)
+               for each in _MRO_OF(kind))
+
+
+def _kind(kind: type) -> str:
+    """"opaque", "cached" or "plain", for the values of class *kind*."""
+    entry = _KINDS.get(id(kind))
+    if entry is not None and entry[0] is kind:
+        return entry[1]
+    verdict = ("opaque" if issubclass(kind, _OPAQUE_TYPES) or _is_sage_class(kind, _OPAQUE_SAGE)
+               else "cached" if _is_sage_class(kind, _CACHED_SAGE) else "plain")
+    _KINDS[id(kind)] = (kind, verdict)
+    return verdict
+
+
+def _opaque(value: object) -> bool:
+    return _kind(type(value)) == "opaque"
+
+
+def _leaf(value: object) -> bool:
+    """A number or string of Python's or Sage's own, which holds nothing."""
+    kind = type(value)
+    if any(kind is leaf for leaf in _LEAF_TYPES) or kind is bool:
+        return True
+    return any(getattr(sys.modules.get(module), name, None) is kind
+               for module, name in _SAGE_LEAVES)
+
+
+_SAGE_LEAVES = (("sage.rings.integer", "Integer"), ("sage.rings.rational", "Rational"),
+                ("sage.rings.real_mpfr", "RealNumber"))
+
+
+def _function_contents(function: Any) -> list[Any]:
+    """What a function holds itself: closure cells, defaults, keyword
+    defaults, and for a builtin or Cython method the object it is bound to
+    unless that is a module."""
+    held: list[Any] = []
+    for name in ("__closure__", "__defaults__"):
+        found = getattr(function, name, None)
+        if type(found) is tuple:
+            held.extend(found)
+    keywords = getattr(function, "__kwdefaults__", None)
+    if type(keywords) is dict:
+        held.extend(keywords.values())
+    bound = getattr(function, "__self__", None)
+    if bound is not None and not isinstance(bound, types.ModuleType):
+        held.append(bound)
+    return held
+
+
+def _contents(value: object) -> list[Any]:
+    """What *value* holds: what the collector sees (an object's slots and C
+    fields, a container's items, its dict), and what it does not: a weak
+    reference's referent, a numpy object array's items, and a symbolic
+    expression's operands and the Python object a numeric one wraps
+    (`SR(f)` keeps a `float` subclass as it is)."""
+    kind = type(value)
+    held: Any = value
+    if kind is weakref.ReferenceType:
+        return [held()]
+    if (kind is types.FunctionType or kind is types.BuiltinFunctionType
+            or (bool(_FLAGS_OF(kind) & _IMMUTABLE_TYPE)
+                and _QUALNAME_OF(kind) in _CYTHON_FUNCTIONS)):
+        return _function_contents(held)
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and kind is getattr(numpy, "ndarray", None):
+        # as Python objects: a structured array's records are `numpy.void`,
+        # whose object fields the collector does not see (review of 7c5b334)
+        return [numpy.ndarray.tolist(held)] if held.dtype.hasobject else []
+    if _kind(kind) == "cached":
+        return [getattr(held, "f", None), getattr(held, "_instance", None)]
+    expression = getattr(sys.modules.get("sage.symbolic.expression"), "Expression", None)
+    if expression is not None and kind is expression:
+        if held.is_numeric():
+            return [held.pyobject()]
+        return list(held.operands())
+    return gc.get_referents(value)
+
+
+def _held_inside(value: object) -> str | None:
+    """What makes *value* hold caller code's object anywhere inside it, or
+    None. The value itself is looked into whatever it is (a parent passed as
+    an argument), what it holds unless it is opaque (`_opaque`)."""
+    pending = _contents(value)
+    # every object looked at stays alive until the walk ends: a symbolic
+    # expression's operands are made afresh, and a freed one's id would pass
+    # for a later one's (review of #383)
+    seen: dict[int, object] = {id(value): value}
+    looked = 0
+    while pending:
+        current = behind_super(pending.pop())
+        if id(current) in seen or _leaf(current):
+            continue
+        seen[id(current)] = current
+        if caller_made(current):
+            return "it holds an object made here"
+        if not _opaque(current):
+            looked += 1
+            if looked > _INSIDE_LIMIT:
+                return f"it holds more than {_INSIDE_LIMIT} objects to look through"
+            pending.extend(_contents(current))
+    return None
 
 
 def check_text(where: str, value: object, grammar: Grammar, advice: str = "") -> None:

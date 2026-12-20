@@ -9052,3 +9052,87 @@ so it must be a plain string.
 ### Status
 
 Fixed 2026-12-20; the review of #381 fixed 2026-12-20; its next three reviews fixed 2026-12-20.
+
+## 133. A value's text could change between the check and Sage's reading of it — high — DONE
+
+### What was wrong
+
+Where Sage pastes an argument's text into another interpreter's source, the
+checks of items 129 to 132 read that text once (`check_text` and its kin)
+and judge it, then hand Sage the value, which reads it again. An object of a
+class caller code defines can answer differently each time, so such objects
+are refused before their text is read: by themselves, in lists, tuples,
+sets and dicts, and in a Sage object's own attributes. Not where else a
+Sage object keeps what it is given: a word's letters sit in its C-level
+`_data`, an `ElementWrapper`'s value in a C field, a numpy object array's
+items where the collector does not look, and `SR(f)` keeps a `float`
+subclass as the Python object a numeric expression wraps. Their text is
+their items' text, read afresh each time.
+
+Shown on main with inert text, an object whose text is `1` when first read
+and `5` after: `desolve_rk4(diff(y, x) - y, y, ics=[0, Word([H()])], ...)`
+passed the check as `1` and Maxima's `rk` command got `5` (the result was
+5*e^0.2); likewise in an `ElementWrapper`, a numpy object array and
+`SR(F(1.0))`. Found 2026-12-20 following a review of #381, which noted the
+read-twice pattern when `rename()` was fixed to hand Sage the text it
+checked.
+
+### Why high
+
+What Sage pastes is Maxima's, GAP's or gp's source, as in item 129; items
+127 and 128 confine what that source can do there, so not critical.
+
+### The fix
+
+A check now looks through everything an argument holds, before reading its
+text (`_held_inside` in `arguments.py`): what the garbage collector sees
+(slots, C fields, items, dicts), a weak reference's referent, a numpy
+object array's items, and a symbolic expression's operands and the object a
+numeric one wraps. It does not look into modules, classes, functions or
+code (those are judged themselves, and lead into all of Sage's namespaces),
+nor a parent or category an element points to, which is not part of the
+element's text; a parent passed as the argument itself is looked into. It
+looks at no more than 200,000 objects and refuses past that.
+
+### How to verify
+
+`tests/test_arguments.py` checks each place with stand-ins (a slotted
+object, a weak reference, a numpy array, a wrapping expression, a parent),
+what is left alone, and the limit. On real Sage,
+`test_caller_strings_reach_no_interpreter_as_source` refuses the four
+`desolve_rk4` cases and a `rename()` of a word of such letters, and the
+counterweights run `desolve_rk4` with a Sage rational and an expression and
+build a permutation group of 2,000 generators (checked in 0.03 s).
+
+### Review of #383
+
+Its review noted four things, each fixed. Two would have refused what is
+fine: a ring is looked into, and Sage's coercion and caching bookkeeping
+(`MonoDict`, `TripleDict`, maps, actions, cached methods' results) keeps
+what was asked of the ring, caller code's classes among it; that
+bookkeeping is no part of a ring's text and is not looked into (the case
+was not shown on real Sage: `GL(2, QQ)` still built after lookups,
+conversions and actions with classes defined here). And the limit counted
+numbers, so a coefficient list of more than 200,000 was refused; numbers and
+strings hold nothing and are no longer counted. Two let a changing text
+through: the walk remembered only ids, and a symbolic expression's operands
+are made afresh, so a freed one's id passed for a later one's; every object
+looked at now stays alive until the walk ends. And functions were not
+looked into at all: a Sage function's closure and defaults, and the object a
+builtin or Cython method is bound to, now are (never its globals, a
+module's namespace).
+
+The next review found three more places a changing text could hide. A
+parent was not looked into, but an element can print through it (a
+`CombinatorialFreeModule` element through its parent's print options, which
+`print_options(prefix=...)` sets): parents are looked into now, all but the
+coercion bookkeeping and categories. A structured numpy array's records are
+`numpy.void`, whose object fields the collector does not see (on main such
+a record's text reached Maxima): an array holding objects is read as Python
+objects. And a cached function's wrapped function was hidden with its
+cache: what a cached function or method wraps and is bound to is looked
+into, its cache of earlier answers still not.
+
+### Status
+
+Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20.

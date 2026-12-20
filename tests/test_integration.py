@@ -1957,6 +1957,11 @@ _PASTED_ARGUMENTS = {
     "class H:\n    pass\nh = H(); h._gap_init_ = lambda: 'x'": "SageMath asks an object for it",
     "R = QQ['t']; R.rename('a;b')": "holds letters, digits",
     "R = QQ['t']; R.rename('A /* B')": "holds letters, digits",  # review of 30d17e7
+    # a word of letters made here, whose text changes as it is read (review of
+    # #381: Sage stored the second text; refused before it is read since item 133)
+    "class H:\n    n = 0\n    def __repr__(self):\n        self.n += 1\n"
+    "        return 'x' if self.n == 1 else 'a;b'\n"
+    "R = QQ['t']; R.rename(Word([H()]))": "it holds an object made here",
     # review of #381: the mark the refusal left, held by a class body; a
     # `__module__` a `type()` dict or a metaclass chose; a class made inside
     # `map` and unpacked, never held itself
@@ -1976,6 +1981,32 @@ _PASTED_ARGUMENTS = {
     # converter asks first
     "GL(2, Graph(name='Integers', immutable=True))": "must be a SageMath ring",
     "assume(Word('x'), 'integer')": "must be a symbolic variable",
+    # a value whose text is read once by the check and again by Sage: an
+    # object made here inside a word, a wrapper, a numpy object array or a
+    # symbolic expression (`desolve_rk4` gave 5*e^0.2 on main)
+    "class H:\n    pass\ny = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, Word([H()])], end_points=0.2, step=0.1)":
+        "it holds an object made here",
+    "class H:\n    pass\ny = function('y')(x)\ndesolve_rk4(diff(y, x) - y, y,"
+    " ics=[0, ElementWrapper(Sets()(QQ), H())], end_points=0.2, step=0.1)":
+        "it holds an object made here",
+    "class F(float):\n    pass\ny = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, SR(F(1.0))], end_points=0.2, step=0.1)":
+        "it holds an object made here",
+    "class H:\n    pass\na = matrix(QQ, [[1]]).numpy().astype(object)\na[0, 0] = H()\n"
+    "y = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, a.reshape(())], end_points=0.2, step=0.1)":
+        "it holds an object made here",
+    # review of 7c5b334: an element printed through its parent's options, and
+    # a structured numpy array's record (it reached Maxima on main)
+    "class H:\n    pass\nF = CombinatorialFreeModule(QQ, ['a'])\nF.print_options(prefix=H())\n"
+    "y = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, F.monomial('a')], end_points=0.2, step=0.1)":
+        "it holds an object made here",
+    "class H:\n    pass\na = matrix(QQ, [[1]]).numpy().reshape(1).astype([('v', object)])\n"
+    "a[0] = (H(),)\ny = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, a.reshape(())], end_points=0.2, step=0.1)":
+        "it holds an object made here",
     # review of 0e4b1d4: the feature's text, and the order hooks are looked up in
     "class S(str):\n    pass\nassume(x, S('integer'))": "feature must be a string",
     "class A:\n    pass\nM = type('M', (type,), {'mro': lambda c: (A, c, object)})\n"
@@ -2189,10 +2220,6 @@ async def test_arguments_written_as_source_still_work():
         "(GL(2, 3).order(), GL(2, GF(4)).order())": "(48, 180)",
         "assume(x, 'integer'); a = assumptions(); forget(); a": "[x is integer]",
         "R = QQ['t']; R.rename('Ring A'); str(R)": "'Ring A'",
-        # the name Sage stores is the text checked, read once (review of #381)
-        "class H:\n    n = 0\n    def __repr__(self):\n        self.n += 1\n"
-        "        return 'x' if self.n == 1 else 'a;b'\n"
-        "R = QQ['t']; R.rename(Word([H()])); str(R)": "'x'",
         # function()'s class and its evaluation callbacks are Sage's
         "g = function('g', eval_func=lambda self, z: None)\nstr(integrate(g(x), x))":
             "'integrate(g(x), x)'",
@@ -2207,6 +2234,19 @@ async def test_arguments_written_as_source_still_work():
         "assume(x, 'integer'); assume(x > 0); a = assumptions(); forget(); a":
             "[x is integer, x > 0]",
         "str(integrate(polylog(2, x), x))": "'x*dilog(x) + (x - 1)*log(-x + 1) - x'",
+        # what the look inside arguments leaves alone: Sage's numbers and
+        # expressions, a group of many generators, a ring
+        "y = function('y')(x)\n"
+        "desolve_rk4(diff(y, x) - y, y, ics=[0, QQ(1)], end_points=0.2, step=0.1)[-1]":
+            "[0.2, 1.2214025708506944]",
+        "y = function('y')(x)\ndesolve_rk4(diff(y, x) - y, y, ics=[0, sqrt(2)/sqrt(2)],"
+        " end_points=0.2, step=0.1)[-1]": "[0.2, 1.2214025708506944]",
+        "PermutationGroup([[(i, i + 1)] for i in range(1, 2001)]).degree()": "2001",
+        # parents are looked into: an element of a polynomial ring (an
+        # L-series' check is above)
+        "R = QQ['t']\ny = function('y')(x)\n"
+        "desolve_rk4(diff(y, x) - y, y, ics=[0, R(1)], end_points=0.2, step=0.1)[-1]":
+            "[0.2, 1.2214025708506944]",
         "class P:\n    def __init__(self, v):\n        self.v = v\n"
         "    def __repr__(self):\n        return 'P(%s)' % self.v\nrepr(P(3))": "'P(3)'",
         # the state a deep copy applies is its own deep copy of the state, made

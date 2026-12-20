@@ -8831,3 +8831,67 @@ as a `Parent` whose class Sage swapped.
 ### Status
 
 Fixed 2026-12-19; the last review's deep-copy finding fixed in a follow-up 2026-12-19.
+
+## 132. An object of caller code's could choose the source Sage writes into GAP and Maxima — high — DONE
+
+### What was wrong
+
+Sage writes an object into another interpreter's source by asking it: an
+interface's converter asks its `_<name>_` and `_interface_init_` methods
+(and only then falls back to `str()`), libgap asks `_libgap_` and
+`_gap_init_`, and Sage's own code calls `_<name>_init_` directly. Caller code
+could define those methods on its own classes, or inherit them from Sage's
+classes (a subclass of a ring inherits a `_gap_init_` that writes its
+`_repr_`), and then hand Sage such an object where it wanted one of its own:
+`GL(2, R)` formats `R._gap_init_()` into the GAP command it runs (`SL` and
+`Sp` likewise), and `assume(x, 'integer')` writes `x._maxima_init_()` into
+Maxima's `declare`. And a name `rename()` gave one of Sage's objects reached
+the source as it was, for an object whose interpreter text is its printed
+form.
+
+Found 2026-12-20 while listing what stayed open before 0.16.0, by a sweep of
+36 Sage functions with an object whose hooks only recorded that they were
+asked: `GL` (and `groups.matrix.GL`) asked `_gap_init_`, `assume` asked
+`_maxima_init_`; the rest converted the object through Sage's own code or
+refused it. Shown on main with inert text: each case reached Sage past the
+boundary, and `R.rename('a;b')` and setting a hook were accepted.
+
+### Why high
+
+The text is GAP's or Maxima's source. Items 127 and 128 confine what it can
+do there (no programs, no file writes, no files outside the interpreters'
+own), so this is not critical; it is still the interpreter running what
+caller code chose.
+
+### The fix
+
+- Every class caller code makes refuses every interface hook (the
+  `_<interface>_` and `_<interface>_init_` methods of the 26 interfaces Sage
+  has, `_interface_init_`, `__pari__`, `_sympy_`), over what it defines or
+  inherits, and its own `__getattribute__` cannot hand one out: set as its
+  class statements make it (the worker's `__build_class__`) or as `type()`
+  hands it back (the boundary's `hold`). A refusing hook raises the
+  refusal, so Sage's converters never reach their `str()` fallback.
+- No interface hook is set on any object, caller code's own included, or
+  arrives in a copy's state.
+- The two sites where Sage asks an argument for its hook refuse an object of
+  caller code's as it arrives: the ring `GL`, `SL`, `Sp`, `GO` and `GU` take
+  (`normalize_args_vectorspace`, in each module that binds it) and an
+  assumption's variable (`GenericDeclaration`).
+- A name `rename()` gives holds none of `; $ " ' \ # ? `` ` `` or a line
+  break, which end a statement, open a string or a comment, or reach Lisp in
+  those interpreters.
+
+### How to verify
+
+`tests/test_arguments.py`, `tests/test_boundary.py` and
+`tests/test_sage_worker.py` check each rule with stand-ins. On real Sage,
+`test_caller_strings_reach_no_interpreter_as_source` refuses `GL(2, H())`,
+`assume(H(), 'integer')`, a hook on a class defined here, setting one, and
+`R.rename('a;b')`, each accepted on main; the counterweights build `GL(2, 3)`
+and `GL(2, GF(4))`, assume an integer and forget it, rename a ring `Ring A`,
+and print an object of a class defined here.
+
+### Status
+
+Fixed 2026-12-20.

@@ -404,8 +404,13 @@ def test_no_attribute_is_set_on_an_object_python_or_sage_owns() -> None:
     its text into another interpreter's source, so `a._repr_ = ...` and
     `a._maxima_init_ = ...` replaced what they read. Caller code's own
     objects and functions take attributes."""
-    for code in ("r._repr_ = f", "r._maxima_init_ = f", "del r.v", "r.v += 1", "len.v = 1"):
+    for code in ("r._repr_ = f", "del r.v", "r.v += 1", "len.v = 1"):
         with pytest.raises(SecurityViolation, match="on an object of"):
+            _run(code, r=Rational(), f=len)
+    # an interface hook on any object, caller code's own too (item 132)
+    for code in ("r._maxima_init_ = f", "class B:\n    pass\nb = B(); b._gap_init_ = f",
+                 "class B:\n    pass\nB._libgap_ = f", "def g():\n    pass\ng.__pari__ = f"):
+        with pytest.raises(SecurityViolation, match="SageMath asks an object for it"):
             _run(code, r=Rational(), f=len)
     namespace = _run("def g():\n    pass\ng.calls = 1\nclass B:\n    pass\nb = B(); b.v = 2")
     assert namespace["g"].calls == 1 and namespace["b"].v == 2
@@ -451,6 +456,15 @@ def test_caller_codes_classes_take_attributes_however_they_were_made() -> None:
         _run("class X(metaclass=lambda *a: R):\n    pass\nX.v = 1", R=Rational)
     with pytest.raises(SecurityViolation, match="on an object of Rational"):
         _run("class X(metaclass=lambda *a: R):\n    pass\nx = X(); x.v = 1", R=Rational)
+
+
+def test_a_class_type_makes_for_caller_code_refuses_interface_hooks() -> None:
+    """Item 132: a class made with `type()` passes through `hold` as the
+    call's result, and refuses every interface hook as one a class statement
+    made does."""
+    namespace = _run("T = type('T', (), {'_gap_init_': lambda self: 'payload'})\nt = T()")
+    with pytest.raises(SecurityViolation, match="not written into another interpreter"):
+        namespace["t"]._gap_init_()
 
 
 def test_a_store_the_class_decides_is_left_to_it(monkeypatch) -> None:

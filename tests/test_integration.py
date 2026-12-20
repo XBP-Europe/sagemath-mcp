@@ -1925,14 +1925,14 @@ _PASTED_ARGUMENTS = {
     # its text hooks, its attributes, merged in, or planted by a method
     "a = QQbar(2); a._repr_ = lambda: '2'": "on an object of AlgebraicNumber is not offered",
     "a = QQbar(2); a._maxima_init_ = lambda: '2'":
-        "on an object of AlgebraicNumber is not offered",
+        "SageMath asks an object for it",  # an interface hook, since item 132
     "a = AA(2); a.note = 1": "on an object of AlgebraicReal is not offered",
     "class O:\n    pass\no = O(); o._repr_ = lambda: '2'\na = QQbar(2); sage_wraps(o)(a)":
         "sage_wraps decorates a function of your own",
     "class Z(str):\n    pass\nclass Y(str):\n    def __str__(self):\n        return Z('2')\n"
     "a = QQbar(2); a.rename(Y('2'))\n"
     "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, a])":
-        "holds an object made here",
+        "A name is not offered",  # refused at rename() since item 132
     # the last review of #375: a value asked about itself (its truthiness, its
     # `==`, its metaclass's `==`) answers as it likes, here and again in Sage;
     # and a copy's slot state can set `__class__`
@@ -1946,6 +1946,16 @@ _PASTED_ARGUMENTS = {
     "sin(2*x).expand_trig(full=T())": "expand_trig's options are True or False",
     "M = type('M', (type,), {'__eq__': lambda a, b: True, '__hash__': lambda a: int(1)})\n"
     "EllipticCurve('11a').simon_two_descent(lim1=M('X', (), {})())": "must be a whole number",
+    # item 132: an object of a class defined here asked for another
+    # interpreter's source (a matrix group's ring, an assumption's variable),
+    # the hooks of any class caller code makes, and a name that ends a statement
+    "class H:\n    def _gap_init_(self):\n        return 'Integers'\nGL(2, H())":
+        "A matrix group's ring is not offered",
+    "class H:\n    def _maxima_init_(self):\n        return 'x'\nassume(H(), 'integer')":
+        "An assumption's variable is not offered",
+    "class H:\n    pass\nH()._gap_init_()": "not written into another interpreter",
+    "class H:\n    pass\nh = H(); h._gap_init_ = lambda: 'x'": "SageMath asks an object for it",
+    "R = QQ['t']; R.rename('a;b')": "holds no ;",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
     "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
@@ -1962,7 +1972,9 @@ _PASTED_ARGUMENTS = {
     # the review of 76f9734: `function()`'s class is Sage's though no module
     # binds it; a ring's private slot; an option's value; Sage's list
     # subclass; a copy state of a tuple subclass
-    "f = function('f'); f._maxima_init_ = lambda: 'f'": "NewSymbolicFunction is not offered",
+    "f = function('f'); f._maxima_init_ = lambda: 'f'":
+        "SageMath asks an object for it",  # an interface hook, since item 132
+    "f = function('f'); f.note = 1": "NewSymbolicFunction is not offered",
     "R.<v> = QQ[]; R._names = ('w',)": "on an object of",
     "class S(str):\n    pass\nTableaux.options(convention=S('French'))":
         "An option's value is not offered",
@@ -2146,6 +2158,13 @@ async def test_arguments_written_as_source_still_work():
         # attributes (review of a8ed7b6)
         "class Model:\n    solver = solve\n    def __init__(self, eqs):\n"
         "        self.eqs = eqs\nModel([x == 1]).eqs": "[x == 1]",
+        # a matrix group over a ring of Sage's, an assumption, a name, and a
+        # class of yours that prints itself (item 132)
+        "(GL(2, 3).order(), GL(2, GF(4)).order())": "(48, 180)",
+        "assume(x, 'integer'); a = assumptions(); forget(); a": "[x is integer]",
+        "R = QQ['t']; R.rename('Ring A'); str(R)": "'Ring A'",
+        "class P:\n    def __init__(self, v):\n        self.v = v\n"
+        "    def __repr__(self):\n        return 'P(%s)' % self.v\nrepr(P(3))": "'P(3)'",
         # the state a deep copy applies is its own deep copy of the state, made
         # by the state's `__deepcopy__` after the object is built (review of
         # bd25b3d): nothing caller code kept became a Dokchitser

@@ -324,6 +324,58 @@ def made_here(value: object) -> bool:
     return any(_made_by_caller(each) for each in _MRO_OF(kind))
 
 
+# The names Sage asks an object for when it writes it into another
+# interpreter's source: `Interface._element_constructor_` asks `_<name>_`
+# then `_interface_init_` (and only then falls back to `str()`), libgap asks
+# `_libgap_` then `_gap_init_`, and Sage's code calls `_<name>_init_`
+# directly (`GL(n, R)` formats `R._gap_init_()`, `assume` `x._maxima_init_()`).
+_INTERFACES = (
+    "axiom", "fricas", "gap", "gap3", "giac", "gp", "kash", "libgap", "lie", "lisp",
+    "macaulay2", "magma", "maple", "mathematica", "mathics", "matlab", "maxima",
+    "maxima_lib", "mupad", "octave", "pari", "polymake", "qepcad", "r", "scilab", "singular",
+)
+INTERFACE_HOOKS = frozenset(
+    {f"_{name}_" for name in _INTERFACES} | {f"_{name}_init_" for name in _INTERFACES}
+    | {"_interface_", "_interface_init_", "__pari__", "_sympy_"}
+)
+_HOOKS_REFUSED = "_sagemcp_hooks_refused"
+_HOOK_REFUSAL = (
+    "An object of a class defined here is not written into another interpreter's "
+    "source: SageMath asks it for that text ({name}), and its class chooses it. "
+    "Give a number, a string or a SageMath object"
+)
+
+
+def _refused_hook(self: Any, *args: Any, **kwds: Any) -> Any:
+    raise SecurityViolation(_HOOK_REFUSAL.format(name="its interface hooks"))
+
+
+def refuse_interface_hooks(cls: type) -> None:
+    """Give a class caller code made a refusal for every interface hook, over
+    what it defines or inherits (a subclass of a Sage ring inherits a
+    `_gap_init_` that writes its `_repr_`), and keep its own
+    `__getattribute__` from handing one out (item 132)."""
+    if _HOOKS_REFUSED in _DICT_OF(cls):
+        return
+    for name in INTERFACE_HOOKS:
+        type.__setattr__(cls, name, _refused_hook)
+    own = _DICT_OF(cls).get("__getattribute__")
+    if own is not None:
+        def __getattribute__(self: Any, name: str, _own: Any = own) -> Any:
+            if name in INTERFACE_HOOKS:
+                raise SecurityViolation(_HOOK_REFUSAL.format(name=name))
+            return _own(self, name)
+
+        type.__setattr__(cls, "__getattribute__", __getattribute__)
+    type.__setattr__(cls, _HOOKS_REFUSED, True)
+
+
+def refuse_hooks_if_made_here(value: object) -> None:
+    """`refuse_interface_hooks` for a class caller code made, once."""
+    if issubclass(type(value), type) and _made_by_caller(value):  # type: ignore[arg-type]
+        refuse_interface_hooks(value)  # type: ignore[arg-type]
+
+
 def _planted(held: object) -> bool:
     """Is *held* caller code's object, or a plain container holding one at any
     depth (review of #376: a list's text is its items' text)?"""
@@ -645,8 +697,31 @@ def _expression_arguments(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
                 check_text("An argument", item, NUMBER)
 
 
+# What a name `rename()` gives an object may not hold: an object whose
+# interpreter text is its printed form writes the name into GAP, Maxima, gp or
+# Singular as it is, where these end a statement, open a string or a comment,
+# or reach Lisp (item 132).
+_NAME_BREAKS = frozenset(';$"\'\\#?`\n\r')
+
+
+def _rename(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
+    # rename(x=None): the name, or None to reset it
+    name = _argument(args, kwds, 0, "x")
+    if name is None:
+        return
+    _refuse_caller_objects("A name", name)
+    text = name if type(name) is str else str(name)
+    if _NAME_BREAKS & set(text):
+        raise SecurityViolation(
+            f"A name written as {text[:40]!r} is not offered: SageMath writes an object's "
+            "name into the source other interpreters run, so it holds no ; $ quotes, "
+            "backslash, # ? ` or line break"
+        )
+
+
 _Rule = Callable[[tuple[Any, ...], dict[str, Any]], None]
 _METHOD_RULES: dict[tuple[str, str], dict[str, _Rule]] = {
+    ("sage.structure.sage_object", "SageObject"): {"rename": _rename},
     ("sage.lfunctions.dokchitser", "Dokchitser"): {
         "init_coeffs": _dokchitser_coefficients,
         "set_coeff_growth": _dokchitser_growth,
@@ -906,6 +981,30 @@ def _dokchitser_gp(original: Callable[..., Any]) -> Callable[..., Any]:
     return gp
 
 
+def _vectorspace_ring(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`normalize_args_vectorspace`, which `GL`, `SL`, `Sp`, `GO` and `GU`
+    take their ring from: `GL` formats `ring._gap_init_()` into the GAP
+    command it runs, so the ring must not be caller code's (item 132)."""
+
+    def normalize_args_vectorspace(*args: Any, **kwds: Any) -> Any:
+        degree, ring = original(*args, **kwds)
+        _refuse_caller_objects("A matrix group's ring", ring)
+        return degree, ring
+
+    return normalize_args_vectorspace
+
+
+def _declared_variable(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`GenericDeclaration.__init__`: `assume(x, 'integer')` writes
+    `x._maxima_init_()` into Maxima's `declare` (item 132)."""
+
+    def __init__(self: Any, var: Any, assumption: Any) -> None:
+        _refuse_caller_objects("An assumption's variable", var)
+        original(self, var, assumption)
+
+    return __init__
+
+
 def _option_value(original: Callable[..., Any]) -> Callable[..., Any]:
     """`GlobalOptions.__setitem__`, which `options.name = v` and
     `options(name=v)` both reach: Sage checks a value's kind (`isinstance(v,
@@ -945,6 +1044,9 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
     ("sage.lfunctions.dokchitser", "Dokchitser", "init_coeffs", _dokchitser_limits),
     ("sage.lfunctions.dokchitser", "Dokchitser", "gp", _dokchitser_gp),
     ("sage.structure.global_options", "GlobalOptions", "__setitem__", _option_value),
+    ("sage.symbolic.assumptions", "GenericDeclaration", "__init__", _declared_variable),
+    *(("sage.groups.matrix_gps." + module, "", "normalize_args_vectorspace", _vectorspace_ring)
+      for module in ("named_group", "linear", "symplectic", "orthogonal", "unitary")),
 )
 
 

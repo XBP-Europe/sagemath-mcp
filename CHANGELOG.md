@@ -9,6 +9,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **An object of a class you define could choose what Sage writes into GAP
+  and Maxima.** Sage asks an object for its interpreter text through methods
+  such as `_gap_init_` and `_maxima_init_`; `GL(2, R)` and `assume(x,
+  'integer')` asked an object of yours for them. Every class you define now
+  refuses those interface hooks, none can be set on an object, the rings of
+  matrix groups and the variables of assumptions must be Sage's, and a name
+  `rename()` gives holds no `;`, `$`, quote, backslash, `#`, `?`, backtick
+  or line break. `REVIEW_ACTIONS.md` item 132 (high).
 - **Caller code could rewrite what one of Sage's own objects writes into
   another interpreter.** Sage's Python-level objects (algebraic numbers,
   quotient ring elements, `oo`, graphs) keep attributes their methods read

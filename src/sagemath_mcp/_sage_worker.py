@@ -280,10 +280,11 @@ _IMMUTABLE_TYPE = 1 << 8
 def _sets_state_itself(cls: type) -> bool:
     """Will `copy` certainly hand an object of *cls* its state through the
     object's own `__setstate__` (`hasattr(y, '__setstate__')`), and never
-    read it as slots? Only when the class defines it as a method C made (a
-    function, a builtin or Cython method: not a property, which can hide it),
-    and no `__getattribute__` of caller code's can answer otherwise (review
-    of 6354be4)."""
+    read it as slots? Only when the class defines it as a method copy finds
+    as it is (`_plain_method`: a function, a `staticmethod`, or a C, Cython
+    or pybind11 method; never a `classmethod` or a property, which can hide
+    it), and no `__getattribute__` of caller code's can answer otherwise
+    (reviews of 6354be4 and d474367)."""
     mro = _CLASS_MRO(cls)
     if any("__getattribute__" in _CLASS_DICT(klass) and arguments.made_here(klass)
            for klass in mro):
@@ -326,7 +327,8 @@ def _plain_names(part: dict[Any, Any], slots: bool = False) -> dict[str, Any]:
     `setattr`."""
     items = list(dict.items(part))
     for key, _ in items:
-        if type(key) is not str or key == "__class__" or (slots and key.startswith("__")):
+        if (type(key) is not str or key == "__class__" or key in arguments.INTERFACE_HOOKS
+                or (slots and key.startswith("__"))):
             raise SecurityViolation(
                 "A copy's state sets no class or special attribute: it would change what "
                 "the object is."
@@ -1049,6 +1051,15 @@ _DENIED_BUILTINS = frozenset(
 # trusted template, not the namespace backstop, which cannot cover this name.
 
 
+def _caller_build_class(func: Any, name: Any, /, *bases: Any, **kwds: Any) -> Any:
+    """`__build_class__` for caller code: the class its statement makes (not
+    one a metaclass hands back that already lived) refuses every interface
+    hook (item 132)."""
+    made = builtins.__build_class__(func, name, *bases, **kwds)
+    arguments.refuse_hooks_if_made_here(made)
+    return made
+
+
 def _restricted_builtins() -> dict[str, Any]:
     """Builtins for user code: everything except the dangerous handful.
 
@@ -1070,6 +1081,9 @@ def _restricted_builtins() -> dict[str, Any]:
     # `hasattr` reads an attribute by a runtime string, and a GAP object
     # evaluates that string as GAP code (item 112).
     offered["hasattr"] = boundary.guarded_hasattr
+    # Every class caller code's class statements make gets refusing interface
+    # hooks, so Sage never asks it for another interpreter's source (item 132).
+    offered["__build_class__"] = _caller_build_class
     # The runtime boundary's guards, under names no caller can spell. Every tree
     # this worker compiles calls them -- the session namespace's code, and a tool
     # fragment through `_guarded_sage_eval` -- and both run with these builtins.

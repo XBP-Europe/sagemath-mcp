@@ -1,4 +1,5 @@
 import ast
+import builtins
 import io
 import json
 import os
@@ -860,6 +861,12 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
 
     assert _sage_worker._sets_state_itself(Described)
 
+    # nor an interface hook, which Sage asks for when it writes an object
+    # into another interpreter (item 132)
+    Owning.__reduce__ = lambda self: (Owning, (), {"_gap_init_": 1})  # type: ignore
+    with pytest.raises(SecurityViolation, match="sets no class"):
+        copy.copy(Owning())
+
     class Static:  # a staticmethod hands back what it holds: copy finds it
         __setstate__ = staticmethod(lambda state: None)
 
@@ -900,6 +907,23 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
             return (Stateless, ())
 
     assert type(copy.copy(Stateless())) is Stateless  # no state to apply
+
+
+def test_caller_codes_class_statements_refuse_interface_hooks():
+    """Item 132: every class caller code's class statements make refuses the
+    interface hooks Sage asks for; a class a metaclass hands back that was
+    already alive is left as it is."""
+    from sagemath_mcp import _sage_worker
+
+    builtins_ = {**vars(builtins), "__build_class__": _sage_worker._caller_build_class}
+    space: dict[str, object] = {"__name__": "__main__", "__builtins__": builtins_}
+    exec(compile("class H:\n    def _gap_init_(self):\n        return 'payload'\n"
+                 "class Kept(metaclass=lambda *a: int):\n    pass\n",
+                 "<sagecell>", "exec"), space)
+    with pytest.raises(SecurityViolation, match="not written into another interpreter"):
+        space["H"]()._gap_init_()  # type: ignore[operator]
+    assert space["Kept"] is int and not hasattr(int, "_gap_init_")
+    assert "__build_class__" in _sage_worker._restricted_builtins()
 
 
 def test_main_returns_zero_on_exhausted_input(monkeypatch):

@@ -324,13 +324,190 @@ def made_here(value: object) -> bool:
     return any(_made_by_caller(each) for each in _MRO_OF(kind))
 
 
+# The names Sage asks an object for when it writes it into another
+# interpreter's source: `Interface._element_constructor_` asks `_<name>_`
+# then `_interface_init_` (and only then falls back to `str()`), libgap asks
+# `_libgap_` then `_gap_init_`, and Sage's code calls `_<name>_init_`
+# directly (`GL(n, R)` formats `R._gap_init_()`, `assume` `x._maxima_init_()`).
+_INTERFACES = (
+    "axiom", "fricas", "gap", "gap3", "giac", "gp", "kash", "libgap", "lie", "lisp",
+    "macaulay2", "magma", "maple", "mathematica", "mathics", "matlab", "maxima",
+    "maxima_lib", "mupad", "octave", "pari", "polymake", "python", "qepcad", "r", "scilab",
+    "singular",
+)
+# `_<name>_init_evaled_` is what the expression converter asks an operator
+# for before `_<name>_init_` (review of e2d9ad7).
+INTERFACE_HOOKS = frozenset(
+    {f"_{name}_" for name in _INTERFACES} | {f"_{name}_init_" for name in _INTERFACES}
+    | {f"_{name}_init_evaled_" for name in _INTERFACES}
+    | {"_interface_", "_interface_init_", "__pari__", "_sympy_"}
+)
+# Classes whose hooks were judged, refused or spared, by id (a weak value,
+# compared by identity). Not a mark in the class's own dict, which a class
+# body or a `type()` dict could already hold (review of #381).
+_HOOKS_JUDGED: weakref.WeakValueDictionary[int, type] = weakref.WeakValueDictionary()
+# Mutable classes no module binds that were alive before caller code ran:
+# the standard library's and mpmath's own (an mpmath context makes its `mpf`
+# with `type()`), Sage's few. Recorded at install (`_record_unbound_classes`).
+_PREEXISTING: weakref.WeakValueDictionary[int, type] = weakref.WeakValueDictionary()
+# What a class's creation puts in its dict, whoever made it.
+_CLASS_METADATA = frozenset({
+    "__module__", "__qualname__", "__doc__", "__dict__", "__weakref__", "__slots__",
+    "__annotations__", "__firstlineno__", "__static_attributes__", "__orig_bases__",
+    "__parameters__", "__type_params__",
+})
+# What `function_factory` attaches to the class it defines, from its
+# arguments: evaluation callbacks, none of them text Sage writes into another
+# interpreter (`print_func`, the one that is, is refused: `conversions`).
+_FACTORY_ATTACHED = frozenset({
+    "_eval_", "_evalf_", "_conjugate_", "_real_part_", "_imag_part_", "_derivative_",
+    "_tderivative_", "_power_", "_series_", "_print_latex_",
+})
+_HOOK_REFUSAL = (
+    "An object of a class defined here is not written into another interpreter's "
+    "source: SageMath asks it for that text ({name}), and its class chooses it. "
+    "Give a number, a string or a SageMath object"
+)
+
+
+def _refused_hook(self: Any) -> Any:
+    raise SecurityViolation(_HOOK_REFUSAL.format(name="its interface hooks"))
+
+
+# A data descriptor: it is found before an instance's own dict, so no entry
+# there stands in for it; asked for, it refuses (not an `AttributeError`, on
+# which Sage's converters fall back to the object's `str()`).
+_REFUSED_HOOK = property(_refused_hook)
+_OBJECT_GETATTRIBUTE = object.__dict__["__getattribute__"]
+
+
+def refuse_interface_hooks(cls: type) -> None:
+    """Give a class caller code made a refusal for every interface hook, over
+    what it defines or inherits (a subclass of a Sage ring inherits a
+    `_gap_init_` that writes its `_repr_`), and keep a `__getattribute__` of
+    its own or a base's from handing one out (item 132). Read back from the
+    class's dict: a metaclass's descriptor of a hook's name is given the
+    store instead, and may drop it (review of #381)."""
+    wanted: dict[str, Any] = dict.fromkeys(INTERFACE_HOOKS, _REFUSED_HOOK)
+    owner = next((each for each in _MRO_OF(cls) if "__getattribute__" in _DICT_OF(each)), object)
+    found = _DICT_OF(owner).get("__getattribute__", _OBJECT_GETATTRIBUTE)
+    # Python's and Sage's own (`dict`'s, `Element`'s) look the hooks up as
+    # `object`'s does, and a wrapper would count as caller code's where copy
+    # judges whose `__getattribute__` answers (review of 30d17e7)
+    if not _spared(owner):
+        def __getattribute__(self: Any, name: str, _found: Any = found) -> Any:
+            if name in INTERFACE_HOOKS:
+                raise SecurityViolation(_HOOK_REFUSAL.format(name=name))
+            return _found(self, name)
+
+        wanted["__getattribute__"] = __getattribute__
+    try:
+        for name, refusal in wanted.items():
+            type.__setattr__(cls, name, refusal)
+    except (AttributeError, TypeError):
+        pass  # judged below, by what the class holds
+    # and searched first: a metaclass's `mro()` can put another class ahead
+    # of the class itself, whose hooks lookup then finds (review of 0e4b1d4)
+    if _MRO_OF(cls)[0] is not cls or any(
+        _DICT_OF(cls).get(name) is not refusal for name, refusal in wanted.items()
+    ):
+        raise SecurityViolation(
+            "A class whose metaclass decides its interface hooks or the order they are "
+            "looked up in is not offered: SageMath "
+            "asks an object for them when it writes it into another interpreter's source"
+        )
+
+
+_RECORDED: list[bool] = []
+
+
+def _record_unbound_classes() -> None:
+    """Record the mutable classes no module binds that are alive now, before
+    caller code first runs: none of them is caller code's. Once: a reset
+    builds the namespace again while classes caller code made are still
+    alive (the boundary's verdicts keep them), and no class of caller code's
+    namespace (`__main__`) counts in any case (review of e2d9ad7)."""
+    if _RECORDED:
+        return
+    _RECORDED.append(True)
+    pending: list[type] = [object]
+    seen: set[int] = set()
+    while pending:
+        sub: type
+        for sub in type.__subclasses__(pending.pop()):
+            if id(sub) not in seen:
+                seen.add(id(sub))
+                pending.append(sub)
+                if not (_FLAGS_OF(sub) & _IMMUTABLE_TYPE or _bound_where_it_says(sub)
+                        or _built_by_sage(sub) or _module_of(sub) == "__main__"):
+                    _PREEXISTING[id(sub)] = sub
+
+
+def _plainly_its_own(cls: type) -> bool:
+    """Does *cls* hold nothing but what its creation puts there and functions
+    compiled, under its own qualified name, from a file caller code cannot
+    name? So is a class a Sage function defines when called
+    (`function_factory`'s `NewSymbolicFunction`, which no module binds): its
+    behaviour is Sage's code. A data entry, a callable of another kind
+    (`functools.partial`, a bound method of a string) or a function of
+    another class or of caller code is not (review of #381)."""
+    qualname = _QUALNAME_OF(cls)
+    for key, value in list(_DICT_OF(cls).items()):
+        if key in _CLASS_METADATA or (key in _FACTORY_ATTACHED and callable(value)):
+            continue
+        functions = list(_functions_of(value))
+        if not functions or not all(
+            function.__code__.co_qualname == f"{qualname}.{function.__code__.co_name}"
+            and function.__code__.co_filename not in CALLER_FILENAMES
+            for function in functions
+        ):
+            return False
+    return True
+
+
+def _spared(cls: type) -> bool:
+    """Is *cls*, judged alone, certainly not caller code's?"""
+    return bool(
+        _FLAGS_OF(cls) & _IMMUTABLE_TYPE
+        or (_module_of(cls) != "__main__" and _bound_where_it_says(cls))
+        or _built_by_sage(cls)
+        or _PREEXISTING.get(id(cls)) is cls
+        or (_module_of(cls) != "__main__" and _plainly_its_own(cls))
+    )
+
+
+def certainly_theirs(cls: type) -> bool:
+    """Public: is *cls*, judged alone, certainly Python's or Sage's, never
+    caller code's (by any route, a `__module__` from a `type()` dict
+    included)?"""
+    return _spared(cls)
+
+
+def refuse_hooks_if_made_here(value: object) -> None:
+    """`refuse_interface_hooks` for a class that is not certainly Python's or
+    Sage's, once: one in whose MRO a class is caller code's by any route, a
+    `__module__` taken from a `type()` dict included (review of #381)."""
+    if not issubclass(type(value), type):
+        return
+    cls: Any = value
+    if _HOOKS_JUDGED.get(id(cls)) is cls:
+        return
+    # a metaclass decides lookups on its classes, not on their objects, which
+    # are what SageMath asks
+    if not issubclass(cls, type) and not all(_spared(each) for each in _MRO_OF(cls)):
+        refuse_interface_hooks(cls)
+    _HOOKS_JUDGED[id(cls)] = cls
+
+
 def _planted(held: object) -> bool:
     """Is *held* caller code's object, or a plain container holding one at any
     depth (review of #376: a list's text is its items' text)?"""
     pending: list[Any] = [held]
     seen: set[int] = set()
     while pending:
-        current = pending.pop()
+        # a `super()` proxy is judged by the object behind it: Sage asks it
+        # for hooks past the class's own (review of 30d17e7)
+        current = behind_super(pending.pop())
         if id(current) in seen:
             continue
         seen.add(id(current))
@@ -645,8 +822,40 @@ def _expression_arguments(args: tuple[Any, ...], kwds: dict[str, Any]) -> None:
                 check_text("An argument", item, NUMBER)
 
 
-_Rule = Callable[[tuple[Any, ...], dict[str, Any]], None]
+# What a name `rename()` gives an object may hold: an object whose
+# interpreter text is its printed form writes the name into GAP, Maxima, gp or
+# Singular as it is (item 132). Letters, digits, spaces and the signs a
+# mathematical name uses, nothing that ends a statement, opens a string or
+# reaches Lisp; and not a comment's opener or end (`/*` in Maxima, gp and
+# Singular, `//` in Singular: review of 30d17e7).
+_NAME = re.compile(r"[\w .,()\[\]{}+\-*/^<>=|]*")
+_NAME_COMMENTS = ("//", "/*", "*/")
+
+
+def _rename(args: tuple[Any, ...], kwds: dict[str, Any]) -> _Settled:
+    # rename(x=None): the name, or None to reset it
+    name = _argument(args, kwds, 0, "x")
+    if name is None:
+        return None
+    _refuse_caller_objects("A name", name)
+    # the text once, as a plain str, and that text is what Sage stores: an
+    # object's text can change between two readings (review of #381)
+    text = str.__str__(name if type(name) is str else str(name))
+    if not _NAME.fullmatch(text) or any(mark in text for mark in _NAME_COMMENTS):
+        raise SecurityViolation(
+            f"A name written as {text[:40]!r} is not offered: SageMath writes an object's "
+            "name into the source other interpreters run, so it holds letters, digits, "
+            "spaces and . , ( ) [ ] { } + - * / < > = | or a caret only, and no // /* or */"
+        )
+    return (text,), {}
+
+
+# A rule's own copy of the arguments, which the method is then given, or None
+# to give it the arguments as they came.
+_Settled = tuple[tuple[Any, ...], dict[str, Any]] | None
+_Rule = Callable[[tuple[Any, ...], dict[str, Any]], _Settled]
 _METHOD_RULES: dict[tuple[str, str], dict[str, _Rule]] = {
+    ("sage.structure.sage_object", "SageObject"): {"rename": _rename},
     ("sage.lfunctions.dokchitser", "Dokchitser"): {
         "init_coeffs": _dokchitser_coefficients,
         "set_coeff_growth": _dokchitser_growth,
@@ -684,9 +893,15 @@ def behind_super(value: Any) -> Any:
     bound to, or its class. `super(E, e).factor` was Sage's own method, past
     the rules looked up by `type(super(...))` (review of #373)."""
     if isinstance(value, super):
-        proxy: Any = value  # typeshed's `super` declares neither attribute
-        return proxy.__thisclass__ if proxy.__self__ is None else proxy.__self__
+        # through `super`'s own descriptors: a subclass of caller code's can
+        # answer `__self__` as it likes (review of 30d17e7)
+        bound = _SUPER_SELF(value)
+        return _SUPER_THISCLASS(value) if bound is None else bound
     return value
+
+
+_SUPER_SELF = super.__dict__["__self__"].__get__
+_SUPER_THISCLASS = super.__dict__["__thisclass__"].__get__
 
 
 def guard_method(value: Any, name: str, method: Any) -> Any:
@@ -723,7 +938,10 @@ def refuse_private(value: Any, name: str) -> None:
 
 def _checked(method: Any, rule: _Rule, unbound: bool) -> Callable[..., Any]:
     def guarded(*args: Any, **kwds: Any) -> Any:
-        rule(_bound(args, unbound), kwds)
+        settled = rule(_bound(args, unbound), kwds)
+        if settled is not None:
+            given, kwds = settled
+            args = (*args[:1], *given) if unbound else given
         return method(*args, **kwds)
 
     return guarded
@@ -906,6 +1124,56 @@ def _dokchitser_gp(original: Callable[..., Any]) -> Callable[..., Any]:
     return gp
 
 
+def _vectorspace_ring(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`normalize_args_vectorspace`, which `GL`, `SL`, `Sp`, `GO` and `GU`
+    take their ring from: `GL` formats `ring._gap_init_()` into the GAP
+    command it runs, so the ring must not be caller code's (item 132)."""
+
+    def normalize_args_vectorspace(*args: Any, **kwds: Any) -> Any:
+        degree, ring = original(*args, **kwds)
+        _refuse_caller_objects("A matrix group's ring", ring)
+        # one of Sage's rings, not any object of Sage's: a graph's or a
+        # word's GAP text is its printed form, which a name or letters given
+        # to it choose (review of e2d9ad7)
+        rings = getattr(sys.modules.get("sage.categories.rings"), "Rings", None)
+        if rings is None or ring not in rings():
+            raise SecurityViolation(
+                f"A matrix group's ring must be a SageMath ring, not {type(ring).__name__}: "
+                "SageMath writes it into the GAP command it runs"
+            )
+        return degree, ring
+
+    return normalize_args_vectorspace
+
+
+def _declared_variable(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`GenericDeclaration.__init__`: `assume(x, 'integer')` writes
+    `x._maxima_init_()` into Maxima's `declare` (item 132)."""
+
+    def __init__(self: Any, var: Any, assumption: Any) -> None:
+        _refuse_caller_objects("An assumption's variable", var)
+        # a symbolic expression, whose Maxima text the guarded converter
+        # writes, not any object of Sage's that prints what it was given
+        # (review of e2d9ad7)
+        expression = getattr(sys.modules.get("sage.symbolic.expression"), "Expression", None)
+        if expression is None or type(var) is not expression:
+            raise SecurityViolation(
+                f"An assumption's variable must be a symbolic variable, not "
+                f"{type(var).__name__}: SageMath writes it into Maxima's declare"
+            )
+        # and the feature a plain string, which `declare(%s, %s)` writes as
+        # it is: a subclass's `__eq__` passes Sage's check of the name and its
+        # `__str__` chooses the text (review of 0e4b1d4)
+        if type(assumption) is not str:
+            raise SecurityViolation(
+                "An assumption's feature must be a string such as 'integer': SageMath "
+                "writes it into Maxima's declare"
+            )
+        original(self, var, assumption)
+
+    return __init__
+
+
 def _option_value(original: Callable[..., Any]) -> Callable[..., Any]:
     """`GlobalOptions.__setitem__`, which `options.name = v` and
     `options(name=v)` both reach: Sage checks a value's kind (`isinstance(v,
@@ -945,6 +1213,9 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
     ("sage.lfunctions.dokchitser", "Dokchitser", "init_coeffs", _dokchitser_limits),
     ("sage.lfunctions.dokchitser", "Dokchitser", "gp", _dokchitser_gp),
     ("sage.structure.global_options", "GlobalOptions", "__setitem__", _option_value),
+    ("sage.symbolic.assumptions", "GenericDeclaration", "__init__", _declared_variable),
+    *(("sage.groups.matrix_gps." + module, "", "normalize_args_vectorspace", _vectorspace_ring)
+      for module in ("named_group", "linear", "symplectic", "orthogonal", "unitary")),
 )
 
 
@@ -952,6 +1223,7 @@ def install(ns: dict[str, Any]) -> None:
     """Guard the namespace's functions, `sage.all`'s and Sage's methods.
     Again, on a reset."""
     _guard_dynamic_classes()
+    _record_unbound_classes()
     guard_namespace(ns)
     try:
         import sage.all

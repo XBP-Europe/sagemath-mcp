@@ -1925,14 +1925,14 @@ _PASTED_ARGUMENTS = {
     # its text hooks, its attributes, merged in, or planted by a method
     "a = QQbar(2); a._repr_ = lambda: '2'": "on an object of AlgebraicNumber is not offered",
     "a = QQbar(2); a._maxima_init_ = lambda: '2'":
-        "on an object of AlgebraicNumber is not offered",
+        "SageMath asks an object for it",  # an interface hook, since item 132
     "a = AA(2); a.note = 1": "on an object of AlgebraicReal is not offered",
     "class O:\n    pass\no = O(); o._repr_ = lambda: '2'\na = QQbar(2); sage_wraps(o)(a)":
         "sage_wraps decorates a function of your own",
     "class Z(str):\n    pass\nclass Y(str):\n    def __str__(self):\n        return Z('2')\n"
     "a = QQbar(2); a.rename(Y('2'))\n"
     "y = function('y')(x); desolve(diff(y, x) == y, y, ics=[0, a])":
-        "holds an object made here",
+        "A name is not offered",  # refused at rename() since item 132
     # the last review of #375: a value asked about itself (its truthiness, its
     # `==`, its metaclass's `==`) answers as it likes, here and again in Sage;
     # and a copy's slot state can set `__class__`
@@ -1946,6 +1946,42 @@ _PASTED_ARGUMENTS = {
     "sin(2*x).expand_trig(full=T())": "expand_trig's options are True or False",
     "M = type('M', (type,), {'__eq__': lambda a, b: True, '__hash__': lambda a: int(1)})\n"
     "EllipticCurve('11a').simon_two_descent(lim1=M('X', (), {})())": "must be a whole number",
+    # item 132: an object of a class defined here asked for another
+    # interpreter's source (a matrix group's ring, an assumption's variable),
+    # the hooks of any class caller code makes, and a name that ends a statement
+    "class H:\n    def _gap_init_(self):\n        return 'Integers'\nGL(2, H())":
+        "A matrix group's ring is not offered",
+    "class H:\n    def _maxima_init_(self):\n        return 'x'\nassume(H(), 'integer')":
+        "An assumption's variable is not offered",
+    "class H:\n    pass\nH()._gap_init_()": "not written into another interpreter",
+    "class H:\n    pass\nh = H(); h._gap_init_ = lambda: 'x'": "SageMath asks an object for it",
+    "R = QQ['t']; R.rename('a;b')": "holds letters, digits",
+    "R = QQ['t']; R.rename('A /* B')": "holds letters, digits",  # review of 30d17e7
+    # review of #381: the mark the refusal left, held by a class body; a
+    # `__module__` a `type()` dict or a metaclass chose; a class made inside
+    # `map` and unpacked, never held itself
+    "class H:\n    _sagemcp_hooks_refused = 1\n    def _gap_init_(self):\n"
+    "        return 'x'\nH()._gap_init_()": "not written into another interpreter",
+    "T = type('H', (), {'__module__': 'sage.rings.ring', '_gap_init_': lambda self: 'x'})\n"
+    "T()._gap_init_()": "not written into another interpreter",
+    "class H(metaclass=lambda n, b, d: type(n, b, {**d, '__module__': 'sage.x'})):\n"
+    "    def _gap_init_(self):\n        return 'x'\nH()._gap_init_()":
+        "not written into another interpreter",
+    "T, = map(type, ['T'], [()], [{'_gap_init_': lambda s: 'x'}])\nT()._gap_init_()":
+        "not written into another interpreter",
+    # review of 30d17e7: the ring behind a `super()` proxy
+    "class H:\n    pass\nh = H()\nGL(2, super(H, h))": "A matrix group's ring is not offered",
+    # review of e2d9ad7: an object of Sage's that prints what it was given
+    # (a graph's name, a word's letters), and the hook the expression
+    # converter asks first
+    "GL(2, Graph(name='Integers', immutable=True))": "must be a SageMath ring",
+    "assume(Word('x'), 'integer')": "must be a symbolic variable",
+    # review of 0e4b1d4: the feature's text, and the order hooks are looked up in
+    "class S(str):\n    pass\nassume(x, S('integer'))": "feature must be a string",
+    "class A:\n    pass\nM = type('M', (type,), {'mro': lambda c: (A, c, object)})\n"
+    "class H(metaclass=M):\n    pass": "the order they are looked up in",
+    "class F:\n    def _maxima_init_evaled_(self):\n        return 'x'\n"
+    "F()._maxima_init_evaled_()": "not written into another interpreter",
     "L = ModularForms(1, 12).0.symsquare_lseries()\nclass C(type(L)):\n"
     "    def __reduce__(self):\n        return (C, (1, [0], 1, 1), "
     "({'_Dokchitser__init': ('1', 1, None, '1', 0, 40)}, {'__class__': type(L)}))\n"
@@ -1962,7 +1998,9 @@ _PASTED_ARGUMENTS = {
     # the review of 76f9734: `function()`'s class is Sage's though no module
     # binds it; a ring's private slot; an option's value; Sage's list
     # subclass; a copy state of a tuple subclass
-    "f = function('f'); f._maxima_init_ = lambda: 'f'": "NewSymbolicFunction is not offered",
+    "f = function('f'); f._maxima_init_ = lambda: 'f'":
+        "SageMath asks an object for it",  # an interface hook, since item 132
+    "f = function('f'); f.note = 1": "NewSymbolicFunction is not offered",
     "R.<v> = QQ[]; R._names = ('w',)": "on an object of",
     "class S(str):\n    pass\nTableaux.options(convention=S('French'))":
         "An option's value is not offered",
@@ -2146,6 +2184,31 @@ async def test_arguments_written_as_source_still_work():
         # attributes (review of a8ed7b6)
         "class Model:\n    solver = solve\n    def __init__(self, eqs):\n"
         "        self.eqs = eqs\nModel([x == 1]).eqs": "[x == 1]",
+        # a matrix group over a ring of Sage's, an assumption, a name, and a
+        # class of yours that prints itself (item 132)
+        "(GL(2, 3).order(), GL(2, GF(4)).order())": "(48, 180)",
+        "assume(x, 'integer'); a = assumptions(); forget(); a": "[x is integer]",
+        "R = QQ['t']; R.rename('Ring A'); str(R)": "'Ring A'",
+        # the name Sage stores is the text checked, read once (review of #381)
+        "class H:\n    n = 0\n    def __repr__(self):\n        self.n += 1\n"
+        "        return 'x' if self.n == 1 else 'a;b'\n"
+        "R = QQ['t']; R.rename(Word([H()])); str(R)": "'x'",
+        # function()'s class and its evaluation callbacks are Sage's
+        "g = function('g', eval_func=lambda self, z: None)\nstr(integrate(g(x), x))":
+            "'integrate(g(x), x)'",
+        # a class of yours on one of Python's copies with its own state, and a
+        # name with the signs a ring's name uses (review of 30d17e7)
+        "class D(dict):\n    pass\nd = D(a=1); d.tag = 2; e = deepcopy(d)\n(dict(e), e.tag)":
+            "({'a': 1}, 2)",
+        "R = QQ['t']; R.rename('Z/5Z [x] (order 6)'); str(R)": "'Z/5Z [x] (order 6)'",
+        # the groups GL's normalisation serves, both kinds of assumption, and
+        # the hooks of Sage's own functions (review of e2d9ad7)
+        "(SL(2, GF(4)).order(), Sp(4, 3).order())": "(60, 51840)",
+        "assume(x, 'integer'); assume(x > 0); a = assumptions(); forget(); a":
+            "[x is integer, x > 0]",
+        "str(integrate(polylog(2, x), x))": "'x*dilog(x) + (x - 1)*log(-x + 1) - x'",
+        "class P:\n    def __init__(self, v):\n        self.v = v\n"
+        "    def __repr__(self):\n        return 'P(%s)' % self.v\nrepr(P(3))": "'P(3)'",
         # the state a deep copy applies is its own deep copy of the state, made
         # by the state's `__deepcopy__` after the object is built (review of
         # bd25b3d): nothing caller code kept became a Dokchitser

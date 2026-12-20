@@ -1062,7 +1062,10 @@ number); your own objects and functions take attributes, and Sage's option objec
 (`Partitions.options.display = 'exp'`) and numpy's own setters (`a.shape = ...`) take
 values as before. `copy()` applies an object's state only to an object of its own
 class, and `function()` takes no `print_func`, since an expression's printed text is
-written into Maxima and GAP source. See REVIEW_ACTIONS.md items 129 to 131.
+written into Maxima and GAP source. A class you define cannot supply its own interpreter text (`_gap_init_`,
+`_maxima_init_` and the like), the ring of `GL(n, R)` and the variable of `assume` are
+SageMath objects, and a name given with `rename()` holds no `;`, `$`, quote, backslash,
+`#`, `?`, backtick or line break. See REVIEW_ACTIONS.md items 129 to 132.
 
 **The worker does not inherit the server's environment.** It is started with the
 variables that run Python and Sage --- `PATH`, `HOME`, locale, temporary

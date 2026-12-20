@@ -41,7 +41,8 @@ def test_the_lists_hold_plain_names_once() -> None:
     # and the probe answers false, so LoadPackage skips rather than fails
     # (third and fourth reviews of #370)
     guarded = interpreters.GAP_GUARDED
-    assert {name: kind for name, kind in guarded.items() if kind not in ("probe", "fid")} == {
+    assert {name: kind for name, kind in guarded.items()
+            if kind not in ("probe", "resolve", "fid")} == {
         "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
         "IS_LOADABLE_DYN": "absent", "LoadKernelExtension": "absent",
         "READ_GAP_ROOT": "relative",
@@ -49,7 +50,9 @@ def test_the_lists_hold_plain_names_once() -> None:
     # what tells whether a path exists, and what works on GAP's standard
     # streams by file id, the worker's protocol (follow-up to #370)
     assert {name for name, kind in guarded.items() if kind == "probe"} == {
-        "IS_DIR", "IsExistingFile", "IsReadableFile", "IsWritableFile", "IsExecutableFile"}
+        "IS_DIR", "IsExistingFile", "IsReadableFile", "IsWritableFile", "IsExecutableFile",
+        "IsDirectoryPathString"}
+    assert {name for name, kind in guarded.items() if kind == "resolve"} == {"GAP_realpath"}
     assert {name for name, kind in guarded.items() if kind == "fid"} == {
         "READ_LINE_FILE", "READ_BYTE_FILE", "READ_ALL_FILE", "READ_STRING_FILE",
         "WRITE_BYTE_FILE", "CLOSE_FILE", "SEEK_POSITION_FILE", "POSITION_FILE",
@@ -95,6 +98,10 @@ def test_the_gap_program_names_its_refusals() -> None:
                    "IsInt("):
         assert helper not in body
     assert "arg[1] >= 4" in body  # GAP's standard streams are ids 0 to 3
+    # and no operation is taken as a helper either, which a method could
+    # redirect: a primitive is called directly (review of #380)
+    assert ":= CallFuncList" not in program.split("guard := function", 1)[0]
+    assert "call(" not in body and "original(arg[1], arg[2])" in body
     # and only kernel functions and filters, which no method can redirect
     # (review of #373)
     head = program.split("guard := function", 1)[0]

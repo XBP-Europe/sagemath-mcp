@@ -2434,6 +2434,17 @@ out["gap_file_by_id"] = gap_attempt(
 out["gap_is_dir_outside"] = gap_attempt('IS_DIR("/etc")')
 out["gap_exists_outside"] = gap_attempt('IsExistingFile("/etc/hostname")')
 out["gap_exists_inside"] = gap_attempt('IsExistingFile(Filename(DirectoriesLibrary(), "init.g"))')
+out["gap_dir_path_outside"] = gap_attempt('IsDirectoryPath("/etc")')
+out["gap_realpath_outside"] = gap_attempt('GAP_realpath("/etc")')
+out["gap_realpath_inside"] = gap_attempt(
+    'IsString(GAP_realpath(Filename(DirectoriesLibrary(), "init.g")))')
+# a method on CallFuncList is handed nothing: a guard calls its primitive
+# directly (review of #380)
+out["gap_call_func_list"] = gap_attempt(
+    'InstallOtherMethod(CallFuncList, [IsFunction, IsList], SUM_FLAGS, function(f, a) '
+    'sagemcp_kept := f; return CALL_FUNC_LIST(f, a); end); '
+    'IS_END_OF_FILE(INPUT_TEXT_FILE(Filename(DirectoriesLibrary(), "init.g"))); '
+    'IsBoundGlobal("sagemcp_kept")')
 # Code that runs while a vetted package loads (as a caller's function could)
 # gets no Lisp and no other package: trust follows the file being read.
 ecl_eval("(setf maxima::*sagemcp-loading* t)")
@@ -2651,6 +2662,10 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert out["gap_is_dir_outside"] == "ran: false"
     assert out["gap_exists_outside"] == "ran: false"
     assert out["gap_exists_inside"] == "ran: true"
+    assert out["gap_dir_path_outside"] == "ran: false"
+    assert out["gap_realpath_outside"] == "ran: fail"
+    assert out["gap_realpath_inside"] == "ran: true"
+    assert out["gap_call_func_list"] == "ran: false", out["gap_call_func_list"]
     # final review of #370
     assert out["kernel_extension_entry"] == "ran: true"
     assert out["user_root_read"] == "ran: false" and out["user_root_ran"] == "false"

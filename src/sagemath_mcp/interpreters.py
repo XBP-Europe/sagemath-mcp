@@ -152,11 +152,13 @@ GAP_REFUSED: tuple[str, ...] = (
 # GAP's user root (`~/.gap`) is not among the roots, for any kind: Sage names
 # it whether or not it exists, and it may lie where the worker can write.
 # A "probe" (whether a path exists, is a directory, is readable) answers false
-# outside those roots, so GAP text learns nothing of the rest of the machine,
+# outside those roots, and a "resolve" (`GAP_realpath`) fail, as for a path
+# that does not exist, so GAP text learns nothing of the rest of the machine,
 # and GAP's library, which probes its own, works as before. A "fid" works on
 # a file GAP opened, never on GAP's standard streams (ids 0 to 3; a file gets
-# 4 or more), which in the worker are its stdin and stdout, the protocol with
-# the server (follow-up to #370).
+# 4 or more): in the worker id 0 is its standard input, where the server's
+# requests arrive, and 1 to 3 its standard error (the worker writes its replies
+# through a descriptor of its own) (follow-up to #370).
 GAP_GUARDED: dict[str, str] = {
     "INPUT_TEXT_FILE": "path", "READ": "path", "READ_AS_FUNC": "path", "LIST_DIR": "path",
     # the library's entry, which loads a package's module without asking the
@@ -164,7 +166,8 @@ GAP_GUARDED: dict[str, str] = {
     "IS_LOADABLE_DYN": "absent", "LoadKernelExtension": "absent",
     "READ_GAP_ROOT": "relative",
     "IS_DIR": "probe", "IsExistingFile": "probe", "IsReadableFile": "probe",
-    "IsWritableFile": "probe", "IsExecutableFile": "probe",
+    "IsWritableFile": "probe", "IsExecutableFile": "probe", "IsDirectoryPathString": "probe",
+    "GAP_realpath": "resolve",
     "READ_LINE_FILE": "fid", "READ_BYTE_FILE": "fid", "READ_ALL_FILE": "fid",
     "READ_STRING_FILE": "fid", "WRITE_BYTE_FILE": "fid", "CLOSE_FILE": "fid",
     "SEEK_POSITION_FILE": "fid", "POSITION_FILE": "fid", "IS_END_OF_FILE": "fid",
@@ -312,14 +315,14 @@ _MAXIMA_PROGRAM = r"""
 # function that raises, named so a test can see it without calling it.
 _GAP_PROGRAM = r"""function(names, guarded, extra)
   local refused, name, roots, user, inside, relative, starts, joined, guard, original, error,
-        is_string, is_stream, readable, raw_read, position, length, append, call, is_int;
+        is_string, is_stream, readable, raw_read, position, length, append, is_int;
   # Taken now, and only kernel functions and type filters: GAP text may rebind
   # a global a guard would look up when it runs, or install a method on an
   # operation it would call (a CallFuncList that kept the primitive it was
   # handed, an Error that did nothing, a PositionSublist that found no "..").
   error := Error; is_string := IsString; is_stream := IsInputStream;
   readable := IsReadableFile; raw_read := READ; position := POSITION_SUBSTRING;
-  length := LEN_LIST; append := APPEND_LIST_INTR; call := CallFuncList; is_int := IsInt;
+  length := LEN_LIST; append := APPEND_LIST_INTR; is_int := IsInt;
   starts := function(text, prefix)
     return length(prefix) <= length(text) and text{[1..length(prefix)]} = prefix;
   end;
@@ -353,10 +356,11 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
            and not starts(path, "/") and not starts(path, "~");
   end;
   guard := function(n, original, kind)
-    local guarded_call, absent, is_relative, is_probe, is_fid;
+    local guarded_call, absent, is_relative, is_probe, is_resolve, is_fid;
     absent := kind = "absent";
     is_relative := kind = "relative";
     is_probe := kind = "probe";
+    is_resolve := kind = "resolve";
     is_fid := kind = "fid";
     guarded_call := function(arg)
       local root, path, found;
@@ -364,20 +368,28 @@ _GAP_PROGRAM = r"""function(names, guarded, extra)
         return false;
       fi;
       if is_fid then
-        # a file GAP opened, never one of its standard streams: in the
-        # worker they are the protocol with the server
+        # a file GAP opened, never one of its standard streams (in the worker,
+        # the server's requests and its standard error); called directly, by
+        # arity, as `CallFuncList` is an operation GAP text can install a
+        # method on, which would be handed the primitive (review of #380)
         if length(arg) >= 1 and is_int(arg[1]) and arg[1] >= @FIRST_FILE@ then
-          return call(original, arg);
+          if length(arg) = 1 then
+            return original(arg[1]);
+          elif length(arg) = 2 then
+            return original(arg[1], arg[2]);
+          fi;
         fi;
-        return error(n, " is not offered on GAP's standard streams, the worker's protocol");
+        return error(n, " is not offered on GAP's standard streams, the worker's own");
       fi;
       if length(arg) = 1 then
         path := arg[1];
-        if is_probe then
+        if is_probe or is_resolve then
           if inside(path) then
             return original(path);
+          elif is_probe then
+            return false;
           fi;
-          return false;
+          return fail;
         elif is_relative then
           if relative(path) then
             # read from the first of GAP's roots that has it, as the kernel

@@ -8220,22 +8220,28 @@ fingerprint is unchanged.
 Two more of GAP's kernel primitives reached past these guards, found while
 listing what stayed open before 0.16.0 (2026-12-20). GAP works on a file it
 opened by a number, and its standard streams are numbers 0 to 3 (a file it
-opens gets 4 or more): in the worker they are its standard input and output,
-the protocol with the server, so `WRITE_BYTE_FILE(1, ...)` wrote into the
-replies and `READ_LINE_FILE(0)` read the next request, and `FD_OF_FILE(1)`
-named the descriptor. And `IS_DIR`, `IsExistingFile` and the other
-`Is...File` probes answered for any path on the machine (Landlock governs
+opens gets 4 or more): in the worker number 0 is its standard input, where
+the server's requests arrive, so `READ_LINE_FILE(0)` read the next request,
+and 1 to 3 are its standard error (the worker writes its replies through a
+descriptor of its own, which GAP has no number for). And `IS_DIR`,
+`IsExistingFile`, the other `Is...File` probes, `IsDirectoryPathString` and
+`GAP_realpath` answered for any path on the machine (Landlock governs
 opening a file, not asking about one). Shown on main: `FD_OF_FILE(1)` gave
-1 and `IS_DIR("/etc")` and `IsExistingFile("/etc/hostname")` gave true.
+1 and `IS_DIR("/etc")`, `IsExistingFile("/etc/hostname")` and
+`IsDirectoryPathString("/etc")` gave true.
 
 The ten primitives that work by number (`READ_LINE_FILE`, `READ_BYTE_FILE`,
 `READ_ALL_FILE`, `READ_STRING_FILE`, `WRITE_BYTE_FILE`, `CLOSE_FILE`,
 `SEEK_POSITION_FILE`, `POSITION_FILE`, `IS_END_OF_FILE`, `FD_OF_FILE`) now
-refuse GAP's standard streams and work on its files as before, and the five
-probes answer false outside GAP's roots and Sage's GAP files, as the read
-guards already judge a path; GAP's library, which probes its own roots,
-works as before. The confinement probe checks each stream refused before it
-is touched, a library file read by number, and both probes.
+refuse GAP's standard streams and work on its files as before, calling the
+primitive directly by its arity (the first version called it through
+`CallFuncList`, an operation GAP text could install a method on to be handed
+the primitive: review of #380); the six probes answer false outside GAP's
+roots and Sage's GAP files, as the read guards already judge a path, and
+`GAP_realpath` fail; GAP's library, which probes its own roots, works as
+before. The confinement probe checks each stream refused before it is
+touched, a library file read by number, a method on `CallFuncList` handed
+nothing, and every probe.
 
 ### Status
 

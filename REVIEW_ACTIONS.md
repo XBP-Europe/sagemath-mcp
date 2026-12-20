@@ -8215,9 +8215,49 @@ and `PSL(2, 13)`'s Hurwitz-curve module (which reads Sage's GAP files) still
 give their answers. The full integration suite passes and the corpus
 fingerprint is unchanged.
 
+### GAP's standard streams and its path probes
+
+Two more of GAP's kernel primitives reached past these guards, found while
+listing what stayed open before 0.16.0 (2026-12-20). GAP works on a file it
+opened by a number, and its standard streams are numbers 0 to 3 (a file it
+opens gets 4 or more): in the worker number 0 is its standard input, where
+the server's requests arrive, so `READ_LINE_FILE(0)` read the next request,
+and 1 to 3 are its standard error (the worker writes its replies through a
+descriptor of its own, which GAP has no number for). And `IS_DIR`,
+`IsExistingFile`, the other `Is...File` probes, `IsDirectoryPathString` and
+`GAP_realpath` answered for any path on the machine (Landlock governs
+opening a file, not asking about one). Shown on main: `FD_OF_FILE(1)` gave
+1 and `IS_DIR("/etc")`, `IsExistingFile("/etc/hostname")` and
+`IsDirectoryPathString("/etc")` gave true.
+
+The ten primitives that work by number (`READ_LINE_FILE`, `READ_BYTE_FILE`,
+`READ_ALL_FILE`, `READ_STRING_FILE`, `WRITE_BYTE_FILE`, `CLOSE_FILE`,
+`SEEK_POSITION_FILE`, `POSITION_FILE`, `IS_END_OF_FILE`, `FD_OF_FILE`) now
+refuse GAP's standard streams and work on its files as before, calling the
+primitive directly by its arity (the first version called it through
+`CallFuncList`, an operation GAP text can install methods on; Sage 10.10's
+GAP calls a function there without consulting them, so a method was never
+handed the primitive, but the guard no longer rests on that kernel detail:
+review of #380); the six probes answer false outside GAP's
+roots and Sage's GAP files, as the read guards already judge a path, and
+`GAP_realpath` fail; GAP's library, which probes its own roots, works as
+before. The confinement probe checks each stream refused before it is
+touched, a library file read by number, a method on `CallFuncList` handed
+nothing, and every probe.
+
+The review of #380 found two more primitives that open a name themselves,
+where `*stdin*` is id 0: `GAP_CRC` (behind `CrcFile`) returned a checksum of
+any readable file, `/etc/hostname` on main, and would have read the request
+stream to its end; `DumpWorkspace` opens a saved workspace to print it, and on
+an ordinary file made GAP panic, which ends the worker. `GAP_CRC` now takes
+the path rule (`CrcFile` of a library file works), as does `READ_NORECOVERY`,
+which older GAPs bind; `DumpWorkspace` is refused. A sweep of the kernel's
+functions found no other that opens a name: the remaining readers take a
+stream, which only `INPUT_TEXT_FILE` (guarded) or a string makes.
+
 ### Status
 
-Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18.
+Fixed 2026-12-18; third and fourth reviews of #370 fixed 2026-12-18; its last review fixed in a follow-up 2026-12-18; GAP's standard streams and path probes fixed 2026-12-20; the review of #380 fixed 2026-12-20.
 
 ## 128. The worker and the processes it starts could read, write and connect as the user — high — DONE
 

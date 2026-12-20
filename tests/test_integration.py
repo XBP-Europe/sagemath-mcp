@@ -2467,6 +2467,33 @@ out["gap_read_stream"] = gap_attempt(
     'sagemcp_read_from_a_stream = 42')
 out["gap_eval_string"] = gap_attempt('EvalString("6 * 7")')
 out["gap_user_root"] = gap_attempt('StringFile(Concatenation(GAPInfo.UserGapRoot, "/gaprc"))')
+# GAP's standard streams by file id, the worker's protocol, and what tells
+# whether a path exists (follow-up to #370); each refused before it touches
+# the stream, and a file GAP opened works as before
+out["gap_stdio_fd"] = gap_attempt("FD_OF_FILE(1)")
+out["gap_stdio_position"] = gap_attempt("POSITION_FILE(0)")
+out["gap_stdio_write"] = gap_attempt("WRITE_BYTE_FILE(1, 10)")
+out["gap_stdio_read"] = gap_attempt("READ_LINE_FILE(0)")
+out["gap_stdio_close"] = gap_attempt("CLOSE_FILE(1)")
+out["gap_file_by_id"] = gap_attempt(
+    'IS_END_OF_FILE(INPUT_TEXT_FILE(Filename(DirectoriesLibrary(), "init.g")))')
+out["gap_is_dir_outside"] = gap_attempt('IS_DIR("/etc")')
+out["gap_exists_outside"] = gap_attempt('IsExistingFile("/etc/hostname")')
+out["gap_exists_inside"] = gap_attempt('IsExistingFile(Filename(DirectoriesLibrary(), "init.g"))')
+out["gap_dir_path_outside"] = gap_attempt('IsDirectoryPath("/etc")')
+out["gap_realpath_outside"] = gap_attempt('GAP_realpath("/etc")')
+# a file's checksum, and a saved workspace's contents, by name (review of #380)
+out["gap_crc_outside"] = gap_attempt('GAP_CRC("/etc/hostname")')
+out["gap_crc_inside"] = gap_attempt('IsInt(CrcFile(Filename(DirectoriesLibrary(), "init.g")))')
+out["gap_dump_workspace"] = gap_attempt('DumpWorkspace("/etc/hostname")')
+out["gap_realpath_inside"] = gap_attempt(
+    'IsString(GAP_realpath(Filename(DirectoriesLibrary(), "init.g")))')
+# a method on CallFuncList is handed nothing: a guard calls its primitive
+# directly (review of #380)
+gap_attempt('InstallOtherMethod(CallFuncList, [IsFunction, IsList], SUM_FLAGS, '
+            'function(f, a) BindGlobal("sagemcp_kept", f); return CALL_FUNC_LIST(f, a); end)')
+gap_attempt('IS_END_OF_FILE(INPUT_TEXT_FILE(Filename(DirectoriesLibrary(), "init.g")))')
+out["gap_call_func_list"] = gap_attempt('IsBoundGlobal("sagemcp_kept")')
 # Code that runs while a vetted package loads (as a caller's function could)
 # gets no Lisp and no other package: trust follows the file being read.
 ecl_eval("(setf maxima::*sagemcp-loading* t)")
@@ -2677,6 +2704,20 @@ def test_maxima_and_gap_cannot_reach_files_programs_or_lisp():
     assert out["gap_kernel_extension"] == "ran: false"
     assert out["gap_read_stream"] == "ran: true"
     assert out["gap_eval_string"] == "ran: 42"
+    for probe in ("gap_stdio_fd", "gap_stdio_position", "gap_stdio_write", "gap_stdio_read",
+                  "gap_stdio_close"):
+        assert "standard streams" in out[probe], (probe, out[probe])
+    assert out["gap_file_by_id"] == "ran: false"
+    assert out["gap_is_dir_outside"] == "ran: false"
+    assert out["gap_exists_outside"] == "ran: false"
+    assert out["gap_exists_inside"] == "ran: true"
+    assert out["gap_dir_path_outside"] == "ran: false"
+    assert out["gap_realpath_outside"] == "ran: fail"
+    assert out["gap_realpath_inside"] == "ran: true"
+    assert "GAP_CRC is not offered" in out["gap_crc_outside"], out["gap_crc_outside"]
+    assert out["gap_crc_inside"] == "ran: true"
+    assert "DumpWorkspace is not offered" in out["gap_dump_workspace"], out["gap_dump_workspace"]
+    assert out["gap_call_func_list"] == "ran: false", out["gap_call_func_list"]
     # final review of #370
     assert out["kernel_extension_entry"] == "ran: true"
     assert out["user_root_read"] == "ran: false" and out["user_root_ran"] == "false"

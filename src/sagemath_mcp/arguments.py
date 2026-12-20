@@ -573,22 +573,32 @@ def _refuse_caller_objects(where: str, value: object) -> None:
         )
 
 
-# How many objects a check looks at inside an argument before it refuses
-# rather than looks further.
+# How many objects a check looks into inside an argument before it refuses
+# rather than looks further. Numbers and strings, which hold nothing, are not
+# counted: a coefficient list may be long (review of #383).
 _INSIDE_LIMIT = 200_000
 # What a check does not look into, reached inside an argument: modules,
-# classes, functions and code lead into all of Sage's namespaces (a class or
-# function is judged itself first), and a parent or category an element
-# points to is not part of the element's text.
+# classes and code lead into all of Sage's namespaces (a class is judged
+# itself first); a parent or category an element points to is not part of
+# the element's text; nor is Sage's coercion and caching bookkeeping, which
+# keeps what was asked of a parent, caller code's classes among it (review
+# of #383).
 _OPAQUE_TYPES: tuple[type, ...] = (
-    type, types.ModuleType, types.FunctionType, types.CodeType, types.FrameType,
-    types.TracebackType, types.BuiltinFunctionType, types.MethodDescriptorType,
-    types.WrapperDescriptorType, types.GetSetDescriptorType, types.MemberDescriptorType,
+    type, types.ModuleType, types.CodeType, types.FrameType, types.TracebackType,
+    types.MethodDescriptorType, types.WrapperDescriptorType, types.GetSetDescriptorType,
+    types.MemberDescriptorType,
 )
 _OPAQUE_SAGE = frozenset({
     ("sage.structure.parent", "Parent"), ("sage.categories.category", "Category"),
+    ("sage.structure.coerce_dict", "MonoDict"), ("sage.structure.coerce_dict", "TripleDict"),
+    ("sage.categories.map", "Map"), ("sage.categories.action", "Action"),
+    ("sage.misc.cachefunc", "CachedFunction"),
 })
-_OPAQUE_NAMES = frozenset({"cython_function_or_method", "fused_cython_function"})
+# A function is looked into through what it holds itself (its closure, its
+# defaults, the object a method is bound to), never its globals, which are
+# a module's namespace (review of #383).
+_CYTHON_FUNCTIONS = frozenset({"cython_function_or_method", "fused_cython_function"})
+_LEAF_TYPES: tuple[type, ...] = (int, float, complex, str, bytes, type(None))
 
 
 def _is_sage_class(kind: type, names: frozenset[tuple[str, str]]) -> bool:
@@ -599,9 +609,38 @@ def _is_sage_class(kind: type, names: frozenset[tuple[str, str]]) -> bool:
 
 def _opaque(value: object) -> bool:
     kind = type(value)
-    return (issubclass(kind, _OPAQUE_TYPES)
-            or (bool(_FLAGS_OF(kind) & _IMMUTABLE_TYPE) and _QUALNAME_OF(kind) in _OPAQUE_NAMES)
-            or _is_sage_class(kind, _OPAQUE_SAGE))
+    return issubclass(kind, _OPAQUE_TYPES) or _is_sage_class(kind, _OPAQUE_SAGE)
+
+
+def _leaf(value: object) -> bool:
+    """A number or string of Python's or Sage's own, which holds nothing."""
+    kind = type(value)
+    if any(kind is leaf for leaf in _LEAF_TYPES) or kind is bool:
+        return True
+    return any(getattr(sys.modules.get(module), name, None) is kind
+               for module, name in _SAGE_LEAVES)
+
+
+_SAGE_LEAVES = (("sage.rings.integer", "Integer"), ("sage.rings.rational", "Rational"),
+                ("sage.rings.real_mpfr", "RealNumber"))
+
+
+def _function_contents(function: Any) -> list[Any]:
+    """What a function holds itself: closure cells, defaults, keyword
+    defaults, and for a builtin or Cython method the object it is bound to
+    unless that is a module."""
+    held: list[Any] = []
+    for name in ("__closure__", "__defaults__"):
+        found = getattr(function, name, None)
+        if type(found) is tuple:
+            held.extend(found)
+    keywords = getattr(function, "__kwdefaults__", None)
+    if type(keywords) is dict:
+        held.extend(keywords.values())
+    bound = getattr(function, "__self__", None)
+    if bound is not None and not isinstance(bound, types.ModuleType):
+        held.append(bound)
+    return held
 
 
 def _contents(value: object) -> list[Any]:
@@ -614,6 +653,10 @@ def _contents(value: object) -> list[Any]:
     held: Any = value
     if kind is weakref.ReferenceType:
         return [held()]
+    if (kind is types.FunctionType or kind is types.BuiltinFunctionType
+            or (bool(_FLAGS_OF(kind) & _IMMUTABLE_TYPE)
+                and _QUALNAME_OF(kind) in _CYTHON_FUNCTIONS)):
+        return _function_contents(held)
     numpy = sys.modules.get("numpy")
     if numpy is not None and kind is getattr(numpy, "ndarray", None):
         return list(held.flat) if held.dtype.hasobject else []
@@ -630,17 +673,22 @@ def _held_inside(value: object) -> str | None:
     None. The value itself is looked into whatever it is (a parent passed as
     an argument), what it holds unless it is opaque (`_opaque`)."""
     pending = _contents(value)
-    seen = {id(value)}
+    # every object looked at stays alive until the walk ends: a symbolic
+    # expression's operands are made afresh, and a freed one's id would pass
+    # for a later one's (review of #383)
+    seen: dict[int, object] = {id(value): value}
+    looked = 0
     while pending:
         current = behind_super(pending.pop())
-        if id(current) in seen:
+        if id(current) in seen or _leaf(current):
             continue
-        seen.add(id(current))
-        if len(seen) > _INSIDE_LIMIT:
-            return f"it holds more than {_INSIDE_LIMIT} objects to look through"
+        seen[id(current)] = current
         if caller_made(current):
             return "it holds an object made here"
         if not _opaque(current):
+            looked += 1
+            if looked > _INSIDE_LIMIT:
+                return f"it holds more than {_INSIDE_LIMIT} objects to look through"
             pending.extend(_contents(current))
     return None
 

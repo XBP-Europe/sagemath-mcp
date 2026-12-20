@@ -9104,6 +9104,24 @@ what is left alone, and the limit. On real Sage,
 counterweights run `desolve_rk4` with a Sage rational and an expression and
 build a permutation group of 2,000 generators (checked in 0.03 s).
 
+### Review of #383
+
+Its review noted four things, each fixed. Two would have refused what is
+fine: a ring is looked into, and Sage's coercion and caching bookkeeping
+(`MonoDict`, `TripleDict`, maps, actions, cached methods' results) keeps
+what was asked of the ring, caller code's classes among it; that
+bookkeeping is no part of a ring's text and is not looked into (the case
+was not shown on real Sage: `GL(2, QQ)` still built after lookups,
+conversions and actions with classes defined here). And the limit counted
+numbers, so a coefficient list of more than 200,000 was refused; numbers and
+strings hold nothing and are no longer counted. Two let a changing text
+through: the walk remembered only ids, and a symbolic expression's operands
+are made afresh, so a freed one's id passed for a later one's; every object
+looked at now stays alive until the walk ends. And functions were not
+looked into at all: a Sage function's closure and defaults, and the object a
+builtin or Cython method is bound to, now are (never its globals, a
+module's namespace).
+
 ### Status
 
-Fixed 2026-12-20.
+Fixed 2026-12-20; the review of #383 fixed 2026-12-20.

@@ -959,7 +959,41 @@ def test_a_check_looks_inside_what_an_argument_holds(monkeypatch) -> None:
         arguments._refuse_caller_objects("An initial condition", value)
     monkeypatch.setattr(arguments, "_INSIDE_LIMIT", 3)
     with pytest.raises(SecurityViolation, match="more than 3 objects to look through"):
-        arguments._refuse_caller_objects("An initial condition", _Slotted([1, 2, 3, 4, 5]))
+        arguments._refuse_caller_objects("An initial condition", _Slotted([[1], [2], [3]]))
+    # numbers and strings hold nothing and are not counted: a long coefficient
+    # list passes (review of #383)
+    arguments._refuse_caller_objects("A coefficient", [*range(1000), 2.5, "x", None, True])
+
+
+def test_a_check_looks_into_what_a_function_holds_not_its_globals(monkeypatch) -> None:
+    """Review of #383: a Sage function's closure and defaults, and the object
+    a builtin method is bound to, hold what Sage was given; a function's
+    globals are a module's namespace, and a coercion cache or a cached
+    method's results are what was asked of a parent, not its text."""
+    _bind(monkeypatch, _Slotted, "sage.combinat.words.word_datatypes")
+    space: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("class H:\n    pass\n", "<sagecell>", "exec"), space, space)
+    h = space["H"]()
+
+    def closing() -> Any:
+        return h
+
+    def defaulting(value: Any = h) -> Any:
+        return value
+
+    def keyword(*, value: Any = h) -> Any:
+        return value
+
+    for function in (closing, defaulting, keyword, [h].copy):
+        with pytest.raises(SecurityViolation, match="it holds an object made here"):
+            arguments._refuse_caller_objects("An argument", _Slotted(function))
+    for left_alone in (len, test_a_check_looks_inside_what_an_argument_holds):
+        arguments._refuse_caller_objects("An argument", _Slotted(left_alone))
+    cache = type("MonoDict", (), {"__slots__": ("held",)})
+    _bind(monkeypatch, cache, "sage.structure.coerce_dict")
+    keeper = cache()
+    keeper.held = h
+    arguments._refuse_caller_objects("A ring", _Slotted(keeper))
 
 
 class _Swallowing:

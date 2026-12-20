@@ -9143,6 +9143,16 @@ is looked into unless it is certainly Sage's or Python's (`sin`, or the
 class `function()` defines when called), as the interface-hook refusal
 judges classes.
 
+The review of that follow-up (#387) found it had made `GL` refuse a ring
+whose large listing Sage had cached: after `GF(300007).list()`, `GL(2,
+GF(300007))` held "more than 200000 objects to look through" (shown on real
+Sage). Only an object that leads somewhere new counts toward the limit now,
+so an element whose only content is its parent, already seen, does not;
+`GL` over that field builds again. It also noted that a cached method of no
+arguments keeps a single answer, a dict among them, whose keys went
+unchecked (it is looked into whole now), and that `diff(F(x), x)`'s
+operator holds `F`, which is judged as the function now.
+
 ### Status
 
-Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20; its last review's notes followed up 2026-12-20.
+Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20; its last review's notes followed up 2026-12-20; the review of #387 fixed 2026-12-20.

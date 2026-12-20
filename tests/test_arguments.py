@@ -986,13 +986,30 @@ def test_a_check_looks_inside_what_an_argument_holds(monkeypatch) -> None:
         with pytest.raises(SecurityViolation, match="it holds an object made here"):
             arguments.check_text("An initial condition", value, arguments.NUMBER)
     # not a number array, nor a function's namespace
+    # a derivative's function, judged as the function (review of 6f7b2bf)
+    derivative = type("FDerivativeOperator", (), {"__slots__": ("f",),
+                                                  "function": lambda self: self.f})
+    _bind(monkeypatch, derivative, "sage.symbolic.operators")
+    of_mine, of_python = derivative(), derivative()
+    of_mine.f, of_python.f = h, len
+    with pytest.raises(SecurityViolation, match="it holds an object made here"):
+        arguments.check_text("An initial condition",
+                             _Wrapping(operands=[_Wrapping(1)], function=of_mine),
+                             arguments.NUMBER)
     for value in (_NumpyArray([1, 2], objects=False), _Wrapping(1),
+                  _Wrapping(operands=[_Wrapping(1)], function=of_python),
                   _Wrapping(operands=[_Wrapping(1)], function=len),  # Python's function
                   _Slotted(test_a_check_looks_inside_what_an_argument_holds)):
         arguments._refuse_caller_objects("An initial condition", value)
-    monkeypatch.setattr(arguments, "_INSIDE_LIMIT", 3)
-    with pytest.raises(SecurityViolation, match="more than 3 objects to look through"):
-        arguments._refuse_caller_objects("An initial condition", _Slotted([[1], [2], [3]]))
+    monkeypatch.setattr(arguments, "_INSIDE_LIMIT", 5)
+    with pytest.raises(SecurityViolation, match="more than 5 objects to look through"):
+        arguments._refuse_caller_objects("An initial condition",
+                                         _Slotted([[[n]] for n in range(5)]))
+    # an element whose only content is its parent, already seen, leads
+    # nowhere new and is not counted: a field's cached listing of 300,007
+    # elements refused GL over it (review of 6f7b2bf)
+    shared = _Parent(1)
+    arguments._refuse_caller_objects("A ring", [_Slotted(shared) for _ in range(50)])
     # numbers and strings hold nothing and are not counted: a long coefficient
     # list passes (review of #383)
     arguments._refuse_caller_objects("A coefficient", [*range(1000), 2.5, "x", None, True])
@@ -1046,6 +1063,18 @@ def test_a_check_looks_into_what_a_function_holds_not_its_globals(monkeypatch) -
         planted.f, planted._instance, planted.cache = len, None, kept
         with pytest.raises(SecurityViolation, match="it holds an object made here"):
             arguments._refuse_caller_objects("An argument", _Slotted(planted))
+    # a method of no arguments keeps one answer, a dict among them, whose
+    # keys are looked into too (review of 6f7b2bf)
+    single = type("CachedMethodCallerNoArgs", (cached,), {"__slots__": ()})
+    single.__module__ = "sage.misc.cachefunc"
+    monkeypatch.setitem(sys.modules, "sage.misc.cachefunc", _fake_module(
+        "c", CachedFunction=cached, CachedMethodCallerNoArgs=single))
+    answer = single()
+    answer.f, answer._instance, answer.cache = len, None, {1: 1}
+    arguments._refuse_caller_objects("An argument", _Slotted(answer))
+    answer.cache = {h: 1}
+    with pytest.raises(SecurityViolation, match="it holds an object made here"):
+        arguments._refuse_caller_objects("An argument", _Slotted(answer))
 
 
 class _Swallowing:

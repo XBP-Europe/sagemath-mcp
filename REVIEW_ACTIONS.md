@@ -9122,6 +9122,17 @@ looked into at all: a Sage function's closure and defaults, and the object a
 builtin or Cython method is bound to, now are (never its globals, a
 module's namespace).
 
+The next review found three more places a changing text could hide. A
+parent was not looked into, but an element can print through it (a
+`CombinatorialFreeModule` element through its parent's print options, which
+`print_options(prefix=...)` sets): parents are looked into now, all but the
+coercion bookkeeping and categories. A structured numpy array's records are
+`numpy.void`, whose object fields the collector does not see (on main such
+a record's text reached Maxima): an array holding objects is read as Python
+objects. And a cached function's wrapped function was hidden with its
+cache: what a cached function or method wraps and is bound to is looked
+into, its cache of earlier answers still not.
+
 ### Status
 
-Fixed 2026-12-20; the review of #383 fixed 2026-12-20.
+Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20.

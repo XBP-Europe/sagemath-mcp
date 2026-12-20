@@ -1997,6 +1997,16 @@ _PASTED_ARGUMENTS = {
     "y = function('y')(x)\n"
     "desolve_rk4(diff(y, x) - y, y, ics=[0, a.reshape(())], end_points=0.2, step=0.1)":
         "it holds an object made here",
+    # review of 7c5b334: an element printed through its parent's options, and
+    # a structured numpy array's record (it reached Maxima on main)
+    "class H:\n    pass\nF = CombinatorialFreeModule(QQ, ['a'])\nF.print_options(prefix=H())\n"
+    "y = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, F.monomial('a')], end_points=0.2, step=0.1)":
+        "it holds an object made here",
+    "class H:\n    pass\na = matrix(QQ, [[1]]).numpy().reshape(1).astype([('v', object)])\n"
+    "a[0] = (H(),)\ny = function('y')(x)\n"
+    "desolve_rk4(diff(y, x) - y, y, ics=[0, a.reshape(())], end_points=0.2, step=0.1)":
+        "it holds an object made here",
     # review of 0e4b1d4: the feature's text, and the order hooks are looked up in
     "class S(str):\n    pass\nassume(x, S('integer'))": "feature must be a string",
     "class A:\n    pass\nM = type('M', (type,), {'mro': lambda c: (A, c, object)})\n"
@@ -2232,6 +2242,11 @@ async def test_arguments_written_as_source_still_work():
         "y = function('y')(x)\ndesolve_rk4(diff(y, x) - y, y, ics=[0, sqrt(2)/sqrt(2)],"
         " end_points=0.2, step=0.1)[-1]": "[0.2, 1.2214025708506944]",
         "PermutationGroup([[(i, i + 1)] for i in range(1, 2001)]).degree()": "2001",
+        # parents are looked into: an element of a polynomial ring (an
+        # L-series' check is above)
+        "R = QQ['t']\ny = function('y')(x)\n"
+        "desolve_rk4(diff(y, x) - y, y, ics=[0, R(1)], end_points=0.2, step=0.1)[-1]":
+            "[0.2, 1.2214025708506944]",
         "class P:\n    def __init__(self, v):\n        self.v = v\n"
         "    def __repr__(self):\n        return 'P(%s)' % self.v\nrepr(P(3))": "'P(3)'",
         # the state a deep copy applies is its own deep copy of the state, made

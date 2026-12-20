@@ -912,6 +912,25 @@ class _NumpyArray:
         self.flat = items
         self.dtype = types.SimpleNamespace(hasobject=objects)
 
+    def tolist(self) -> list[Any]:
+        return [tuple(item) if isinstance(item, _Record) else item for item in self.flat]
+
+
+class _Record:
+    """A structured array's record (`numpy.void`), whose fields the
+    collector does not see."""
+
+    __slots__ = ()
+
+    def __init__(self, *fields: Any) -> None:
+        _RECORDS[id(self)] = fields
+
+    def __iter__(self) -> Any:
+        return iter(_RECORDS[id(self)])
+
+
+_RECORDS: dict[int, tuple[Any, ...]] = {}
+
 
 class _Wrapping:
     """A numeric symbolic expression wrapping a Python object, or a compound
@@ -947,14 +966,13 @@ def test_a_check_looks_inside_what_an_argument_holds(monkeypatch) -> None:
     exec(compile("class H:\n    pass\n", "<sagecell>", "exec"), space, space)
     h = space["H"]()
     for value in (_Slotted(h), _Slotted([_Slotted(h)]), _Slotted(weakref.ref(h)),
-                  _NumpyArray([1, h]), _Wrapping(h), _Wrapping(operands=[_Wrapping(1),
-                                                                         _Wrapping(h)]),
-                  _Parent(h)):  # a parent passed itself is looked into
+                  _NumpyArray([1, h]), _NumpyArray([_Record(1, h)]), _Wrapping(h),
+                  _Wrapping(operands=[_Wrapping(1), _Wrapping(h)]),
+                  _Parent(h), _Slotted(_Parent(h))):  # an element prints through its parent
         with pytest.raises(SecurityViolation, match="it holds an object made here"):
             arguments.check_text("An initial condition", value, arguments.NUMBER)
-    # what an element points to is not looked into, nor a number array, nor a
-    # function's namespace
-    for value in (_Slotted(_Parent(h)), _NumpyArray([1, 2], objects=False), _Wrapping(1),
+    # not a number array, nor a function's namespace
+    for value in (_NumpyArray([1, 2], objects=False), _Wrapping(1),
                   _Slotted(test_a_check_looks_inside_what_an_argument_holds)):
         arguments._refuse_caller_objects("An initial condition", value)
     monkeypatch.setattr(arguments, "_INSIDE_LIMIT", 3)
@@ -994,6 +1012,18 @@ def test_a_check_looks_into_what_a_function_holds_not_its_globals(monkeypatch) -
     keeper = cache()
     keeper.held = h
     arguments._refuse_caller_objects("A ring", _Slotted(keeper))
+    # a cached function through what it wraps and is bound to, not its cache
+    # (review of 7c5b334)
+    cached = type("CachedFunction", (), {"__slots__": ("f", "_instance", "cache")})
+    _bind(monkeypatch, cached, "sage.misc.cachefunc")
+    for wrapped, bound in ((closing, None), (len, _Slotted(h))):
+        caller = cached()
+        caller.f, caller._instance, caller.cache = wrapped, bound, {}
+        with pytest.raises(SecurityViolation, match="it holds an object made here"):
+            arguments._refuse_caller_objects("An argument", _Slotted(caller))
+    remembered = cached()
+    remembered.f, remembered._instance, remembered.cache = len, None, {(h,): 1}
+    arguments._refuse_caller_objects("An argument", _Slotted(remembered))
 
 
 class _Swallowing:

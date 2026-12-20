@@ -579,21 +579,26 @@ def _refuse_caller_objects(where: str, value: object) -> None:
 _INSIDE_LIMIT = 200_000
 # What a check does not look into, reached inside an argument: modules,
 # classes and code lead into all of Sage's namespaces (a class is judged
-# itself first); a parent or category an element points to is not part of
-# the element's text; nor is Sage's coercion and caching bookkeeping, which
-# keeps what was asked of a parent, caller code's classes among it (review
-# of #383).
+# itself first); a category is Sage's, built from Sage's classes; and Sage's
+# coercion bookkeeping keeps what was asked of a parent, caller code's
+# classes among it, and is no part of its text (review of #383). A parent is
+# looked into: an element can print through it (a `CombinatorialFreeModule`
+# element through the parent's print options: review of 7c5b334).
 _OPAQUE_TYPES: tuple[type, ...] = (
     type, types.ModuleType, types.CodeType, types.FrameType, types.TracebackType,
     types.MethodDescriptorType, types.WrapperDescriptorType, types.GetSetDescriptorType,
     types.MemberDescriptorType,
 )
 _OPAQUE_SAGE = frozenset({
-    ("sage.structure.parent", "Parent"), ("sage.categories.category", "Category"),
+    ("sage.categories.category", "Category"),
     ("sage.structure.coerce_dict", "MonoDict"), ("sage.structure.coerce_dict", "TripleDict"),
     ("sage.categories.map", "Map"), ("sage.categories.action", "Action"),
-    ("sage.misc.cachefunc", "CachedFunction"),
 })
+# A cached function or method is looked into through what it wraps and the
+# object it is bound to, not its cache of earlier answers (review of 7c5b334).
+_CACHED_SAGE = frozenset({("sage.misc.cachefunc", "CachedFunction")})
+# The verdict on each class reached, by id and checked by identity.
+_KINDS: dict[int, tuple[type, str]] = {}
 # A function is looked into through what it holds itself (its closure, its
 # defaults, the object a method is bound to), never its globals, which are
 # a module's namespace (review of #383).
@@ -607,9 +612,19 @@ def _is_sage_class(kind: type, names: frozenset[tuple[str, str]]) -> bool:
                for each in _MRO_OF(kind))
 
 
+def _kind(kind: type) -> str:
+    """"opaque", "cached" or "plain", for the values of class *kind*."""
+    entry = _KINDS.get(id(kind))
+    if entry is not None and entry[0] is kind:
+        return entry[1]
+    verdict = ("opaque" if issubclass(kind, _OPAQUE_TYPES) or _is_sage_class(kind, _OPAQUE_SAGE)
+               else "cached" if _is_sage_class(kind, _CACHED_SAGE) else "plain")
+    _KINDS[id(kind)] = (kind, verdict)
+    return verdict
+
+
 def _opaque(value: object) -> bool:
-    kind = type(value)
-    return issubclass(kind, _OPAQUE_TYPES) or _is_sage_class(kind, _OPAQUE_SAGE)
+    return _kind(type(value)) == "opaque"
 
 
 def _leaf(value: object) -> bool:
@@ -659,7 +674,11 @@ def _contents(value: object) -> list[Any]:
         return _function_contents(held)
     numpy = sys.modules.get("numpy")
     if numpy is not None and kind is getattr(numpy, "ndarray", None):
-        return list(held.flat) if held.dtype.hasobject else []
+        # as Python objects: a structured array's records are `numpy.void`,
+        # whose object fields the collector does not see (review of 7c5b334)
+        return [numpy.ndarray.tolist(held)] if held.dtype.hasobject else []
+    if _kind(kind) == "cached":
+        return [getattr(held, "f", None), getattr(held, "_instance", None)]
     expression = getattr(sys.modules.get("sage.symbolic.expression"), "Expression", None)
     if expression is not None and kind is expression:
         if held.is_numeric():

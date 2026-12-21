@@ -1010,6 +1010,15 @@ def test_a_check_looks_inside_what_an_argument_holds(monkeypatch) -> None:
     # elements refused GL over it (review of 6f7b2bf)
     shared = _Parent(1)
     arguments._refuse_caller_objects("A ring", [_Slotted(shared) for _ in range(50)])
+    # but every object is visited, and the walk stops at ten times the limit
+    # whatever it counts (review of #388)
+    monkeypatch.setattr(arguments, "_VISIT_LIMIT", 20)
+    with pytest.raises(SecurityViolation, match="more than 20 objects to look through"):
+        arguments._refuse_caller_objects("A ring", [_Slotted(shared) for _ in range(50)])
+
+
+def test_the_walk_visits_at_most_ten_times_what_it_counts() -> None:
+    assert arguments._VISIT_LIMIT == 10 * arguments._INSIDE_LIMIT == 2_000_000
     # numbers and strings hold nothing and are not counted: a long coefficient
     # list passes (review of #383)
     arguments._refuse_caller_objects("A coefficient", [*range(1000), 2.5, "x", None, True])

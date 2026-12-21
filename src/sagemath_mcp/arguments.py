@@ -580,6 +580,10 @@ def _refuse_caller_objects(where: str, value: object) -> None:
 # already seen (a field's cached listing of 300,007 elements refused `GL`
 # over it: review of 6f7b2bf).
 _INSIDE_LIMIT = 200_000
+# And how many objects it visits at all, numbers and strings aside: an object
+# that leads nowhere new is not counted above, but is still visited, and the
+# walk must end promptly whatever it is given (review of #388).
+_VISIT_LIMIT = 10 * _INSIDE_LIMIT
 # What a check does not look into, reached inside an argument: modules,
 # classes and code lead into all of Sage's namespaces (a class is judged
 # itself first); a category is Sage's, built from Sage's classes; and Sage's
@@ -733,6 +737,8 @@ def _held_inside(value: object) -> str | None:
         if id(current) in seen or _leaf(current):
             continue
         seen[id(current)] = current
+        if len(seen) > _VISIT_LIMIT:
+            return f"it holds more than {_VISIT_LIMIT} objects to look through"
         if caller_made(current):
             return "it holds an object made here"
         if not _opaque(current):

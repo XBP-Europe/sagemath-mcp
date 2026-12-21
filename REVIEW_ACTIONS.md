@@ -9153,6 +9153,11 @@ arguments keeps a single answer, a dict among them, whose keys went
 unchecked (it is looked into whole now), and that `diff(F(x), x)`'s
 operator holds `F`, which is judged as the function now.
 
+That review also noted that an object leading nowhere new, though not
+counted, is still visited, so the walk had no bound on what it visits. It
+stops now at ten times the limit (2,000,000 objects, numbers and strings
+aside), well above the 300,007 elements of the cached listing above.
+
 ### Status
 
-Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20; its last review's notes followed up 2026-12-20; the review of #387 fixed 2026-12-20.
+Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20; its last review's notes followed up 2026-12-20; the review of #387 fixed 2026-12-20; the visit cap its review asked for added 2026-12-21.

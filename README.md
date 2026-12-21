@@ -153,16 +153,19 @@ on the host; without a Sage of your own, use the `[passagemath]` extra above.
 **From conda-forge (Linux and macOS, next to conda-forge's Sage):**
 
 ```bash
-conda install -c conda-forge "sagemath-mcp>=0.15.0" sage
+conda install -c conda-forge "sagemath-mcp>=0.16.0" sage
 sagemath-mcp
 ```
 
 The version floor matters, and without it the solver may pick an older
-release. Releases before 0.15.0 lack critical security fixes: ordinary Sage
-objects could write files wherever they were told, start a program the caller
-named or paste caller text into `/bin/sh` (REVIEW_ACTIONS items 114, 116-121,
-123 and 124), and before 0.14.0 caller code could also use the PARI, GAP,
-Maxima and SymPy objects some offered methods return (items 112 and 113).
+release. Releases before 0.16.0 lack critical security fixes: caller code
+could choose the source Sage writes into Maxima, GAP, PARI, Singular and gp,
+Sage evaluated caller strings as Python, and Maxima and GAP could start
+programs and write files (REVIEW_ACTIONS items 125-127 and 129-131). Before
+0.15.0 ordinary Sage objects could also write files wherever they were told or
+paste caller text into `/bin/sh` (items 114, 116-121, 123 and 124), and before
+0.14.0 caller code could use the PARI, GAP, Maxima and SymPy objects some
+offered methods return (items 112 and 113).
 Releases before 0.10.1 cannot even start a worker on
 conda-forge's `sage` unless its environment is activated, which an MCP client
 does not do. That `sage` is 10.10, the release the security artifacts are

@@ -707,3 +707,39 @@ def test_a_long_answer_keeps_its_end() -> None:
     assert kept.endswith("Final answer: 5077")
     assert len(kept) < _ANSWER_KEPT_CHARS + 100
     assert _kept_answer("5077") == "5077"
+
+
+def test_a_cli_that_is_not_installed_is_reported_not_fatal(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The 0.16.0 gate stopped with a traceback when `codex` was not on PATH,
+    after Claude and Gemini had run: registering ran `codex mcp remove` first,
+    and the cleanup ran it again. A CLI that is not installed is now reported
+    as such, its cases as ERROR, and the harness goes on."""
+    from tests.cli_integration import run_extended
+
+    def missing(args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", args[0])
+
+    monkeypatch.setattr(run_extended.subprocess, "run", missing)
+    out = tmp_path / "results.json"
+    result = run_extended.main(["--cli", "codex", "--case", "ext-la-determinant",
+                                "--trace-dir", str(tmp_path / "traces"),
+                                "--json-out", str(out)])
+    assert result != 0
+    assert "codex is not installed (not on PATH)" in capsys.readouterr().out
+    saved = json.loads(out.read_text())["results"]
+    assert [(r["status"], r["detail"]) for r in saved] == [
+        ("ERROR", "codex is not installed (not on PATH)")]
+    # and without traces: reported, and the run ends normally
+    run_extended.main(["--cli", "codex", "--case", "ext-la-determinant"])
+    assert "codex is not installed (not on PATH)" in capsys.readouterr().out
+    # and in the no-server arm, which registers nothing: no ERROR rows in the
+    # baseline, the CLI is reported as having run nothing (review of #392)
+    monkeypatch.setattr(run_extended.shutil, "which", lambda name: None)
+    baseline = tmp_path / "baseline.json"
+    result = run_extended.main(["--cli", "codex", "--tools", "none",
+                                "--case", "ext-la-determinant", "--json-out", str(baseline)])
+    assert "codex is not installed (not on PATH)" in capsys.readouterr().out
+    assert json.loads(baseline.read_text())["results"] == [] and result != 0
+

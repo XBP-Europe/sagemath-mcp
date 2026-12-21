@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -159,7 +160,19 @@ def unregister(cli: str) -> None:
         "gemini": ["gemini", "mcp", "remove", SERVER_NAME],
         "codex": ["codex", "mcp", "remove", SERVER_NAME],
     }[cli]
-    subprocess.run(args, cwd=str(PROJECT_ROOT), capture_output=True, text=True)
+    try:
+        subprocess.run(args, cwd=str(PROJECT_ROOT), capture_output=True, text=True)
+    except FileNotFoundError:
+        pass  # the CLI is not installed, so nothing is registered with it
+
+
+def _registration_failure(cli: str, exc: Exception) -> str:
+    """Why registering with *cli* failed, in a line: a CLI that is not
+    installed stops the harness otherwise, after the other CLIs ran."""
+    if isinstance(exc, FileNotFoundError):
+        return f"{cli} is not installed (not on PATH)"
+    stderr = getattr(exc, "stderr", "") or ""
+    return f"could not register with {cli}: {stderr.strip()[:120]}"
 
 
 # A model inventing an argument is model behaviour, not a server fault: the
@@ -761,6 +774,13 @@ def main(argv: list[str] | None = None) -> int:
         for cli in clis:
             print(f"\n=== {cli} (tools: {arm}) ===", flush=True)
             if arm == "none":
+                # Without a server nothing is registered, so a CLI that is not
+                # installed would fail every case as ERROR rows in the baseline
+                # (review of #392): say so and run nothing, which the summary
+                # reports.
+                if shutil.which(cli) is None:
+                    print(f"  {cli} is not installed (not on PATH)")
+                    continue
                 # Make sure no earlier run left the server registered.
                 unregister(cli)
             elif args.trace_dir is None:
@@ -769,8 +789,8 @@ def main(argv: list[str] | None = None) -> int:
                         register(cli, log_path)
                     else:
                         register(cli, log_path, allowed)
-                except subprocess.CalledProcessError as exc:
-                    print(f"  could not register with {cli}: {exc.stderr.strip()[:120]}")
+                except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+                    print(f"  {_registration_failure(cli, exc)}")
                     continue
             try:
                 for case in cases:
@@ -779,9 +799,8 @@ def main(argv: list[str] | None = None) -> int:
                         if arm != "none":
                             try:
                                 register(cli, case_log, allowed, full_frames=True)
-                            except subprocess.CalledProcessError as exc:
-                                detail = (f"could not register with {cli}: "
-                                          f"{exc.stderr.strip()[:120]}")
+                            except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+                                detail = _registration_failure(cli, exc)
                                 print(f"  {detail}")
                                 results.append(CaseResult(cli, case.id, "ERROR", detail, [], 0,
                                                           arm=arm, domain=case.domain))

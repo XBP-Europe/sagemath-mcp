@@ -1261,6 +1261,21 @@ class _Named(str):
     pass
 
 
+def test_the_multiprocessing_backend_runs_as_the_fork_backend() -> None:
+    """`@parallel('multiprocessing')` was refused (its workers unpickle the
+    function from text); Sage's fork backend gives the same pairs, so the one
+    runs as the other, and every other backend is left as it is."""
+    seen: list[Any] = []
+    init = arguments._parallel_backend(
+        lambda self, p_iter, ncpus, **kwds: seen.append((p_iter, ncpus, kwds)))
+    init(None, "multiprocessing")
+    init(None, "multiprocessing", 2, timeout=5)
+    init(None)
+    init(None, "reference", 2)
+    assert seen == [("fork", None, {}), ("fork", 2, {"timeout": 5}), ("fork", None, {}),
+                    ("reference", 2, {})]
+
+
 def test_dynamic_classes_are_left_alone_where_sage_lacks_them(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "sage.structure.dynamic_class", None)
     arguments._guard_dynamic_classes()

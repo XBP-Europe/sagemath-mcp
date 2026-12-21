@@ -1364,7 +1364,8 @@ def _parallel_backend(original: Callable[..., Any]) -> Callable[..., Any]:
     unpickles, which the evaluation gate refuses (`unpickle_function`), and
     takes its locks from POSIX shared memory. Sage's fork backend, which a
     plain `@parallel` uses, gives the same `((args, kwds), result)` pairs, so
-    the one runs as the other."""
+    the one runs as the other; a function that raises raises with either
+    (Sage 10.10)."""
 
     def __init__(self: Any, p_iter: Any = "fork", ncpus: Any = None, **kwds: Any) -> None:
         if type(p_iter) is str and p_iter == "multiprocessing":

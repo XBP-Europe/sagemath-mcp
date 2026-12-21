@@ -12,7 +12,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`@parallel('multiprocessing')` runs.** Its workers rebuild the function
   from text, which the evaluation gate refuses, so the decorator was refused
   outright. It now runs on Sage's fork backend, which a plain `@parallel`
-  uses and which gives the same `((args, kwds), result)` pairs.
+  uses and which gives the same `((args, kwds), result)` pairs; a function
+  that raises still raises.
 
 ## [0.16.0] - 2026-12-20
 

@@ -2314,6 +2314,13 @@ async def test_arguments_written_as_source_still_work():
         for code, expected in cases.items():
             result = await session.evaluate(code, want_latex=False, capture_stdout=False)
             assert result.result == expected, (code, result.result)
+        # a function that raises raises with the multiprocessing spelling too,
+        # run on the fork backend: no failed call passes for a value
+        with pytest.raises(SageEvaluationError, match="two"):
+            await session.evaluate(
+                "@parallel('multiprocessing')\ndef f(n):\n    if n == 2:\n"
+                "        raise ValueError('two')\n    return n * n\nsorted(f([1, 2, 3]))",
+                want_latex=False, capture_stdout=False)
     finally:
         await session.shutdown()
 

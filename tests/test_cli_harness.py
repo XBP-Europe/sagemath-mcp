@@ -734,4 +734,12 @@ def test_a_cli_that_is_not_installed_is_reported_not_fatal(
     # and without traces: reported, and the run ends normally
     run_extended.main(["--cli", "codex", "--case", "ext-la-determinant"])
     assert "codex is not installed (not on PATH)" in capsys.readouterr().out
+    # and in the no-server arm, which registers nothing: no ERROR rows in the
+    # baseline, the CLI is reported as having run nothing (review of #392)
+    monkeypatch.setattr(run_extended.shutil, "which", lambda name: None)
+    baseline = tmp_path / "baseline.json"
+    result = run_extended.main(["--cli", "codex", "--tools", "none",
+                                "--case", "ext-la-determinant", "--json-out", str(baseline)])
+    assert "codex is not installed (not on PATH)" in capsys.readouterr().out
+    assert json.loads(baseline.read_text())["results"] == [] and result != 0
 

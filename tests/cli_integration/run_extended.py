@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -773,6 +774,13 @@ def main(argv: list[str] | None = None) -> int:
         for cli in clis:
             print(f"\n=== {cli} (tools: {arm}) ===", flush=True)
             if arm == "none":
+                # Without a server nothing is registered, so a CLI that is not
+                # installed would fail every case as ERROR rows in the baseline
+                # (review of #392): say so and run nothing, which the summary
+                # reports.
+                if shutil.which(cli) is None:
+                    print(f"  {cli} is not installed (not on PATH)")
+                    continue
                 # Make sure no earlier run left the server registered.
                 unregister(cli)
             elif args.trace_dir is None:

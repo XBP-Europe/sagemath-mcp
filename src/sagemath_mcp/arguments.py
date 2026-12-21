@@ -1358,6 +1358,23 @@ def _declared_variable(original: Callable[..., Any]) -> Callable[..., Any]:
     return __init__
 
 
+def _parallel_backend(original: Callable[..., Any]) -> Callable[..., Any]:
+    """`Parallel.__init__`, which `@parallel(...)` builds: the
+    `'multiprocessing'` backend sends the function to its workers as text it
+    unpickles, which the evaluation gate refuses (`unpickle_function`), and
+    takes its locks from POSIX shared memory. Sage's fork backend, which a
+    plain `@parallel` uses, gives the same `((args, kwds), result)` pairs, so
+    the one runs as the other; a function that raises raises with either
+    (Sage 10.10)."""
+
+    def __init__(self: Any, p_iter: Any = "fork", ncpus: Any = None, **kwds: Any) -> None:
+        if type(p_iter) is str and p_iter == "multiprocessing":
+            p_iter = "fork"
+        original(self, p_iter, ncpus, **kwds)
+
+    return __init__
+
+
 def _option_value(original: Callable[..., Any]) -> Callable[..., Any]:
     """`GlobalOptions.__setitem__`, which `options.name = v` and
     `options(name=v)` both reach: Sage checks a value's kind (`isinstance(v,
@@ -1397,6 +1414,7 @@ _SAGE_PATCHES: tuple[tuple[str, str, str, _Wrap], ...] = (
     ("sage.lfunctions.dokchitser", "Dokchitser", "init_coeffs", _dokchitser_limits),
     ("sage.lfunctions.dokchitser", "Dokchitser", "gp", _dokchitser_gp),
     ("sage.structure.global_options", "GlobalOptions", "__setitem__", _option_value),
+    ("sage.parallel.decorate", "Parallel", "__init__", _parallel_backend),
     ("sage.symbolic.assumptions", "GenericDeclaration", "__init__", _declared_variable),
     *(("sage.groups.matrix_gps." + module, "", "normalize_args_vectorspace", _vectorspace_ring)
       for module in ("named_group", "linear", "symplectic", "orthogonal", "unitary")),

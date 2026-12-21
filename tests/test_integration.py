@@ -2252,6 +2252,13 @@ async def test_arguments_written_as_source_still_work():
         "y = function('y')(x)\ndesolve_rk4(diff(y, x) - y, y, ics=[0, sqrt(2)/sqrt(2)],"
         " end_points=0.2, step=0.1)[-1]": "[0.2, 1.2214025708506944]",
         "PermutationGroup([[(i, i + 1)] for i in range(1, 2001)]).degree()": "2001",
+        # @parallel's backends: the multiprocessing one runs as the fork one
+        "@parallel('multiprocessing')\ndef f(n):\n    return n * n\nsorted(f([1, 2, 3]))":
+            "[(((1,), {}), 1), (((2,), {}), 4), (((3,), {}), 9)]",
+        "@parallel(p_iter='multiprocessing', ncpus=2)\ndef f(n):\n    return n + 1\n"
+        "sorted(f([1, 2]))": "[(((1,), {}), 2), (((2,), {}), 3)]",
+        "@parallel\ndef f(n):\n    return n + 1\nsorted(f([1, 2]))":
+            "[(((1,), {}), 2), (((2,), {}), 3)]",
         # an expression of Sage's functions, and a ring asked about objects of
         # yours before (its cached answers are looked into, not its questions)
         "y = function('y')(x)\ndesolve_rk4(diff(y, x) - y, y, ics=[0, sin(pi/2)],"
@@ -2307,6 +2314,13 @@ async def test_arguments_written_as_source_still_work():
         for code, expected in cases.items():
             result = await session.evaluate(code, want_latex=False, capture_stdout=False)
             assert result.result == expected, (code, result.result)
+        # a function that raises raises with the multiprocessing spelling too,
+        # run on the fork backend: no failed call passes for a value
+        with pytest.raises(SageEvaluationError, match="two"):
+            await session.evaluate(
+                "@parallel('multiprocessing')\ndef f(n):\n    if n == 2:\n"
+                "        raise ValueError('two')\n    return n * n\nsorted(f([1, 2, 3]))",
+                want_latex=False, capture_stdout=False)
     finally:
         await session.shutdown()
 

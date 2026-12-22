@@ -126,7 +126,12 @@ class _RulesetAttr(ctypes.Structure):
 
 
 class _PathBeneathAttr(ctypes.Structure):
+    # The kernel's struct is packed: 12 bytes, `parent_fd` at offset 8. `_pack_`
+    # gives that with ctypes' MSVC-style layout, which Python 3.14 wants named
+    # (an implicit one is deprecated, an error from 3.19); 3.12 and 3.13 ignore
+    # `_layout_` and lay it out the same.
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [
         ("allowed_access", ctypes.c_uint64),
         ("parent_fd", ctypes.c_int32),

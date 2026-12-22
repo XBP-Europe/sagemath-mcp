@@ -54,6 +54,8 @@ def test_the_kernel_packs_the_ruleset_and_rules() -> None:
     rule = ctypes.cast(attr, ctypes.POINTER(landlock._PathBeneathAttr)).contents
     assert (rule.allowed_access, rule.parent_fd) == (landlock.READ, 9)
     assert ctypes.sizeof(landlock._PathBeneathAttr) == 12  # packed, as the kernel wants
+    assert landlock._PathBeneathAttr.parent_fd.offset == 8
+    assert landlock._PathBeneathAttr._layout_ == "ms"  # named, as Python 3.14 asks
     kernel.restrict(7)
     assert libc.calls[2] == ("prctl", 38, 1, 0, 0, 0)
     assert libc.calls[3][0] == 446 and libc.calls[3][1].value == 7

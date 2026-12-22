@@ -29,8 +29,14 @@ integration-test: sage-deps
 # vulnerable is not the "lowest version that clears every advisory" the file
 # promises. OSV, not pip-audit's default PyPI source: on 2026-11-08 the PyPI
 # source missed GHSA-cx6f-vjhg-g3cc against the virtualenv floor.
+#
+# AUDIT_FLOORS_IGNORED names advisories against a floor that no release fixes
+# yet, each explained beside its floor in sage-security-floors.txt (a test
+# requires it). Remove the entry, and raise the floor, once a fix ships.
+AUDIT_FLOORS_IGNORED := CVE-2026-137940
 audit-floors:
 	uv run pip-audit --vulnerability-service osv --no-deps --disable-pip --desc \
+		$(foreach advisory,$(AUDIT_FLOORS_IGNORED),--ignore-vuln $(advisory)) \
 		-r <(sed -E 's/^([A-Za-z0-9_.-]+)>=/\1==/' sage-security-floors.txt)
 
 lint:

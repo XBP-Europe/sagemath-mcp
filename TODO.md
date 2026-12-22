@@ -5,6 +5,11 @@ The live queue: open work only. Shipped changes are in
 and regression test in [REVIEW_ACTIONS.md](REVIEW_ACTIONS.md), and items are
 removed from here once they ship or are decided against.
 
+- [ ] **Raise the pillow floor once Pillow fixes CVE-2026-137940**, and drop
+      it from `AUDIT_FLOORS_IGNORED` in the Makefile (the floor audit ignores
+      it meanwhile; see the note above the floor in
+      `sage-security-floors.txt`). No release fixed it on 2026-12-22; Pillow
+      releases quarterly, so re-check from 2027-01-05.
 - [ ] **Clear the `sagemath-*` PyPI namespace question** with sage-devel. Sage
       upstream owns `sagemath-standard`/`sagemath-symbolics`/… and this is a
       third-party package in that namespace. A friendly ask today, a forced

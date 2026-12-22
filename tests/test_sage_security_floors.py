@@ -84,6 +84,67 @@ def test_the_floors_themselves_are_audited() -> None:
     assert "make -s audit-floors" in runs("audit.yml", "audit")
 
 
+def _ignored_advisories(makefile: str) -> list[str]:
+    """Every advisory AUDIT_FLOORS_IGNORED names, whichever way it is assigned
+    (`:=`, `=`, `+=`, lines continued with a backslash); none is fine."""
+    import re
+
+    joined = re.sub(r"\\\n", " ", makefile)
+    names: list[str] = []
+    for value in re.findall(r"^AUDIT_FLOORS_IGNORED\s*[:+]?=(.*)$", joined, re.M):
+        names += value.split()
+    return names
+
+
+def _explained_beside_a_floor(advisory: str, floors: str) -> bool:
+    """Is *advisory* named, as a whole token, in the comment block directly
+    above one of the floors?"""
+    import re
+
+    token = re.compile(rf"(?<![\w-]){re.escape(advisory)}(?![\w-])")
+    block: list[str] = []
+    for line in floors.splitlines():
+        if line.startswith("#"):
+            block.append(line)
+            continue
+        if line.strip() and token.search("\n".join(block)):
+            return True
+        block = []
+    return False
+
+
+def test_an_ignored_advisory_is_explained_beside_its_floor() -> None:
+    """`make audit-floors` may ignore an advisory against a floor that no
+    release fixes yet (Pillow's CVE-2026-137940, 2026-12-22, which made the
+    pillow floor itself vulnerable and the required security check red on
+    every pull request). Each one is named in AUDIT_FLOORS_IGNORED and must be
+    explained in the comment block above its floor, so none is ignored
+    silently (review of #396)."""
+    import re
+
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    recipe = makefile.split("\naudit-floors:", 1)[1].split("\n\n", 1)[0]
+    assert "--ignore-vuln $(advisory)" in recipe and "$(AUDIT_FLOORS_IGNORED)" in recipe
+    floors = FLOORS.read_text(encoding="utf-8")
+    for advisory in _ignored_advisories(makefile):
+        assert re.fullmatch(r"(CVE-\d{4}-\d+|GHSA(-[0-9a-z]{4}){3}|PYSEC-\d{4}-\d+)", advisory)
+        assert _explained_beside_a_floor(advisory, floors), (
+            f"{advisory} is ignored but not explained above a floor in {FLOORS.name}")
+
+
+def test_the_ignore_list_is_read_whichever_way_it_is_written() -> None:
+    assert _ignored_advisories("AUDIT_FLOORS_IGNORED :=\n") == []
+    assert _ignored_advisories("X := 1\n") == []
+    assert _ignored_advisories(
+        "AUDIT_FLOORS_IGNORED := CVE-2026-1 \\\n    GHSA-aaaa-bbbb-cccc\n"
+        "AUDIT_FLOORS_IGNORED += PYSEC-2026-3\n"
+    ) == ["CVE-2026-1", "GHSA-aaaa-bbbb-cccc", "PYSEC-2026-3"]
+    floors = "# CVE-2026-137940: why\npillow>=13.0.0\n\n# GHSA-x\n"
+    assert _explained_beside_a_floor("CVE-2026-137940", floors)
+    assert not _explained_beside_a_floor("CVE-2026-13794", floors)  # a whole token only
+    assert not _explained_beside_a_floor("GHSA-x", floors)  # above no floor
+
+
 def test_every_floor_pins_cleanly_for_the_audit() -> None:
     """`make audit-floors` turns `name>=v` into `name==v` with one sed
     expression; a floor with extras, a marker or a second clause would reach

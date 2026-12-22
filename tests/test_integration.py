@@ -2406,7 +2406,7 @@ async def test_sages_external_programs_still_work():
         "len(lattice_polytope.cross_polytope(2).poly_x('e')) > 0": "True",
     }
     if not IS_PASSAGEMATH:
-        # passagemath 10.8.16 ships neither `sage.lfunctions.sympow` nor
+        # passagemath (10.8.16, 10.8.17) ships neither `sage.lfunctions.sympow` nor
         # `sage.rings.polynomial.groebner_fan`.
         cases |= {
             "EllipticCurve('11a').analytic_rank(algorithm='sympow')": "0",
@@ -2915,7 +2915,7 @@ async def test_a_confined_worker_keeps_to_a_home_of_its_own(monkeypatch):
             "1/2*((cos(x) + sin(x))*e^x + 2*_C)*e^(-x)",
         "len(plot(sin(x), (x, 0, 1)))": "1",
     }
-    if not IS_PASSAGEMATH:  # passagemath 10.8.16 ships no `sage.lfunctions.sympow`
+    if not IS_PASSAGEMATH:  # passagemath (to 10.8.17) ships no `sage.lfunctions.sympow`
         cases["EllipticCurve('11a').analytic_rank(algorithm='sympow')"] = "0"
     try:
         result = await late.evaluate("1 + 1", want_latex=False, capture_stdout=False)

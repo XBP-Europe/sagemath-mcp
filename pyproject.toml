@@ -65,9 +65,12 @@ passagemath = [
     # regenerate byte-identical once it does.
     # 10.8.16 (2026-12-08) backports from SageMath 11.0.rc0; its new Gröbner engine
     # (grobx) and Mathilda simplification sit behind extras this pin does not pull in.
+    # 10.8.17 (2026-12-15) brings editable installs back to passagemath's own build
+    # and upgrades GSL to 2.9; its Mathilda and `sage.calculus` changes sit behind
+    # the same extras.
     # The security artifacts dispatch to the passagemath set at import
     # (src/sagemath_mcp/_artifacts.py) when this is installed.
-    "passagemath-standard==10.8.16",
+    "passagemath-standard==10.8.17",
 ]
 dev = [
     "pytest>=9.1.1",

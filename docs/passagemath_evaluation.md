@@ -13,7 +13,8 @@ roadmap item "passagemath runtime extra" (field survey, 2026-08-24) asked for.
 passagemath (two consecutive releases passing the cold-install smoke gate on
 first try, §"Not blocking" below) was met by 10.8.12 and 10.8.13 (and held by
 10.8.14 on 2026-11-19, by 10.8.15 on 2026-12-07 once the scrub covered its
-new CAS interface, and by 10.8.16 on 2026-12-14 on first try), and the
+new CAS interface, and by 10.8.16 on 2026-12-14 and 10.8.17 on 2026-12-22 on
+first try), and the
 `[passagemath]` extra became the recommended install. The monolithic container
 image stays the route for isolation and the runtime the release is built and
 smoke-tested on.
@@ -367,6 +368,10 @@ either. 10.8.16 (2026-12-08, backports from SageMath 11.0.rc0) passed on first
 try on 2026-12-14: security artifacts byte-identical, the whole suite passed on
 a cold install, and the corpus read 98.9737% of 434,173 with the same 3,765
 refusals. Its new Gröbner engine (grobx) and Mathilda simplification come
-through extras the pin does not install. Making passagemath the recommended
+through extras the pin does not install. 10.8.17 (2026-12-15) passed on first
+try on 2026-12-22: security artifacts byte-identical, the whole suite (2,186
+tests) passed on a cold install, and the corpus read 98.9726% of 434,374, with
+3,773 refusals, the eight more among its new examples. Its Mathilda upgrade
+and `sage.calculus` feature sit behind the same extras. Making passagemath the recommended
 install path is now a decision rather than a wait; the pin can track stable with a
 one-release lag.

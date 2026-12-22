@@ -86,6 +86,16 @@ accepted 375,885   refused 4,265   out of scope 57,794   unparsed 180
 acceptance among in-scope examples: 98.88%   (enforced floor: 98.50%)
 ```
 
+A sweep of the refusals on 2026-12-22 (SageMath 10.10, 4,265 refused) found no
+cheap way to accept more without offering something new. 1,961 are external
+programs (`pari`, `libgap`, `singular`, `gap`, `gp`, ...). The 1,185 refused
+names are led by deliberate refusals (Lisp, pickling, `lazy_import`, the
+interfaces, filesystem helpers), names a doctest defines itself, and a long
+tail of internal classes. Of the 810 refused module reaches
+(`scripts/analyse_module_reach.py`), only 42 spell a name the server already
+offers as the same object; 594 reach a name offered under no spelling, and
+no vetted star-export module exports any of the most frequent of them.
+
 The same sweep on the passagemath runtime (its own CI lane) reads 3,239 files,
 434,374 examples, 363,454 accepted, 3,773 refused, 66,967 out of scope —
 98.9726% — on `passagemath-standard==10.8.17`, the current pin (the eight more

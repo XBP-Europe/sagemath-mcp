@@ -20,6 +20,12 @@ certifi>=2026.10.19
 # 28 advisories (3 critical, 16 high) published 2026-10-20/21, among them heap
 # overflows in the TIFF and JPEG code and a Ghostscript argument injection,
 # all fixed in 13.0.0. Base image 10.10: 12.1.1.
+# CVE-2026-137940 (medium, 2026-12-22): integer division and modulo in
+# ImageMath can raise a hardware exception (a crash), in every release to
+# 13.0.0; no release fixes it yet. `make audit-floors` ignores it until one
+# does (AUDIT_FLOORS_IGNORED in the Makefile); then raise this floor and drop
+# the entry. Caller code cannot reach ImageMath: PIL is not offered, and the
+# plotting path (matplotlib) does not use it.
 pillow>=13.0.0
 
 # The rest are advisories against packages the base image bundles but the

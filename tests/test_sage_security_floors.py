@@ -84,6 +84,25 @@ def test_the_floors_themselves_are_audited() -> None:
     assert "make -s audit-floors" in runs("audit.yml", "audit")
 
 
+def test_an_ignored_advisory_is_explained_beside_its_floor() -> None:
+    """`make audit-floors` may ignore an advisory against a floor that no
+    release fixes yet (Pillow's CVE-2026-137940, 2026-12-22, which made the
+    pillow floor itself vulnerable and the required security check red on
+    every pull request). Each one is named in AUDIT_FLOORS_IGNORED and must be
+    explained in the floors file, so none is ignored silently."""
+    import re
+
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    ignored = re.search(r"^AUDIT_FLOORS_IGNORED := (.*)$", makefile, re.M)
+    assert ignored is not None
+    recipe = makefile.split("\naudit-floors:", 1)[1].split("\n\n", 1)[0]
+    assert "--ignore-vuln $(advisory)" in recipe and "$(AUDIT_FLOORS_IGNORED)" in recipe
+    floors = FLOORS.read_text(encoding="utf-8")
+    for advisory in ignored.group(1).split():
+        assert re.fullmatch(r"(CVE-\d{4}-\d+|GHSA(-[0-9a-z]{4}){3}|PYSEC-\d{4}-\d+)", advisory)
+        assert advisory in floors, f"{advisory} is ignored but not explained in {FLOORS.name}"
+
+
 def test_every_floor_pins_cleanly_for_the_audit() -> None:
     """`make audit-floors` turns `name>=v` into `name==v` with one sed
     expression; a floor with extras, a marker or a second clause would reach

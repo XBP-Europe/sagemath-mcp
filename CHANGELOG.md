@@ -9,6 +9,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **passagemath pin moved to 10.8.17** (2026-12-15), on first try. It brings
+  editable installs back to passagemath's own build and upgrades GSL to 2.9;
+  its Mathilda upgrade and `sage.calculus` feature sit behind extras the
+  `[passagemath]` extra does not install. The passagemath allowlist and star
+  exports regenerate byte-identical, and the whole suite passes against it.
+  The lock also moves fastmcp to 4.2.11 (security fixes in features this
+  server does not use: wildcard resource templates, the proxy, OAuth and
+  background tasks); the `fastmcp>=4.2.9` floor is unchanged.
 - **`@parallel('multiprocessing')` runs.** Its workers rebuild the function
   from text, which the evaluation gate refuses, so the decorator was refused
   outright. It now runs on Sage's fork backend, which a plain `@parallel`

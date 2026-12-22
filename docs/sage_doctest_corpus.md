@@ -86,10 +86,11 @@ accepted 375,885   refused 4,265   out of scope 57,794   unparsed 180
 acceptance among in-scope examples: 98.88%   (enforced floor: 98.50%)
 ```
 
-The same sweep on the passagemath runtime (its own CI lane) reads 3,238 files,
-434,173 examples, 363,096 accepted, 3,765 refused, 67,132 out of scope —
-98.9737% — on `passagemath-standard==10.8.16`, the current pin; 10.8.15 read
-98.9733% of 433,989 with the same 3,765 refused, 10.8.14
+The same sweep on the passagemath runtime (its own CI lane) reads 3,239 files,
+434,374 examples, 363,454 accepted, 3,773 refused, 66,967 out of scope —
+98.9726% — on `passagemath-standard==10.8.17`, the current pin (the eight more
+refusals are among its new examples); 10.8.16 read 98.9737% of 434,173 with
+3,765 refused, 10.8.15 98.9733% of 433,989 with the same 3,765, 10.8.14
 98.9733% of 433,827 with 3,764 refused, 10.8.13 98.9730% of 433,687 with the
 same 3,764, and 10.8.12 98.9725% of 433,281. The two runtimes differ in what
 is *out of scope* (passagemath's modular layout tags more examples

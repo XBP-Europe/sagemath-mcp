@@ -17,6 +17,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The lock also moves fastmcp to 4.2.11 (security fixes in features this
   server does not use: wildcard resource templates, the proxy, OAuth and
   background tasks); the `fastmcp>=4.2.9` floor is unchanged.
+- **Dependencies refreshed** (2026-12-23): mcp 2.4.0, starlette 1.11.2,
+  sse-starlette 4.0.1, uvicorn 0.58.0 and 20 smaller updates in the lock and
+  the passagemath export. Tool names, schemas and descriptions are
+  unchanged. Sphinx, docutils, mpmath and memory-allocator stay where
+  passagemath and SymPy hold them.
 - **`@parallel('multiprocessing')` runs.** Its workers rebuild the function
   from text, which the evaluation gate refuses, so the decorator was refused
   outright. It now runs on Sage's fork backend, which a plain `@parallel`

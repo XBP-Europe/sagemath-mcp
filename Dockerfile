@@ -3,7 +3,7 @@
 # security allowlists are generated from this Sage and reviewed against it).
 # Dependabot's docker ecosystem refreshes the digest; a Sage bump moves the tag
 # here, in the setup scripts and in the README badge together (test-enforced).
-FROM sagemath/sagemath:10.10@sha256:310dfe23fc786f3a5a06a7b0387c60201ec79b32c0db941b7624505ee5edb565
+FROM sagemath/sagemath:11.0@sha256:7d9bfb7ffe16a91ac338c3e257f4b44c7c28067f1892f4d766ac1644c2307620
 
 WORKDIR /workspace
 

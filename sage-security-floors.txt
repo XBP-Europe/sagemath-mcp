@@ -47,6 +47,13 @@ tornado>=6.6.1
 # Test tooling left in the image [pytest 9.0.2]: advisories up to high.
 pytest>=9.0.3
 
+# Sage's documentation toolchain, under Sphinx 9.2.0 [docutils 0.22.4]:
+# GHSA-c3cf-rq9c-2hg9 (high), TeX injection in the LaTeX writer through image
+# URIs, and GHSA-v94f-35v7-v735 (moderate), XSS through unescaped image alt
+# text in the HTML writers, published 2026-12-22 and fixed in 0.23.1. Sphinx
+# 9.2.0 allows docutils <0.24.
+docutils>=0.23.1
+
 # Lock library under virtualenv, tox and python-discovery [4.2.4]:
 # GHSA-v4x8-3wr5-3wq8 (high), GHSA-9vhv-jxww-xfm5 and GHSA-567q-5qvw-pf92 (low,
 # Windows-only), 2026-10-23/24, affecting 3.20.4 up to 4.2.1. Neither the server

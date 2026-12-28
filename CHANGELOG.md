@@ -20,7 +20,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   conda-forge's `sage` is still 10.10: there the 25 new names are offered but
   do not exist. Six security floors go, because the 11.0 image ships those
   packages at or above them (certifi, Pillow, nbconvert, urllib3, setuptools,
-  virtualenv); eight remain. The passagemath image's Python 3.12 base moves to
+  virtualenv), and one comes: docutils 0.23.1, for two advisories of
+  2026-12-22 (one high) against the 0.22.4 the image's Sphinx brings. Nine
+  remain. The passagemath image's Python 3.12 base moves to
   a newer digest.
 - **Dependencies refreshed again** (2026-12-28): mcp 2.4.1, sse-starlette
   5.0.0, typer 0.30.1, cyclopts 5.10.0 and smaller updates in the lock and the

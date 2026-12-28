@@ -12,6 +12,13 @@ removed from here once they ship or are decided against.
       ships, and update the lock (Dependabot's alerts track it). No release
       fixed it on 2026-12-28; Pillow releases quarterly, so re-check from
       2027-01-05.
+- [ ] **docutils 0.23.1 for the `[passagemath]` extra** (GHSA-c3cf-rq9c-2hg9,
+      high, and GHSA-v94f-35v7-v735; Dependabot alerts 116-119). The lock and
+      the passagemath export hold 0.21.2: passagemath requires `sphinx<9`,
+      Sphinx 8 allows docutils <0.22, and only Sphinx 9.2 takes 0.23 (on
+      Python 3.13+). Nothing here runs a docutils writer and caller code cannot
+      name it. Move when passagemath lifts the cap; the monolithic image has
+      its floor already.
 - [ ] **Clear the `sagemath-*` PyPI namespace question** with sage-devel. Sage
       upstream owns `sagemath-standard`/`sagemath-symbolics`/… and this is a
       third-party package in that namespace. A friendly ask today, a forced

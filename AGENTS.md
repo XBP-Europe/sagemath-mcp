@@ -4,7 +4,7 @@
 - `uv pip install -e .[dev]` primes the venv with runtime+dev extras; inside the Sage container use `sage -python -m pip ...` (what the image and `make sage-deps` do).
 - `make sage-container` (script: `scripts/setup_sage_container.sh`) starts the development Sage container the integration tests run in; it is not a runtime deployment.
 - Keep `TODO.md` in sync with outstanding initiatives; the unchecked items at the bottom reflect the current priority queue.
-- `docker-compose.yml` spins up the Sage-backed MCP server locally; the Helm chart under `charts/sagemath-mcp` mirrors the deployment knobs for Kubernetes and enforces the non-root `sage` user (UID/GID 1001 on SageMath 10.10).
+- `docker-compose.yml` spins up the Sage-backed MCP server locally; the Helm chart under `charts/sagemath-mcp` mirrors the deployment knobs for Kubernetes and enforces the non-root `sage` user (UID/GID 1001 on SageMath 11.0).
 - Release workflow publishes signed images to `ghcr.io/xbp-europe/sagemath-mcp`; verify with Cosign if you consume the container directly.
 - Configure Git hooks after cloning: `git config core.hooksPath .githooks` (pre-push runs `uv run ruff check`).
 - Use `scripts/run_ci_simulation.sh` to approximate `.github/workflows/ci.yml` locally (requires Docker, Helm, uv; it uses whichever Docker Compose is installed and says so, rather than skipping the smoke test when only v2 is present).
@@ -69,4 +69,4 @@
 - Use `interrupt_sage_session` to stop a long Sage computation: it keeps the session's variables, where `cancel_sage_session` restarts the worker and discards them.
 - Keep comments concise; explain non-obvious security or monitoring decisions inline.
 - Capture and attach integration artifacts/logs when debugging or updating CI.
-- Containerized workflows expect writable volumes for UID/GID 1001 (the `sage` user in SageMath 10.10); adjust permissions when mounting host paths.
+- Containerized workflows expect writable volumes for UID/GID 1001 (the `sage` user in SageMath 11.0); adjust permissions when mounting host paths.

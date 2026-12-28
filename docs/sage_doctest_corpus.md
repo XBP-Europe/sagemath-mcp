@@ -14,8 +14,8 @@ because the preparser expands it through `__tmp__` and the dunder rule caught th
 preparser's own scratch name. Nothing in 683 tests used the syntax.
 
 SageMath's doctests are the largest body of idiomatic, known-correct Sage in
-existence, written by the people who designed the language: **438,124 examples
-across 3,185 source files** in 10.10. Running them through this server's
+existence, written by the people who designed the language: **440,856 examples
+across 3,204 source files** in 11.0. Running them through this server's
 validator turns "did anyone think to test that spelling?" into a measurement.
 
 ## What is built
@@ -78,11 +78,11 @@ why a failing assertion prints its examples instead of storing them.
 A Sage upgrade moves the baselines. A *drop* in acceptance is the signal; refresh
 by reading the report a failing assertion prints.
 
-## What it measured (SageMath 10.10, re-measured 2026-12-15 on `main`)
+## What it measured (SageMath 11.0, measured 2026-12-28 on the migration branch)
 
 ```
-3,185 files, 60,681 docstrings, 438,124 examples
-accepted 375,885   refused 4,265   out of scope 57,794   unparsed 180
+3,204 files, 60,896 docstrings, 440,856 examples
+accepted 379,190   refused 4,290   out of scope 57,196   unparsed 180
 acceptance among in-scope examples: 98.88%   (enforced floor: 98.50%)
 ```
 
@@ -158,6 +158,13 @@ given for writing under names no prefix rule covered -- `graphviz_to_file_named`
 them wrote a file through the worker. Refusing them by name costs six examples
 that write a file (4,259 -> 4,265 refusals, 98.8797% -> 98.8781%); the TikZ and
 figure-canvas holds of the same item act at runtime and cost the sweep nothing.
+
+**SageMath 11.0 (2026-12-28).** With the artifacts regenerated from 11.0 (25
+names more in the allowlist: Ed25519, Twisted Edwards curves, `root_sum`;
+`get_include_dirs` more in the denylist; five more star-export names), the
+sweep covers 440,856 examples and accepts 98.8813% of those in scope, with
+4,290 refused (10.10 on 2026-12-15: 98.8781%, 4,265 of 438,124). The rule
+shape is unchanged; 11.0 simply documents more.
 
 The acceptance ratio is **blind to the import rewrite by construction**: any
 example containing an import is skipped before validation, so an import that is

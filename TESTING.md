@@ -73,7 +73,7 @@ uv run pytest tests/test_session.py -k test_session_stateful_evaluation   # one 
 Integration tests need a Sage container with the repository mounted at `/workspace`:
 
 ```bash
-make sage-container            # start it (sagemath/sagemath:10.10 unless SAGEMATH_MCP_DOCKER_IMAGE is set; CI passes the Dockerfile's FROM)
+make sage-container            # start it (sagemath/sagemath:11.0 unless SAGEMATH_MCP_DOCKER_IMAGE is set; CI passes the Dockerfile's FROM)
 make sage-deps                 # install the dev extras into Sage's own Python
 make integration-test          # run the suite inside the container
 make allowlist                 # regenerate the caller allowlist from that Sage
@@ -285,11 +285,11 @@ hardcoded expectation and catches silently-wrong results, not just errors.
 is 19 and 60 things somebody thought to type — and the last two policy defects
 were both forms nobody had. `test_sage_doctest_corpus.py` closes that by running
 **SageMath's own doctests**: every `sage: ` example in the installed library,
-438,124 of them on 10.10, through `preparse` + `validate_module`, grouped by docstring so
+440,856 of them on 11.0, through `preparse` + `validate_module`, grouped by docstring so
 names bound early in a block authorise reads later, exactly as a session does.
 It takes 48 seconds and answers one question at scale — *would this server
-refuse the mathematics SageMath itself documents?* Measured against 10.10: 98.8781%
-of in-scope examples accepted as of 2026-12-15 (the first measurement read
+refuse the mathematics SageMath itself documents?* Measured against 11.0: 98.8813%
+of in-scope examples accepted as of 2026-12-28 (the first measurement read
 97.81%; `docs/sage_doctest_corpus.md` keeps the ledger), every refusal
 attributable to a rule that is named and capped in the file, and no allowlist
 gap in any mathematical name. The passagemath CI lane runs the same sweep on

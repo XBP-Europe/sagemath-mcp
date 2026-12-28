@@ -16,7 +16,7 @@ SageMath MCP server.
 >   with your own privileges; the container below adds OS-level isolation.
 > - **The container image** (all platforms), for isolation: Sage is baked in. See
 >   [Docker Compose](#docker-compose-all-platforms) below, or the `docker run`
->   line in the README. The image runs **SageMath 10.10**, the version the set
+>   line in the README. The image runs **SageMath 11.0**, the version the set
 >   of names callers may use is generated from.
 > - **conda-forge** (macOS and Linux):
 >   `conda install -c conda-forge "sagemath-mcp>=0.16.0" sage`.

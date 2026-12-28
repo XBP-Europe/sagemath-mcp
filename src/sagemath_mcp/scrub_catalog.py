@@ -181,8 +181,8 @@ DANGEROUS_BARE_NAMES = (
     # interpreter interface to the Mathilda CAS, which evaluates whatever input
     # string it is given -- through a library rather than a subprocess, the same
     # class as `maxima_lib`. The derivation keeps a name that fails to resolve, so
-    # it flags both, but the baked list comes from monolithic Sage 10.10, which
-    # has neither. Unresolvable under the `[passagemath]` extra, which does not
+    # it flags both, but the baked list comes from monolithic Sage (11.0 now,
+    # 10.10 before), which has neither. Unresolvable under the `[passagemath]` extra, which does not
     # install `passagemath-mathilda`; a live CAS interface wherever someone does.
     # A no-op on monolithic Sage, where the names are absent.
     "Mathilda",
@@ -241,9 +241,9 @@ DANGEROUS_SAGE_NAME_LIST: frozenset[str] = frozenset({
     "dumps", "ecm", "edit", "edit_devel", "ensure_startup_finished", "explain_pickle",
     "explain_pickle_string", "file_and_line", "find_objects_from_name", "finish_startup",
     "fortran", "four_ti_2", "fricas", "frobby", "gap", "gap3", "gap3_version",
-    "gap_reset_workspace", "genus2reduction", "get_display_manager", "get_remote_file",
-    "get_star_imports", "get_test_shell", "get_verbose", "get_verbose_files", "getattr_debug",
-    "getattr_from_other_class", "gfan", "giac", "gnuplot", "gp", "gp_version",
+    "gap_reset_workspace", "genus2reduction", "get_display_manager", "get_include_dirs",
+    "get_remote_file", "get_star_imports", "get_test_shell", "get_verbose", "get_verbose_files",
+    "getattr_debug", "getattr_from_other_class", "gfan", "giac", "gnuplot", "gp", "gp_version",
     "import_statement_string", "import_statements", "init", "inline_plots",
     "installed_packages", "interface_shell_embed", "is_during_startup", "is_loadable_filename",
     "is_package_installed", "is_package_installed_and_updated", "kash", "kash_version",

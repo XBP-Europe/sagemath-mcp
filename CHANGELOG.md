@@ -9,6 +9,22 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **SageMath 11.0.** The container image moves to `sagemath/sagemath:11.0`
+  (released 2026-12-23, Python 3.14.4), and the security artifacts are
+  regenerated from it: 25 more names are offered (Ed25519 signing and
+  verification, Twisted Edwards curves, `root_sum`, `fma`), `get_include_dirs`
+  joins the stripped helpers, and five more names come through the vetted star
+  exports. On SageMath 11.0's own doctests 98.8813% of 440,856 examples are
+  accepted (10.10: 98.8781% of 438,124); the rules are unchanged. The `sage`
+  user is still UID/GID 1001, so Compose and the Helm chart apply as before.
+  conda-forge's `sage` is still 10.10: there the 25 new names are offered but
+  do not exist. Six security floors go, because the 11.0 image ships those
+  packages at or above them (certifi, Pillow, nbconvert, urllib3, setuptools,
+  virtualenv); eight remain. The passagemath image's Python 3.12 base moves to
+  a newer digest.
+- **Dependencies refreshed again** (2026-12-28): mcp 2.4.1, sse-starlette
+  5.0.0, typer 0.30.1, cyclopts 5.10.0 and smaller updates in the lock and the
+  passagemath export.
 - **passagemath pin moved to 10.8.17** (2026-12-15), on first try. It brings
   editable installs back to passagemath's own build and upgrades GSL to 2.9;
   its Mathilda upgrade and `sage.calculus` feature sit behind extras the

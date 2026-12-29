@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Two vetted star imports work again on SageMath 10.10**, the `sage` that
+  conda-forge ships. 0.17.0's star-export lists come from SageMath 11.0, which
+  added `graph_from_quotient`, `modular_width` and `quotient_graph` to
+  `sage.graphs.graph_decompositions.modular_decomposition` and two names to
+  `sage.structure.set_factories_example`. The worker expands a vetted star
+  into an explicit import of every listed name, so on 10.10 both star imports
+  raised ImportError. It now imports only the listed names the installed
+  module has; what the module has can narrow the list, never add to it.
+
 ## [0.17.0] - 2026-12-29
 
 **The SageMath 11.0 release.** The container image moves to SageMath 11.0

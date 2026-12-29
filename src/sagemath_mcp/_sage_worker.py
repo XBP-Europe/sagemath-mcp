@@ -1420,6 +1420,25 @@ def _withheld_names(ns: dict[str, Any]) -> frozenset[str]:
     )
 
 
+def _names_the_module_has(module_name: str, names: list[str]) -> list[str]:
+    """Which of a vetted star export's listed *names* the installed module has.
+
+    The lists are generated from one Sage (`star_exports.py`) and the server
+    runs on others: SageMath 11.0's list for
+    `sage.graphs.graph_decompositions.modular_decomposition` names three
+    functions 10.10 lacks, and on 10.10 the explicit import the star expands
+    to failed whole. The module is on the vetted list and the caller's code
+    imports it, so importing it here reaches nothing new. A module that will
+    not import keeps its whole list, and running the import says why, as any
+    import would.
+    """
+    try:
+        module = importlib.import_module(module_name)
+    except Exception:
+        return names
+    return [name for name in names if hasattr(module, name)]
+
+
 def _split_code(
     code: str, trusted: bool = False,
     session_names: frozenset[str] | set[str] = frozenset(),
@@ -1458,7 +1477,8 @@ def _split_code(
         # imports and binds names already offered, so it can never widen what
         # the validator then sees.
         module = rewrite_permitted_imports(
-            module, offered=ALLOWED_CALLER_NAMES, policy=policy
+            module, offered=ALLOWED_CALLER_NAMES, policy=policy,
+            present=_names_the_module_has,
         )
         # Before declaring symbols and before validating: a lost `w` must not
         # become a fresh symbol, nor a lost `total` the generic refusal.

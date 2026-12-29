@@ -330,16 +330,18 @@ would have shelled out to.
 
 ## CI
 
-Nine jobs are required by branch protection on `main`: `lint`, `test (3.12)`,
-`test (3.13)`, `security`, `helm`, `integration`, `smoke`, `passagemath` and
-`clean install`. `passagemath` became required on 2026-10-16, once the
+Ten jobs are required by branch protection on `main`: `lint`, `test (3.12)`,
+`test (3.13)`, `test (3.14)`, `security`, `helm`, `integration`, `smoke`,
+`passagemath` and `clean install`. `passagemath` became required on 2026-10-16, once the
 `[passagemath]` extra became the recommended install: a change that breaks that
 route cannot merge. `clean install` followed on 2026-10-26, after 16 consecutive
 green runs, for the same reason on the `uvx` route.
 
-`test (3.14)` runs on every push and pull request without being required: the
-unit suite on the newest CPython a Sage runtime ships for (conda-forge's). It is
-kept out of the required set until it has a record, and it is a job of its own
+`test (3.14)` became required on 2026-12-29, when SageMath 11.0 moved the
+image onto Python 3.14. `test (3.15)` runs on every push and pull request
+without being required: the unit suite on the newest CPython, ahead of any Sage
+runtime. It is kept out of the required set until it has a record, and it is a
+job of its own
 rather than a leg of `test` because `integration`, `smoke` and `passagemath` need
 `test`: a failing leg there would skip all three, and branch protection counts a
 skipped required check as passed.

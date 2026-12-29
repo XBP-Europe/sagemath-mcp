@@ -138,3 +138,14 @@ def test_every_setup_uv_step_installs_the_pinned_uv() -> None:
         "these setup-uv steps do not read `version-file: .tool-versions`:\n  "
         + "\n  ".join(offenders)
     )
+
+
+def test_no_workflow_downloads_whatever_was_released_last() -> None:
+    """`releases/latest/download` runs a binary nobody chose or checked.
+
+    release.yml fetched mcp-publisher that way until 2026-12-29 and ran it with
+    the registry's OIDC login; it is pinned to a version and a SHA-256 now.
+    """
+    for workflow in WORKFLOWS:
+        text = workflow.read_text(encoding="utf-8")
+        assert "/releases/latest/download/" not in text, workflow.name

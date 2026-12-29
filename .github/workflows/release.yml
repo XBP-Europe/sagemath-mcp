@@ -709,10 +709,24 @@ jobs:
                 end)' \
             server.json > server.tmp && mv server.tmp server.json
           cat server.json
+      # Pinned with its checksum: this binary runs with the registry's OIDC
+      # login, and `releases/latest` handed it whatever was published last.
+      # Dependabot cannot move it. To bump, set the version and both digests
+      # from the release's checksums file (registry_<version>_checksums.txt).
       - name: Install mcp-publisher
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.53
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" \
-            | tar xz mcp-publisher
+          case "$(uname -m)" in
+            x86_64) arch=amd64 digest=b9517fc6841361743e14153002a62c0ffc1ec69e51579427cfcd7715bfa7edfa ;;
+            aarch64) arch=arm64 digest=a76ce9d960d2b6cff27f5255e50981970e3714c464eef1a8b14c1a64ecb7edb5 ;;
+            *) echo "no pinned mcp-publisher for $(uname -m)" >&2; exit 1 ;;
+          esac
+          asset="mcp-publisher_linux_${arch}.tar.gz"
+          curl -fsSL -o "$asset" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${asset}"
+          echo "${digest}  ${asset}" | sha256sum -c -
+          tar xzf "$asset" mcp-publisher
       - name: Publish to the MCP registry
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         run: |

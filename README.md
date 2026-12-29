@@ -14,7 +14,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/sagemath-mcp.svg)](https://pypi.org/project/sagemath-mcp/)
 [![MCP](https://img.shields.io/badge/MCP-Model%20Context%20Protocol-purple)](https://modelcontextprotocol.io/)
 [![FastMCP](https://img.shields.io/badge/FastMCP-4.2%2B-green.svg)](https://gofastmcp.com/)
-[![SageMath](https://img.shields.io/badge/SageMath-10.10-orange)](https://www.sagemath.org/)
+[![SageMath](https://img.shields.io/badge/SageMath-11.0-orange)](https://www.sagemath.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://docs.astral.sh/ruff/)
 [![Typed](https://img.shields.io/badge/type--checked-mypy-blue)](https://mypy-lang.org/)
 [![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](https://github.com/XBP-Europe/sagemath-mcp/actions/workflows/ci.yml)
@@ -42,7 +42,7 @@ stated result through a proof ladder and answers `proved` / `refuted` /
 Caller code is **deny-by-default**: the full breadth of Sage mathematics is
 reachable, but imports, the external CAS interfaces, and the file / display /
 persistence primitives are not. The policy accepts **98.9% of SageMath's own
-438,124 documented doctest examples** (4,265 in-scope refusals, every one
+440,856 documented doctest examples** (4,290 in-scope refusals, every one
 attributed to a named rule; 98.9% of 434,374 on the passagemath runtime) while
 refusing the rest — measured on every CI run (see [Security](#security)).
 
@@ -168,8 +168,10 @@ paste caller text into `/bin/sh` (items 114, 116-121, 123 and 124), and before
 offered methods return (items 112 and 113).
 Releases before 0.10.1 cannot even start a worker on
 conda-forge's `sage` unless its environment is activated, which an MCP client
-does not do. That `sage` is 10.10, the release the security artifacts are
-generated from.
+does not do. That `sage` is still 10.10, while the security artifacts are
+generated from 11.0: on it the 25 names new in 11.0 (Ed25519, Twisted Edwards
+curves, `root_sum`) are offered but do not exist, and everything else works
+as on 11.0.
 
 Source install, Docker Compose, and the Kubernetes Helm chart are in
 **[USAGE.md](USAGE.md)**.
@@ -341,7 +343,7 @@ Full threat model and the complete blocked / allowed tables:
 
 ## Requirements
 
-Python 3.12+ and a SageMath runtime (the container image bundles SageMath 10.10;
+Python 3.12+ and a SageMath runtime (the container image bundles SageMath 11.0;
 otherwise `sage` on `PATH`, or the `[passagemath]` extra). Built on
 [FastMCP 4.x](https://gofastmcp.com/).
 

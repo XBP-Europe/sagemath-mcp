@@ -39,8 +39,8 @@ auth:
 podAnnotations: {}
 podLabels: {}
 
-# UID/GID must match the `sage` account in the base image (SageMath 10.10 uses
-# 1001; 10.5 and earlier used 1000). /home/sage is mode 0750, so a mismatched
+# UID/GID must match the `sage` account in the base image (SageMath 10.10 and
+# 11.0 use 1001; 10.5 and earlier used 1000). /home/sage is mode 0750, so a mismatched
 # UID cannot traverse it and the container fails to start. Update these
 # together with the base image in the Dockerfile.
 podSecurityContext:

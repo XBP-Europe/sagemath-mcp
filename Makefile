@@ -33,7 +33,7 @@ integration-test: sage-deps
 # AUDIT_FLOORS_IGNORED names advisories against a floor that no release fixes
 # yet, each explained beside its floor in sage-security-floors.txt (a test
 # requires it). Remove the entry, and raise the floor, once a fix ships.
-AUDIT_FLOORS_IGNORED := CVE-2026-137940
+AUDIT_FLOORS_IGNORED :=
 audit-floors:
 	uv run pip-audit --vulnerability-service osv --no-deps --disable-pip --desc \
 		$(foreach advisory,$(AUDIT_FLOORS_IGNORED),--ignore-vuln $(advisory)) \

@@ -24,9 +24,10 @@
   releases before 0.10.1 cannot start a worker on
   conda-forge's `sage` unless its environment is activated, which an MCP
   client does not do.
-  conda-forge's `sage` is 10.10, the release the allowlist is generated from.
+  conda-forge's `sage` is still 10.10, while the allowlist is generated from
+  11.0: on 10.10 the 25 names new in 11.0 are offered but do not exist.
 - Or a `sage` you already have, on your `PATH` or in the server's own
-  environment. Prefer 10.10: the set of names callers may use is generated from
+  environment. Prefer 11.0: the set of names callers may use is generated from
   a specific SageMath and baked into the package, so a different release can
   offer names this build does not admit.
 - A Sage inside a container is out of reach of a server on the host. `make

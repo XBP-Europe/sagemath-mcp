@@ -13,35 +13,19 @@
 # audit. Three floors were, unnoticed, until 2026-11-08 (mistune, setuptools,
 # virtualenv below).
 
-# GHSA-6q48-6c7w-9gw2 (critical, 2026-10-20): the bundle trusted emSign roots
-# whose intermediate CA keys were compromised. Base image 10.10: 2026.02.25.
-certifi>=2026.10.19
-
-# 28 advisories (3 critical, 16 high) published 2026-10-20/21, among them heap
-# overflows in the TIFF and JPEG code and a Ghostscript argument injection,
-# all fixed in 13.0.0. Base image 10.10: 12.1.1.
-# CVE-2026-137940 (medium, 2026-12-22): integer division and modulo in
-# ImageMath can raise a hardware exception (a crash), in every release to
-# 13.0.0; no release fixes it yet. `make audit-floors` ignores it until one
-# does (AUDIT_FLOORS_IGNORED in the Makefile); then raise this floor and drop
-# the entry. Caller code cannot reach ImageMath: PIL is not offered, and the
-# plotting path (matplotlib) does not use it.
-pillow>=13.0.0
-
 # The rest are advisories against packages the base image bundles but the
 # server never runs or imports: no Jupyter or Tornado server is started, caller
 # code cannot import any of them, and the server opens no outbound HTTP. They
 # are raised so the shipped image carries no known-vulnerable package, not
 # because a path to them was found. Versions are the lowest that clear every
-# advisory open on 2026-10-23; base image 10.10 ships the version in brackets.
+# advisory open on 2026-10-23; base image 11.0 ships the version in brackets.
 
 # Sage's Jupyter notebook stack [jupyter-server 2.17.0, jupyterlab 4.5.6,
-# notebook 7.5.5, nbconvert 7.17.0, mistune 3.2.0, soupsieve 2.8.3,
-# tornado 6.5.5]: 100 advisories between them, up to critical (jupyter-server).
+# notebook 7.5.5, mistune 3.2.0, soupsieve 2.8.3, tornado 6.6]: 100 advisories
+# between them, up to critical (jupyter-server).
 jupyter-server>=2.21.0
 jupyterlab>=4.5.11
 notebook>=7.6.3
-nbconvert>=7.17.2
 # Since raised: GHSA-6m44-fpc8-c3rq / CVE-2026-76098 (high, 2026-09-02), a
 # RecursionError DoS on excessive emphasis markers that 3.3.0 introduced and
 # 3.3.3 fixed, so the old floor of 3.3.0 was itself affected.
@@ -60,22 +44,17 @@ soupsieve>=4.0
 # triple-slash paths, fixed in 6.6.1.
 tornado>=6.6.1
 
-# HTTP client under `requests` [2.6.3]: 10 advisories, up to high.
-urllib3>=2.8.0
-
-# Build and test tooling left in the image [setuptools 82.0.1, virtualenv
-# 21.2.0, pytest 9.0.2]: 20 advisories, up to high.
-# Since raised, because both old floors were themselves affected:
-# GHSA-xmj3-9gf7-h52w (low, Windows path escape in legacy wheel installs),
-# fixed in setuptools 84.1.0; GHSA-4f8h-vr72-p32c (moderate, dangling seed
-# links) and GHSA-cx6f-vjhg-g3cc (high, the bash activator expands an
-# unescaped --prompt), introduced in virtualenv 21.14.8/21.14.9 and fixed in
-# 21.14.10/21.14.13. All published 2026-10-23.
-setuptools>=84.1.0
-virtualenv>=21.14.13
+# Test tooling left in the image [pytest 9.0.2]: advisories up to high.
 pytest>=9.0.3
 
-# Lock library under virtualenv, tox and python-discovery [3.25.2]:
+# Sage's documentation toolchain, under Sphinx 9.2.0 [docutils 0.22.4]:
+# GHSA-c3cf-rq9c-2hg9 (high), TeX injection in the LaTeX writer through image
+# URIs, and GHSA-v94f-35v7-v735 (moderate), XSS through unescaped image alt
+# text in the HTML writers, published 2026-12-22 and fixed in 0.23.1. Sphinx
+# 9.2.0 allows docutils <0.24.
+docutils>=0.23.1
+
+# Lock library under virtualenv, tox and python-discovery [4.2.4]:
 # GHSA-v4x8-3wr5-3wq8 (high), GHSA-9vhv-jxww-xfm5 and GHSA-567q-5qvw-pf92 (low,
 # Windows-only), 2026-10-23/24, affecting 3.20.4 up to 4.2.1. Neither the server
 # nor `sage.all` imports it; virtualenv allows <5 and tox >=3.25, so 4.2.1 fits.

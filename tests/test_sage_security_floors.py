@@ -49,11 +49,28 @@ def test_the_integration_environment_installs_the_floors() -> None:
     assert f"-r {FLOORS.name}" in recipe
 
 
+#: Floors the lock cannot reach because another dependency caps the package,
+#: each with the cap and an entry in TODO.md. An entry must still be below its
+#: floor: once the lock can move, the exemption fails and has to go.
+HELD_BELOW_A_FLOOR = {
+    # passagemath requires sphinx<9, Sphinx 8 allows docutils <0.22, and only
+    # Sphinx 9.2 (Python 3.13+) takes 0.23. Only the `[passagemath]` extra
+    # installs it; the monolithic image gets the floor.
+    "docutils": "sphinx<9",
+}
+
+
 def test_the_lock_is_not_below_any_floor() -> None:
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     locked = {p["name"]: Version(p["version"]) for p in lock["package"] if "version" in p}
+    todo = (ROOT / "TODO.md").read_text(encoding="utf-8")
     for req in _floors():
-        if req.name in locked:
+        if req.name in HELD_BELOW_A_FLOOR:
+            assert locked[req.name] not in req.specifier, (
+                f"uv.lock reached {req}: drop {req.name} from HELD_BELOW_A_FLOOR and TODO.md"
+            )
+            assert f"**{req.name} " in todo and HELD_BELOW_A_FLOOR[req.name] in todo
+        elif req.name in locked:
             assert locked[req.name] in req.specifier, (
                 f"uv.lock has {req.name} {locked[req.name]}, below the floor {req}"
             )

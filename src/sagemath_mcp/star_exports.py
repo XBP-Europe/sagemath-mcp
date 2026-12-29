@@ -62,11 +62,12 @@ STAR_EXPORTS: dict[str, frozenset[str]] = {
         "check_maximal_modules", "check_modular_decomposition", "check_module",
         "children_node_type", "corneil_habib_paul_tedder_algorithm",
         "either_connected_or_not_connected", "equivalent_trees", "form_module",
-        "gamma_classes", "get_module_type", "get_vertices",
+        "gamma_classes", "get_module_type", "get_vertices", "graph_from_quotient",
         "habib_maurer_algorithm", "md_tree_to_graph", "modular_decomposition",
-        "nested_tuple_to_tree", "permute_decomposition", "print_md_tree",
-        "random_md_tree", "random_testing", "recreate_decomposition",
-        "relabel_tree", "str_to_bytes", "tree_to_nested_tuple"
+        "modular_width", "nested_tuple_to_tree", "permute_decomposition",
+        "print_md_tree", "quotient_graph", "random_md_tree", "random_testing",
+        "recreate_decomposition", "relabel_tree", "str_to_bytes",
+        "tree_to_nested_tuple"
     }),
     "sage.coding.binary_code": frozenset({
         "BinaryCode", "BinaryCodeClassifier", "OrbitPartition", "PartitionStack",
@@ -220,9 +221,9 @@ STAR_EXPORTS: dict[str, frozenset[str]] = {
     "sage.structure.set_factories_example": frozenset({
         "AllPairs", "DisjointUnionEnumeratedSets", "ElementWrapper",
         "EnumeratedSets", "Integer", "LazyFamily", "MAX", "PairsX_", "Pairs_Y",
-        "ParentWithSetFactory", "SetFactory", "SingletonPair",
+        "ParentWithSetFactory", "SetFactory", "SingletonPair", "TYPE_CHECKING",
         "TopMostParentPolicy", "UniqueRepresentation", "XYPair", "XYPairs",
-        "XYPairsFactory", "lazy_attribute"
+        "XYPairsFactory", "annotations", "lazy_attribute"
     }),
     "sage.typeset.symbols": frozenset({
         "CompoundAsciiSymbol", "CompoundSymbol", "CompoundUnicodeSymbol",

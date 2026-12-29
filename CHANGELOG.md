@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
+**The SageMath 11.0 release.** The container image moves to SageMath 11.0
+(Python 3.14), and the allowlist, the star exports and the scrub catalog are
+regenerated from it. The rules are unchanged: on SageMath 11.0's own doctests
+98.8813% of the in-scope examples are accepted, against 98.8781% on 10.10.
+The verdict fingerprint moves (2c8722e7...) because the corpus is 11.0's.
+Minor, not patch: 25 names are newly offered and one more helper is stripped,
+and CONTRIBUTING bumps the minor version whenever a tool's output changes.
+Tool names, schemas and descriptions are unchanged.
+
 ### Changed
 
 - **SageMath 11.0.** The container image moves to `sagemath/sagemath:11.0`
@@ -45,6 +56,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   outright. It now runs on Sage's fork backend, which a plain `@parallel`
   uses and which gives the same `((args, kwds), result)` pairs; a function
   that raises still raises.
+- **Python 3.15** is tested (the unit suite, not yet required) and listed
+  in the classifiers; Python 3.14 joins 3.12 and 3.13 as a required check.
+  The `uvx` launchers still ask for Python 3.12.
+- **The release job installs a pinned mcp-publisher** (v1.8.53, checked by
+  sha256) instead of whatever release was latest, and a test refuses any
+  workflow that downloads a `releases/latest` asset.
 
 ## [0.16.0] - 2026-12-20
 

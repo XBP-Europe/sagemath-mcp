@@ -94,7 +94,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.creds.outputs.present == 'true'
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Install the ${{ matrix.cli }} CLI
         # Deliberately UNPINNED, and the one place in this repository where that

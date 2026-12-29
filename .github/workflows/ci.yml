@@ -110,10 +110,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The same step as release.yml's chart job, so CI lints with the Helm the
+      # release does (the latest), and Dependabot moves the action. It replaced
+      # a hand-downloaded Helm 3.15.2 (June 2024) that nothing updated.
       - name: Install Helm
-        run: |
-          curl -sSL https://get.helm.sh/helm-v3.15.2-linux-amd64.tar.gz | tar -xz
-          sudo mv linux-amd64/helm /usr/local/bin/helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Helm lint
         run: helm lint charts/sagemath-mcp
       - name: Helm template

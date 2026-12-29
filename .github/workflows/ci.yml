@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -57,21 +57,21 @@ jobs:
           path: coverage.xml
 
   test-newest:
-    # The newest CPython a Sage runtime ships for: conda-forge builds `sage`
-    # for 3.14, and its sagemath-mcp package was checked on it. Not required
-    # yet, and a job of its own rather than a third leg of `test` on purpose:
-    # integration, smoke and passagemath need `test`, so a failing leg there
-    # would skip all three, and branch protection counts a skipped required
-    # check as passed. Promote it by moving the version into `test`'s matrix
-    # and adding `test (3.14)` to the required checks.
-    name: test (3.14)
+    # The newest CPython, ahead of any Sage runtime: 3.14 (SageMath 11.0's
+    # Python) was promoted from here into `test` on 2026-12-29. Not required,
+    # and a job of its own rather than a leg of `test` on purpose: integration,
+    # smoke and passagemath need `test`, so a failing leg there would skip all
+    # three, and branch protection counts a skipped required check as passed.
+    # Promote it by moving the version into `test`'s matrix and adding
+    # `test (3.15)` to the required checks.
+    name: test (3.15)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: .tool-versions
-          python-version: "3.14"
+          python-version: "3.15"
           enable-cache: true
       - name: Create virtual environment
         run: uv venv

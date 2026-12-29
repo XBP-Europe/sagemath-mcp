@@ -37,7 +37,7 @@ def test_the_note_does_not_overstate_the_protection() -> None:
     claiming protection without those qualifiers would read as stronger than
     it is."""
     prose = " ".join(SUPPORT.split())
-    assert "requires nine status checks" in prose
+    assert re.search(r"requires \w+ status checks", prose)
     assert "does not require an approving review" in prose
     assert "administrator enforcement is off" in prose
 
@@ -54,18 +54,50 @@ def test_the_note_cites_the_incident_rather_than_only_the_principle() -> None:
     )
 
 
-def test_the_claimed_check_count_matches_the_workflows() -> None:
-    """Nine required status checks is a number, and numbers in prose drift.
-    It cannot be read from the API without admin rights in CI, so this checks
-    the weaker thing it can: that the repository still has at least that many
-    distinct CI jobs to require."""
+# The ci.yml jobs that run without being required: the unit suite on the
+# newest CPython, ahead of any Sage runtime (TESTING.md, "CI").
+NOT_REQUIRED_JOBS = {"test-newest"}
+NUMBER_WORDS = {
+    8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve",
+    13: "thirteen", 14: "fourteen", 15: "fifteen",
+}
+
+
+def _required_checks() -> list[str]:
+    """The check names ci.yml's required jobs report: a matrix job reports one
+    per leg, as `name (value)`, and a job reports its `name` or else its id."""
     import yaml
 
-    jobs = set()
-    for workflow in (ROOT / ".github" / "workflows").glob("*.yml"):
-        config = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-        jobs |= set(config.get("jobs") or {})
-    assert len(jobs) >= 9, (
-        f"SUPPORT.md claims nine required status checks; only {len(jobs)} "
-        "jobs exist across all workflows"
+    config = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
+    checks = []
+    for job_id, job in config["jobs"].items():
+        if job_id in NOT_REQUIRED_JOBS:
+            continue
+        name = job.get("name") or job_id
+        legs = (job.get("strategy") or {}).get("matrix", {}).get("python-version")
+        checks += [f"{name} ({leg})" for leg in legs] if legs else [name]
+    return checks
+
+
+def test_the_claimed_check_count_matches_the_workflows() -> None:
+    """A number in prose drifts: this one said nine for weeks after #406 made
+    `test (3.14)` the tenth. Branch protection cannot be read without admin
+    rights in CI, so the count comes from ci.yml's jobs, less the lane that is
+    documented as not required, and SUPPORT.md, TESTING.md and CLAUDE.md must
+    all say it."""
+    checks = _required_checks()
+    word = NUMBER_WORDS[len(checks)]
+    prose = " ".join(SUPPORT.split())
+    assert f"requires {word} status checks" in prose, (
+        f"ci.yml has {len(checks)} required checks ({', '.join(checks)}); "
+        "SUPPORT.md gives another count"
     )
+    testing = " ".join((ROOT / "TESTING.md").read_text("utf-8").split())
+    listed = re.search(
+        rf"{word.capitalize()} jobs are required by branch protection on `main`: (.*?)\. ",
+        testing,
+    )
+    assert listed, f"TESTING.md does not say {word.capitalize()} jobs are required"
+    assert sorted(re.findall(r"`([^`]+)`", listed.group(1))) == sorted(checks)
+    claude = " ".join((ROOT / "CLAUDE.md").read_text("utf-8").split())
+    assert f"All {word} are required on `main`" in claude

@@ -7,7 +7,7 @@
 - `docker-compose.yml` spins up the Sage-backed MCP server locally; the Helm chart under `charts/sagemath-mcp` mirrors the deployment knobs for Kubernetes and enforces the non-root `sage` user (UID/GID 1001 on SageMath 11.0).
 - Release workflow publishes signed images to `ghcr.io/xbp-europe/sagemath-mcp`; verify with Cosign if you consume the container directly.
 - Configure Git hooks after cloning: `git config core.hooksPath .githooks` (pre-push runs `uv run ruff check`).
-- Use `scripts/run_ci_simulation.sh` to approximate `.github/workflows/ci.yml` locally (requires Docker, Helm, uv; it uses whichever Docker Compose is installed and says so, rather than skipping the smoke test when only v2 is present).
+- Use `scripts/run_ci_simulation.sh` to approximate `.github/workflows/ci.yml` locally (requires Docker and uv, and lints the chart with the Helm installed, if any; it uses whichever Docker Compose is installed and says so, rather than skipping the smoke test when only v2 is present).
 - Every workflow installs the uv pinned in `.tool-versions`, and a test fails on a `setup-uv` step that does not read it. Dependabot cannot move the pin: change it by hand, re-run `make passagemath-lock` with the new uv, and commit both together.
 - The checks branch protection requires on `main` are listed in `TESTING.md` (CI). Renaming or adding a required job means changing branch protection too, and the count stated in `TESTING.md`, `SUPPORT.md` and `CLAUDE.md`.
 

@@ -25,8 +25,9 @@ Tool names, schemas and descriptions are unchanged.
   regenerated from it: 25 more names are offered (Ed25519 signing and
   verification, Twisted Edwards curves, `root_sum`, `fma`), `get_include_dirs`
   joins the stripped helpers, and five more names come through the vetted star
-  exports. On SageMath 11.0's own doctests 98.8813% of 440,856 examples are
-  accepted (10.10: 98.8781% of 438,124); the rules are unchanged. The `sage`
+  exports. On SageMath 11.0's own doctests 98.8813% of the 383,480 in-scope
+  examples (440,856 in all) are accepted (10.10: 98.8781%); the rules are
+  unchanged. The `sage`
   user is still UID/GID 1001, so Compose and the Helm chart apply as before.
   conda-forge's `sage` is still 10.10: there the 25 new names are offered but
   do not exist. Six security floors go, because the 11.0 image ships those

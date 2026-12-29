@@ -4,16 +4,18 @@
 # integration suite runs on) both install this file, so CI tests exactly what
 # the image ships. pip only acts when the installed version is below a floor.
 # The passagemath runtime takes these packages from uv.lock instead, and
-# tests/test_sage_security_floors.py fails if the lock falls below a floor.
+# tests/test_sage_security_floors.py fails if the lock falls below a floor,
+# except for a package it lists in HELD_BELOW_A_FLOOR with what holds it there
+# (docutils: passagemath's `sphinx<9`, tracked in TODO.md).
 #
 # Remove a line once the base image ships a version at or above it.
 #
 # A floor must not itself be vulnerable: `make audit-floors` audits every
 # floor at its exact version against OSV, in CI's security job and the weekly
-# audit. Three floors were, unnoticed, until 2026-11-08 (mistune, setuptools,
-# virtualenv below).
+# audit. Three floors were, unnoticed, until 2026-11-08: mistune below, and
+# setuptools and virtualenv, whose floors went with the 11.0 image.
 
-# The rest are advisories against packages the base image bundles but the
+# These are advisories against packages the base image bundles but the
 # server never runs or imports: no Jupyter or Tornado server is started, caller
 # code cannot import any of them, and the server opens no outbound HTTP. They
 # are raised so the shipped image carries no known-vulnerable package, not
@@ -50,8 +52,8 @@ pytest>=9.0.3
 # Sage's documentation toolchain, under Sphinx 9.2.0 [docutils 0.22.4]:
 # GHSA-c3cf-rq9c-2hg9 (high), TeX injection in the LaTeX writer through image
 # URIs, and GHSA-v94f-35v7-v735 (moderate), XSS through unescaped image alt
-# text in the HTML writers, published 2026-12-22 and fixed in 0.23.1. Sphinx
-# 9.2.0 allows docutils <0.24.
+# text in the HTML writers, published 2026-12-04 (reviewed 2026-12-22) and
+# fixed in 0.23.1. Sphinx 9.2.0 allows docutils <0.24.
 docutils>=0.23.1
 
 # Lock library under virtualenv, tox and python-discovery [4.2.4]:

@@ -24,13 +24,14 @@ Before asking, [USAGE.md](USAGE.md) is the manual and
 Fixes land on `main` and ship in the next release; nothing is backported to
 earlier versions unless there is a compelling reason. Upgrade before reporting.
 
-**Python.** 3.12, 3.13 and 3.14 (`requires-python >= 3.12`). 3.12 and 3.13 are
-the required CI matrix; 3.14 runs the unit suite on every push without being
-required yet, since conda-forge builds `sage` for it. The `[passagemath]` extra
-is tested on 3.12 only: on 3.13 and later its dependency `memory-allocator`
-0.1.4 has no wheel and builds from source, which needs a C compiler. A new
-CPython minor is added to CI once the Sage runtimes below ship wheels or an
-image for it, not before.
+**Python.** 3.12, 3.13 and 3.14 (`requires-python >= 3.12`). All three are
+the required CI matrix; 3.14 since 2026-12-29, when SageMath 11.0 moved the
+image onto it. 3.15 runs the unit suite on every push without being required,
+ahead of any Sage runtime. The `[passagemath]` extra is tested on 3.12 only:
+on 3.13 and later its dependency `memory-allocator` 0.1.4 has no wheel and
+builds from source, which needs a C compiler. A new CPython minor enters CI as
+a lane that is not required, and joins the required matrix once a Sage
+runtime runs on it.
 
 **Sage runtimes.** Two, with different guarantees:
 
@@ -62,8 +63,10 @@ privileges. See the threat model in [SECURITY.md](SECURITY.md).
 
 Releases are **tag-driven, not calendar-driven**: a version ships when a change
 warrants it. In practice that has been every few weeks during active development;
-a security fix ships as soon as it is verified against real Sage, as a patch
-release. Pre-releases carry a `-beta.N` suffix and are not supported versions.
+a security fix ships as soon as it is verified against real Sage, in the next
+release. That is usually a minor one, because a fix that refuses something
+changes what a tool returns (the rule below). Pre-releases carry a `-beta.N`
+suffix and are not supported versions.
 
 Versioning is [semantic](https://semver.org/) with one project-specific rule: a
 tool returning a **different value** than the previous release is a *minor* bump
@@ -108,7 +111,7 @@ than leaving a reader to infer it from a badge.
 
 **No second person reads a change before it lands.** One account opens and
 merges everything, including every security fix. `main` is protected and
-requires nine status checks to pass, but it does not require an approving
+requires ten status checks to pass, but it does not require an approving
 review, and administrator enforcement is off — so the gates are the automated
 ones, and the maintainer can in principle bypass those too.
 

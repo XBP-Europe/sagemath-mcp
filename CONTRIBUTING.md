@@ -97,9 +97,11 @@ code, so they are listed here rather than discovered.
   release Dockerfile and `make sage-deps` both install the file, so the
   integration suite runs on what the image ships, and
   `tests/test_sage_security_floors.py` fails if either stops installing it or
-  if `uv.lock` (the passagemath runtime) falls below a floor. Use the lowest
-  version that clears every open advisory, not the newest release, and check
-  it with `make audit-floors`: it audits each floor at its exact version
+  if `uv.lock` (the passagemath runtime) falls below a floor. A package the
+  lock cannot raise goes in that test's `HELD_BELOW_A_FLOOR` with what holds
+  it, and in `TODO.md`; the test then fails once it is no longer held. Use the
+  lowest version that clears every open advisory, not the newest release, and
+  check it with `make audit-floors`: it audits each floor at its exact version
   against OSV, and CI and the weekly audit run it too. Dependabot is kept out
   of this file because it lifts every floor to the newest release. Remove a
   floor once the base image catches up.

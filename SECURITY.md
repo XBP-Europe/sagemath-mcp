@@ -39,9 +39,12 @@ cosign verify ghcr.io/xbp-europe/sagemath-mcp:0.17.0 \
 ```
 
 Releases publish four tags: `v0.17.0` (the git ref), `0.17.0` (pin a patch),
-`0.17` (track the minor line and pick up security patches) and `latest`, each
-with a `-passagemath` twin for the amd64+arm64 image. All four point at one
-digest, which is what is signed, so the tag you verify through does not matter.
+`0.17` (track the minor line) and `latest`, each with a `-passagemath` twin for
+the amd64+arm64 image. All four point at one digest, which is what is signed,
+so the tag you verify through does not matter. `0.17` moves only on a `0.17.x`
+release, and security fixes usually ship as a minor release (a fix that refuses
+something changes a tool's output, see [SUPPORT.md](SUPPORT.md)), so only
+`latest` is sure to follow them.
 
 Expect three entries for the primary image -- the cosign signature, the SLSA
 provenance and the SPDX SBOM -- and two for `-passagemath`, which carries no

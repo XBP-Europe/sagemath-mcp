@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-30
+
+**The SageMath 10.10 fix.** 0.17.0's star-export lists come from SageMath 11.0,
+and on 10.10, the `sage` conda-forge ships, two vetted star imports that
+worked in 0.16.0 raised ImportError. The worker now imports only the listed
+names the installed module has. Minor, not patch: those imports now succeed
+where 0.17.0 failed, and CONTRIBUTING bumps the minor version whenever a
+tool's output changes. On SageMath 11.0 nothing changes: the corpus verdict
+fingerprint (2c8722e7...), the tool inventory, the generated code and the
+allowlists are as in 0.17.0.
+
 ### Fixed
 
 - **Two vetted star imports work again on SageMath 10.10**, the `sage` that

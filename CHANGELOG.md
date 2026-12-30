@@ -17,8 +17,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are now judged alike, and an interface object's `.sage()` is refused for
   the interface, by the runtime boundary or as an external program, with a
   message that says so. On SageMath 11.0's doctests 35 more examples are
-  accepted (98.8904%, 4,255 refused), and 101 of the 139 the old rule
-  refused now name the external program they call.
+  accepted (98.8904%, 4,255 refused; passagemath 98.9783%, 21 more), and
+  101 of the 139 the old rule refused now name the external program they
+  call.
 
 ## [0.18.0] - 2026-12-30
 

@@ -9215,6 +9215,10 @@ messages changed. The 35 now accepted pass the validator; like every
 accepted example, an interface object among them is still refused by the
 runtime boundary when it runs.
 
+On the passagemath runtime (10.8.17, its CI lane): 363,454 -> 363,475
+accepted (98.9726% -> 98.9783%), 3,773 -> 3,752 refused; fingerprint
+934678a3....
+
 ### Status
 
 Fixed 2026-12-30.

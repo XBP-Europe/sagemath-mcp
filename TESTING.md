@@ -288,8 +288,8 @@ were both forms nobody had. `test_sage_doctest_corpus.py` closes that by running
 440,856 of them on 11.0, through `preparse` + `validate_module`, grouped by docstring so
 names bound early in a block authorise reads later, exactly as a session does.
 It takes 48 seconds and answers one question at scale — *would this server
-refuse the mathematics SageMath itself documents?* Measured against 11.0: 98.8813%
-of in-scope examples accepted as of 2026-12-28 (the first measurement read
+refuse the mathematics SageMath itself documents?* Measured against 11.0: 98.8904%
+of in-scope examples accepted as of 2026-12-30 (the first measurement read
 97.81%; `docs/sage_doctest_corpus.md` keeps the ledger), every refusal
 attributable to a rule that is named and capped in the file, and no allowlist
 gap in any mathematical name. The passagemath CI lane runs the same sweep on

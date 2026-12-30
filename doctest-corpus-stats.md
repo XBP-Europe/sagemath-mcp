@@ -6,9 +6,9 @@ The most important functional test of the security guardrails: every
 the mathematics Sage itself documents. Generated on every run of
 `tests/test_sage_doctest_corpus.py`; counts only, never corpus text.
 
-- Generated: 2026-12-28 11:41:28 UTC
+- Generated: 2026-12-30 10:40:04 UTC
 - SageMath: 11.0 (`/home/sage/sage/local/var/lib/sage/venv-python3.14/lib/python3.14/site-packages/sage`)
-- Verdict fingerprint: `2c8722e7615893b03a15e9e91756d38016fffd8294d14fa081f6bf385be4671a`
+- Verdict fingerprint: `96578a5a5635f327703654ba9c42ce75c0abd2fe57b797eedc9e1b65aba79f54`
 
 The fingerprint is a SHA-256 over every example's outcome, refusal
 messages in full. It changes whenever any single verdict changes, even
@@ -19,11 +19,11 @@ when every count above stays the same.
 | Source files | 3,204 |
 | Docstrings | 60,896 |
 | Examples | 440,856 |
-| Accepted | 379,190 |
-| Refused | 4,290 |
+| Accepted | 379,225 |
+| Refused | 4,255 |
 | Excluded (out of scope by design) | 57,196 |
 | Unparsed | 180 |
-| **Acceptance (in-scope)** | **98.8813%** |
+| **Acceptance (in-scope)** | **98.8904%** |
 | Required acceptance | 98.50% |
 | Required accepted examples | 250,000 |
 
@@ -35,11 +35,11 @@ ceiling, or `test_every_refusal_is_a_rule_we_meant_to_write` fails.
 
 | Count | Share of in-scope | Rule |
 | ---: | ---: | --- |
-| 1,962 | 0.5116% | `'X' is not offered: it spawns an external program, and this server does the same mathema` |
+| 2,063 | 0.5380% | `'X' is not offered: it spawns an external program, and this server does the same mathema` |
 | 1,208 | 0.3150% | `'X' is not a name this server offers` |
 | 598 | 0.1559% | `Reaching into the 'X' module is not permitted, and 'X' is not offered under any other sp` |
-| 215 | 0.0561% | `Reaching into the 'X' module is not permitted; name the function directly: 'X'` |
-| 89 | 0.0232% | `Access through 'X' is blocked ('X' is not permitted in Sage executions)` |
+| 92 | 0.0240% | `Access through 'X' is blocked ('X' is not permitted in Sage executions)` |
+| 76 | 0.0198% | `Reaching into the 'X' module is not permitted; name the function directly: 'X'` |
 | 72 | 0.0188% | `Access to 'X' is blocked: writing files is not available to caller code` |
 | 48 | 0.0125% | `'X' may be called but not reached into: latex(expr) builds a string, while its attribute` |
 | 38 | 0.0099% | `Call to forbidden function 'X' is blocked` |

@@ -2840,6 +2840,64 @@ def test_a_refusal_does_not_send_the_caller_after_a_name_that_is_not_there():
     assert "name the function directly" not in message
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "QQ(1).sage()",
+        "[QQ(1)][0].sage",
+        "(matrix([[1]]) + 1).sage()",
+        "(lambda v: v)(QQ(1)).sage()",
+    ],
+)
+def test_a_sage_method_on_a_computed_value_is_not_the_sage_module(code):
+    """`a = QQ(1); a.sage()` was accepted and `QQ(1).sage()` refused, as
+    "Reaching into the 'sage' module ... name the function directly: 'sage'"
+    (REVIEW_ACTIONS 134). `attribute_segments` leaves out a root that is not a
+    Name, so the method `.sage` read as the root of a module path. Reading an
+    attribute off a computed value is what the bound form does, which was
+    always accepted; the runtime boundary judges the value the same way in
+    both spellings.
+    """
+    validate_module(ast.parse(code), code=code)
+
+
+def test_the_bound_form_of_a_sage_method_was_already_accepted():
+    """The counterpart of the spellings above, so the two cannot drift apart."""
+    code = "a = QQ(1)\nb = a.sage()"
+    validate_module(ast.parse(code), code=code)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # One segment past `.sage` is a path again, whatever the root.
+        "QQ(1).sage.misc",
+        "QQ(1).sage.misc.persist.unpickle_global",
+        "things[0].sage.rings.ideal.Katsura",
+        # The `sage` name itself stays unreadable.
+        "sage",
+        "sage.all",
+        "(sage).misc",
+    ],
+)
+def test_only_a_terminal_sage_method_on_a_computed_value_is_accepted(code):
+    with pytest.raises(SecurityViolation):
+        validate_module(ast.parse(code), code=code)
+
+
+def test_a_sage_method_on_an_interface_object_is_refused_for_the_interface():
+    """101 of the 139 corpus examples the old refusal caught called `.sage()` on
+    an external program's object (Macaulay2, libgap, FriCAS, R, ...). They stay
+    refused, now for the reason that applies, which the old message never named.
+    """
+    code = "gp('2 + 2').sage()"
+    with pytest.raises(SecurityViolation) as excinfo:
+        validate_module(ast.parse(code), code=code)
+    message = str(excinfo.value)
+    assert "'gp' is not offered" in message
+    assert "Reaching into" not in message
+
+
 def test_a_refusal_still_names_the_alternative_when_there_is_one():
     """The converse, and the reason the message had to become conditional
     rather than simply honest: for a leaf the server does offer, the original

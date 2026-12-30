@@ -78,12 +78,12 @@ why a failing assertion prints its examples instead of storing them.
 A Sage upgrade moves the baselines. A *drop* in acceptance is the signal; refresh
 by reading the report a failing assertion prints.
 
-## What it measured (SageMath 11.0, measured 2026-12-28 on the migration branch)
+## What it measured (SageMath 11.0, measured 2026-12-30)
 
 ```
 3,204 files, 60,896 docstrings, 440,856 examples
-accepted 379,190   refused 4,290   out of scope 57,196   unparsed 180
-acceptance among in-scope examples: 98.88%   (enforced floor: 98.50%)
+accepted 379,225   refused 4,255   out of scope 57,196   unparsed 180
+acceptance among in-scope examples: 98.89%   (enforced floor: 98.50%)
 ```
 
 A sweep of the refusals on 2026-12-22 (SageMath 10.10, 4,265 refused) found no
@@ -164,7 +164,10 @@ names more in the allowlist: Ed25519, Twisted Edwards curves, `root_sum`;
 `get_include_dirs` more in the denylist; five more star-export names), the
 sweep covers 440,856 examples and accepts 98.8813% of those in scope, with
 4,290 refused (10.10 on 2026-12-15: 98.8781%, 4,265 of 438,124). The rule
-shape is unchanged; 11.0 simply documents more.
+shape is unchanged; 11.0 simply documents more. Item 134 (2026-12-30) then
+stopped reading a `.sage()` called on a computed value as the `sage`
+module: 35 more accepted (98.8904%, 4,255 refused), and 101 of the 139
+it had refused are refused for the external program they call instead.
 
 The acceptance ratio is **blind to the import rewrite by construction**: any
 example containing an import is skipped before validation, so an import that is

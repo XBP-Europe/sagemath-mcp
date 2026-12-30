@@ -740,9 +740,16 @@ def _refuse_forbidden_attribute_chain(node: ast.Attribute, ctx: _ValidationConte
         len(segments) == 2
         and (segments[0], segments[1]) in policy.allowed_module_attributes
     )
+    # One segment is an attribute read off a computed value: `QQ(1).sage()`.
+    # A base that is not a Name leaves no root in `segments`, so the method
+    # `.sage` read as the `sage` module (item 134). The bound form
+    # `a = QQ(1); a.sage()` was always accepted, and `QQ(1).sage.misc` is
+    # still refused on its own, longer node.
+    read_off_a_value = len(segments) == 1
     if (
         segments
         and segments[0] in policy.forbidden_attribute_roots
+        and not read_off_a_value
         and not _star_export_spelling(node, policy)
         and id(node) not in permitted_chain_nodes
     ):

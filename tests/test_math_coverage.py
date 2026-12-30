@@ -1133,6 +1133,37 @@ async def test_the_star_imports_sage_11_extended_compute() -> None:
 
 @requires_sage
 @pytest.mark.asyncio
+async def test_a_sage_method_on_a_computed_value_runs_as_the_bound_form_does() -> None:
+    """`QQ(1).sage()` was refused as reaching into the `sage` module while
+    `a = QQ(1); a.sage()` was accepted (REVIEW_ACTIONS 134). Now neither
+    spelling is decided by the validator's module rule: each meets what the
+    bound form always met, an interface object's `.sage()` included, which
+    the runtime boundary refuses the same way in both."""
+    from sagemath_mcp.errors import SageEvaluationError
+
+    async def outcome(session, code: str) -> str:
+        try:
+            return "value: " + await _value(session, code)
+        except SageEvaluationError as exc:
+            message = str(exc).split(" [snippet:")[0]
+            assert "Reaching into the 'sage' module" not in message
+            return "refused: " + message
+
+    session = await _session("dot-sage")
+    try:
+        await _value(session, "G = SymmetricGroup(3)")
+        for one_line, bound in (
+            ("QQ(1).sage()", "v = QQ(1)\nv.sage()"),
+            ("G.gap().sage()", "v = G.gap()\nv.sage()"),
+            ("G.gap().Size().sage()", "v = G.gap().Size()\nv.sage()"),
+        ):
+            assert await outcome(session, one_line) == await outcome(session, bound)
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
 async def test_an_unvetted_star_import_stays_refused() -> None:
     """The subsystem is a curated exception, not an opening of imports. A module
     that is not on the list -- and a name a listed module does not export -- are

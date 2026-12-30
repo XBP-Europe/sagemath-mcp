@@ -7,6 +7,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`.sage()` on a computed value is no longer refused as the `sage`
+  module.** `QQ(1).sage()` and `G.gap().sage()` were refused with "Reaching
+  into the 'sage' module ... name the function directly: 'sage'", while
+  `v = G.gap(); v.sage()` was accepted: with no name at the front of the
+  chain, the method read as the module (REVIEW_ACTIONS 134). Both spellings
+  are now judged alike, and an interface object's `.sage()` is refused for
+  the interface, by the runtime boundary or as an external program, with a
+  message that says so. On SageMath 11.0's doctests 35 more examples are
+  accepted (98.8904%, 4,255 refused; passagemath 98.9783%, 21 more), and
+  101 of the 139 the old rule refused now name the external program they
+  call.
+
 ## [0.18.0] - 2026-12-30
 
 **The SageMath 10.10 fix.** 0.17.0's star-export lists come from SageMath 11.0,

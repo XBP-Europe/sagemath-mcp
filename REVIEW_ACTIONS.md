@@ -9156,3 +9156,69 @@ operator holds `F`, which is judged as the function now.
 ### Status
 
 Fixed 2026-12-20; the review of #383 fixed 2026-12-20; its next review fixed 2026-12-20; its last review's notes followed up 2026-12-20; the review of #387 fixed 2026-12-20.
+
+## 134. A `.sage()` read off a computed value was refused as reaching into the `sage` module — low — DONE
+
+### What was wrong
+
+`a = QQ(1); a.sage()` was accepted and `QQ(1).sage()` was refused, with
+"Reaching into the 'sage' module is not permitted; name the function
+directly: 'sage'". The module rule reads a chain's first segment as its
+root, and `attribute_segments` leaves out a root that is not a Name, so in
+`<call>.sage`, `<subscript>.sage` or `(a + b).sage` the method `.sage` was
+read as the `sage` module. Interface objects convert back with `.sage()`,
+so SageMath's own doctests write it often: the 2026-12-30 sweep on 11.0
+counted 139 refusals of exactly this shape, every one a single segment.
+
+Found 2026-12-30 by the refusal analysis
+(`scripts/analyse_module_reach.py` recovered no `sage`-rooted chain for
+them; the leaf the message named was `sage` itself).
+
+### Why low
+
+Nothing was reachable that should not be: the refusal was a false positive,
+and the bound form, accepted all along, reads the same attribute off the
+same value. What it cost was the message. Of the 139, 101 call `.sage()` on
+an external program's object (Macaulay2, libgap, FriCAS, R, Magma, gp, ...)
+and were told to name a function that does not exist, instead of why they
+were refused.
+
+### The fix
+
+A chain of one segment is an attribute read off a computed value, and the
+module rule now leaves it to the rules that judge such reads
+(`_refuse_forbidden_attribute_chain`, `read_off_a_value`). Only that
+shape: `QQ(1).sage.misc` still fails on its own two-segment node, and every
+case of item 89's list (`things[0].sage.rings.ideal.Katsura` among them)
+stays refused. At runtime the value is judged as it always was: on real
+Sage `G.gap().sage()` is refused by the boundary ("Attribute 'sage' of
+`G.gap()` is not offered. A GAP object evaluates GAP code ..."), exactly as
+`v = G.gap(); v.sage()` is.
+
+### How to verify
+
+`tests/test_security_bypass.py` accepts four one-line spellings, checks the
+bound form beside them, refuses the longer chains and the bare `sage`, and
+checks that `gp('2 + 2').sage()` is refused for `gp`, not for the module.
+On real Sage, `test_a_sage_method_on_a_computed_value_runs_as_the_bound_form_does`
+asserts the one-line and bound spellings end the same way, for a rational
+and for two GAP objects.
+
+### Corpus
+
+On SageMath 11.0's doctests, 2026-12-30: 379,190 -> 379,225 accepted
+(98.8813% -> 98.8904%), 4,290 -> 4,255 refused. The "name the function
+directly" rule went from 215 to 76, the external-program rule from 1,962
+to 2,063 (ceiling 0.6%, now 0.538%) and the forbidden-access rule from 89 to
+92. The verdict fingerprint moves (96578a5a...), on purpose: 139 verdicts or
+messages changed. The 35 now accepted pass the validator; like every
+accepted example, an interface object among them is still refused by the
+runtime boundary when it runs.
+
+On the passagemath runtime (10.8.17, its CI lane): 363,454 -> 363,475
+accepted (98.9726% -> 98.9783%), 3,773 -> 3,752 refused; fingerprint
+934678a3....
+
+### Status
+
+Fixed 2026-12-30.

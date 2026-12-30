@@ -1191,7 +1191,7 @@ to the release its version names. Inside a session:
 /plugin install sagemath-mcp --marketplace XBP-Europe/sagemath-mcp
 ```
 
-`claude mcp add sagemath -- uvx --python 3.12 --from "sagemath-mcp[passagemath]==0.17.0" sagemath-mcp`
+`claude mcp add sagemath -- uvx --python 3.12 --from "sagemath-mcp[passagemath]==0.18.0" sagemath-mcp`
 does the same without the plugin.
 
 **VS Code (Copilot) and Cursor.** The *Install in VS Code* and *Install in
@@ -1201,7 +1201,7 @@ with the same `uvx` command, unpinned.
 **Gemini CLI.** The repository is itself an extension:
 
 ```bash
-gemini extensions install https://github.com/XBP-Europe/sagemath-mcp --ref v0.17.0
+gemini extensions install https://github.com/XBP-Europe/sagemath-mcp --ref v0.18.0
 ```
 
 Pass the release tag you want as `--ref`; without it you get whatever `main`
@@ -1212,7 +1212,7 @@ removes it.
 local server it is one command:
 
 ```bash
-codex mcp add sagemath -- uvx --python 3.12 --from "sagemath-mcp[passagemath]==0.17.0" sagemath-mcp
+codex mcp add sagemath -- uvx --python 3.12 --from "sagemath-mcp[passagemath]==0.18.0" sagemath-mcp
 ```
 
 All of these install a Sage runtime along with the server through the

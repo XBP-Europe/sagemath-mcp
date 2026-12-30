@@ -67,16 +67,14 @@ Use Python 3.12 for this extra; the `uvx` line asks for it, and uv downloads it
 when the machine has none. 3.12 is the version CI tests it on, and the newest
 for which every dependency ships a wheel: on 3.13 and later `memory-allocator`
 is compiled from source, which needs a C compiler. Without `--python`, uv picks
-its own newest Python (3.15 at the time of writing), and the install fails there.
+its own newest Python, and the install fails there.
 
 passagemath is a pip-installable, modularized SageMath. `from sage.all import *`
 and the worker run unmodified; the server detects the runtime at import and
 loads the matching security artifacts, so the deny-by-default policy is
-equivalent on both. It is pinned exactly (`passagemath-standard==10.8.17`) and
-exercised by its own CI lane — the whole suite plus the doctest-corpus sweep
-against the pin — so a pin bump is verified end to end before it ships. 10.8.12
-to 10.8.14 passed that gate on first try; on 10.8.15 it caught a new CAS
-interface, which the scrub now strips; 10.8.16 and 10.8.17 passed on first try again
+equivalent on both. It is pinned exactly and exercised by its own CI lane —
+the whole suite plus the doctest-corpus sweep against the pin — so a pin bump is
+verified end to end before it ships
 ([docs/passagemath_evaluation.md](docs/passagemath_evaluation.md)).
 macOS and Linux; native Windows support is partial, so on Windows use the
 container or WSL.
@@ -157,21 +155,11 @@ conda install -c conda-forge "sagemath-mcp>=0.16.0" sage
 sagemath-mcp
 ```
 
-The version floor matters, and without it the solver may pick an older
-release. Releases before 0.16.0 lack critical security fixes: caller code
-could choose the source Sage writes into Maxima, GAP, PARI, Singular and gp,
-Sage evaluated caller strings as Python, and Maxima and GAP could start
-programs and write files (REVIEW_ACTIONS items 125-127 and 129-131). Before
-0.15.0 ordinary Sage objects could also write files wherever they were told or
-paste caller text into `/bin/sh` (items 114, 116-121, 123 and 124), and before
-0.14.0 caller code could use the PARI, GAP, Maxima and SymPy objects some
-offered methods return (items 112 and 113).
-Releases before 0.10.1 cannot even start a worker on
-conda-forge's `sage` unless its environment is activated, which an MCP client
-does not do. That `sage` is still 10.10, while the security artifacts are
-generated from 11.0: on it the 25 names new in 11.0 (Ed25519, Twisted Edwards
-curves, `root_sum`) are offered but do not exist, and everything else works
-as on 11.0.
+Keep the version floor: without it the solver may pick an older release that
+lacks critical security fixes. conda-forge's `sage` is 10.10, while the
+security artifacts are generated from 11.0, so there the 25 names 11.0 added
+(Ed25519, Twisted Edwards curves, `root_sum`) are offered but do not exist;
+everything else works as on 11.0.
 
 Source install, Docker Compose, and the Kubernetes Helm chart are in
 **[USAGE.md](USAGE.md)**.

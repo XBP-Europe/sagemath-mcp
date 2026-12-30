@@ -6,7 +6,8 @@ touches them. `sage-security-floors.txt` raises them when a fix lands before a
 new base does. That only works while three places agree: the release
 Dockerfile installs the file, `make sage-deps` installs it for the integration
 suite (otherwise CI tests a Sage the image no longer ships), and uv.lock --
-which the passagemath runtime installs from -- is not below any floor.
+which the passagemath runtime installs from -- is not below any floor, except
+for a package listed in `HELD_BELOW_A_FLOOR` with what holds it there.
 """
 
 from __future__ import annotations

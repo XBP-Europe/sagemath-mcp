@@ -234,10 +234,11 @@ jobs:
           tags: |
             # metadata-action's defaults give only `v0.8.3` and `latest` -- the
             # git ref, verbatim. So there was no way to pin a deployment to a
-            # patch (`0.8.3`) or to track a minor line and pick up security
-            # patches automatically (`0.8`), which is what the chart's own
-            # comment tells operators to do. No `{{major}}`: a bare `0` tag on
-            # a 0.x project promises a stability the version number denies.
+            # patch (`0.8.3`) or to track a minor line (`0.8`). A minor tag
+            # moves only on a patch release of that line, and security fixes
+            # usually ship as minor releases (SUPPORT.md), so only `latest`
+            # is sure to follow them. No `{{major}}`: a bare `0` tag on a 0.x
+            # project promises a stability the version number denies.
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -560,10 +561,11 @@ jobs:
           tags: |
             # metadata-action's defaults give only `v0.8.3` and `latest` -- the
             # git ref, verbatim. So there was no way to pin a deployment to a
-            # patch (`0.8.3`) or to track a minor line and pick up security
-            # patches automatically (`0.8`), which is what the chart's own
-            # comment tells operators to do. No `{{major}}`: a bare `0` tag on
-            # a 0.x project promises a stability the version number denies.
+            # patch (`0.8.3`) or to track a minor line (`0.8`). A minor tag
+            # moves only on a patch release of that line, and security fixes
+            # usually ship as minor releases (SUPPORT.md), so only `latest`
+            # is sure to follow them. No `{{major}}`: a bare `0` tag on a 0.x
+            # project promises a stability the version number denies.
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

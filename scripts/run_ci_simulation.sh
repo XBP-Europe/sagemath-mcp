@@ -7,7 +7,7 @@ cat <<'NOTE'
 Local CI Simulation
 ====================================================
 This script approximates the GitHub Actions workflow defined in .github/workflows/ci.yml.
-It assumes you have uv, docker, Docker Compose (v2 plugin or v1 binary), curl, tar, and sudo available locally.
+It assumes you have uv, docker, Docker Compose (v2 plugin or v1 binary) and Helm available locally.
 NOTE
 
 # Ensure we're in repo root
@@ -24,26 +24,22 @@ fi
 echo "==> Installing dev dependencies"
 uv pip install -e .[dev]
 
-# Step 3: Install Helm if required
-HELM_VERSION=${HELM_VERSION:-v3.15.2}
-if ! command -v helm >/dev/null 2>&1 || ! helm version --short | grep -F "${HELM_VERSION}" >/dev/null 2>&1; then
-  echo "==> Installing Helm ${HELM_VERSION}"
-  curl -sSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz
-  sudo mv linux-amd64/helm /usr/local/bin/helm
-  rm -rf linux-amd64
+# Step 3: Helm lint/template, with the Helm installed here. CI's helm job uses
+# the latest Helm release (azure/setup-helm), as the release does; this script
+# installs nothing and never replaces a system binary.
+if command -v helm >/dev/null 2>&1; then
+  echo "==> Linting the chart with $(helm version --short)"
+  helm lint charts/sagemath-mcp
+  helm template test charts/sagemath-mcp
 else
-  echo "==> Helm ${HELM_VERSION} already available"
+  echo "==> Helm not found: skipping the chart lint (CI's helm job still runs it)"
 fi
 
-# Step 4: Helm lint/template
-helm lint charts/sagemath-mcp
-helm template test charts/sagemath-mcp
-
-# Step 5: Lint and unit tests
+# Step 4: Lint and unit tests
 make lint
 make test
 
-# Step 6: Integration tests (requires running sage container)
+# Step 5: Integration tests (requires running sage container)
 if docker ps --format '{{.Names}}' | grep -Fxq 'sage-mcp'; then
   echo "==> Running integration tests against existing sage-mcp container"
   make integration-test || true
@@ -51,7 +47,7 @@ else
   echo "==> Skipping integration tests (sage-mcp container not running)"
 fi
 
-# Step 7: Docker Compose smoke test & monitoring verification
+# Step 6: Docker Compose smoke test & monitoring verification
 #
 # Compose ships two ways: the v2 plugin (`docker compose`, current) and the v1
 # binary (`docker-compose`, end of life since 2023). This script only looked for
@@ -109,7 +105,7 @@ else
   echo "==> No Docker Compose found (tried 'docker compose' and 'docker-compose'); skipping smoke test"
 fi
 
-# Step 8: Build artifacts
+# Step 7: Build artifacts
 make build
 
 echo "==> CI simulation completed successfully."

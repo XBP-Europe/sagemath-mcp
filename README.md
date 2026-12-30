@@ -41,10 +41,10 @@ stated result through a proof ladder and answers `proved` / `refuted` /
 
 Caller code is **deny-by-default**: the full breadth of Sage mathematics is
 reachable, but imports, the external CAS interfaces, and the file / display /
-persistence primitives are not. The policy accepts **98.9% of SageMath's own
-440,856 documented doctest examples** (4,290 in-scope refusals, every one
-attributed to a named rule; 98.9% of 434,374 on the passagemath runtime) while
-refusing the rest — measured on every CI run (see [Security](#security)).
+persistence primitives are not. The policy accepts **98.9% of the in-scope
+examples among SageMath's own 440,856 documented doctests**
+(4,290 in-scope refusals, every one attributed to a named rule; 98.9% of the
+in-scope ones among 434,374 on the passagemath runtime) while refusing the rest — measured on every CI run (see [Security](#security)).
 
 Full manual: **[USAGE.md](USAGE.md)** — the tools and their parameters, how code
 is interpreted, and the security model in depth.

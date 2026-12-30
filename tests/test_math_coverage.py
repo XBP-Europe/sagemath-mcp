@@ -1111,6 +1111,28 @@ async def test_a_vetted_star_import_computes_and_persists() -> None:
 
 @requires_sage
 @pytest.mark.asyncio
+async def test_the_star_imports_sage_11_extended_compute() -> None:
+    """SageMath 11.0 added names to these two modules' lists, and on 10.10 the
+    expansion imported names the module did not have and failed whole. The
+    worker now imports only what the installed module has; here, on the
+    runtime the lists came from, the mathematics runs."""
+    session = await _session("starimport-11")
+    try:
+        await _value(
+            session, "from sage.graphs.graph_decompositions.modular_decomposition import *"
+        )
+        assert await _value(
+            session,
+            "modular_decomposition(graphs.CompleteGraph(3)).node_type == NodeType.SERIES",
+        ) == "True"
+        await _value(session, "from sage.structure.set_factories_example import *")
+        assert await _value(session, "XYPairs(x=2).cardinality()") == "5"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
 async def test_an_unvetted_star_import_stays_refused() -> None:
     """The subsystem is a curated exception, not an opening of imports. A module
     that is not on the list -- and a name a listed module does not export -- are

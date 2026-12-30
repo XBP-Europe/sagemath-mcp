@@ -8,6 +8,7 @@ before validation sees the code.
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable, Iterable
 
 from .arguments import NAMESPACE_GUARDED
 from .policy import SECURITY_POLICY, SecurityPolicy
@@ -18,6 +19,7 @@ def rewrite_permitted_imports(
     *,
     offered: frozenset[str] | set[str],
     policy: SecurityPolicy | None = None,
+    present: Callable[[str, list[str]], Iterable[str]] | None = None,
 ) -> ast.Module:
     """Drop the imports that would change nothing, before anything is validated.
 
@@ -42,6 +44,12 @@ def rewrite_permitted_imports(
 
     Everything else is left in place for the validator to refuse, with a message
     that now names the alternative.
+
+    A vetted ``from <module> import *`` is expanded to the names its screen
+    listed. *present*, given the module and that list, says which of them the
+    installed module has: the list is generated from one Sage and the server
+    runs on others, and one missing name fails an explicit import whole. Its
+    answer can only narrow the list.
     """
     policy = policy or SECURITY_POLICY
     if not policy.enforce_name_allowlist:
@@ -74,6 +82,9 @@ def rewrite_permitted_imports(
                 # Not the names the namespace guards (item 129): the star would
                 # rebind `factor` to the module's unguarded object.
                 screened = sorted(policy.star_export_modules[node.module] - NAMESPACE_GUARDED)
+                if present is not None:
+                    found = set(present(node.module, screened))
+                    screened = [name for name in screened if name in found]
                 if screened:
                     expanded = ast.ImportFrom(
                         module=node.module,

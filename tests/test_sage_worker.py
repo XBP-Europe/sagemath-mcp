@@ -43,6 +43,52 @@ def test_split_code_without_expression(pure_python_worker):
     assert result is None
 
 
+def test_names_the_module_has_keeps_only_what_the_module_binds():
+    """A star export list generated from a newer Sage can name what an older
+    one lacks; only the names the installed module has are imported."""
+    from sagemath_mcp._sage_worker import _names_the_module_has
+
+    names = ["sqrt", "pi", "name_only_a_later_python_has"]
+    assert _names_the_module_has("math", names) == ["sqrt", "pi"]
+
+
+def test_names_the_module_has_leaves_the_list_when_the_module_will_not_import():
+    """A module this runtime cannot import keeps its whole list, so running the
+    import reports what is wrong with it, as any import would."""
+    from sagemath_mcp._sage_worker import _names_the_module_has
+
+    names = ["a", "b"]
+    assert _names_the_module_has("sagemath_mcp_no_such_module", names) == names
+
+
+def test_names_the_module_has_on_a_real_vetted_module():
+    """On real Sage: every name this runtime's list holds for the module is
+    kept, and a listed name the installed module lacks -- what SageMath 11.0's
+    list was on 10.10 -- is dropped."""
+    pytest.importorskip("sage.all")
+    from sagemath_mcp._artifacts import STAR_EXPORTS
+    from sagemath_mcp._sage_worker import _names_the_module_has
+
+    module = "sage.graphs.graph_decompositions.modular_decomposition"
+    listed = sorted(STAR_EXPORTS[module])
+    assert _names_the_module_has(module, [*listed, "name_only_a_later_sage_has"]) == listed
+
+
+def test_a_vetted_star_import_binds_what_this_runtime_has(pure_python_worker, monkeypatch):
+    """The worker hands the rewrite what the installed module has, so a listed
+    name an older Sage lacks is left out instead of failing the import."""
+    import dataclasses
+
+    policy = dataclasses.replace(
+        SECURITY_POLICY,
+        star_export_modules={"math": frozenset({"sqrt", "name_only_a_later_python_has"})},
+    )
+    monkeypatch.setattr(pure_python_worker, "SECURITY_POLICY", policy)
+    compiled = _split_code("from math import *")
+    imports = [n for n in ast.walk(compiled.prefix) if isinstance(n, ast.ImportFrom)]
+    assert [alias.name for alias in imports[0].names] == ["sqrt"]
+
+
 def test_split_code_preserves_type_ignores():
     code = "value: list[int] = []  # type: ignore[assignment]\nvalue"
     compiled, result, _ = _run_split(code)

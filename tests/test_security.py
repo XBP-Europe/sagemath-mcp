@@ -492,6 +492,47 @@ def test_a_vetted_star_import_is_expanded_to_its_screened_names():
                     policy=policy)
 
 
+def test_a_vetted_star_import_expands_only_to_the_names_the_module_has():
+    """Review of 0.17.0: the list is generated from one Sage, and the server
+    runs on others. SageMath 11.0's list for
+    `sage.graphs.graph_decompositions.modular_decomposition` names three
+    functions 10.10 does not define, and an explicit import of one missing name
+    fails the whole import, so on 10.10 a star import that worked in 0.16.0
+    raised ImportError. The worker says which listed names the module has, and
+    only those are imported."""
+    import ast
+
+    asked = []
+
+    def present(module_name, names):
+        asked.append((module_name, list(names)))
+        return [name for name in names if name != "other"]
+
+    policy = _policy_with_star(_STAR)
+    rewritten = rewrite_permitted_imports(
+        ast.parse("from my.safe.module import *"),
+        offered=frozenset(), policy=policy, present=present,
+    )
+    imports = [n for n in ast.walk(rewritten) if isinstance(n, ast.ImportFrom)]
+    assert [alias.name for alias in imports[0].names] == ["SafeThing", "helper"]
+    assert asked == [("my.safe.module", ["SafeThing", "helper", "other"])]
+
+
+def test_what_the_module_has_can_only_shrink_the_star_expansion():
+    """The answer narrows the reviewed list and never adds to it: a name the
+    module has but the screen did not list stays out of the import."""
+    import ast
+
+    policy = _policy_with_star(_STAR)
+    rewritten = rewrite_permitted_imports(
+        ast.parse("from my.safe.module import *"),
+        offered=frozenset(), policy=policy,
+        present=lambda module_name, names: [*names, "os", "unlisted"],
+    )
+    imports = [n for n in ast.walk(rewritten) if isinstance(n, ast.ImportFrom)]
+    assert [alias.name for alias in imports[0].names] == ["SafeThing", "helper", "other"]
+
+
 def test_a_vetted_star_import_keeps_the_namespace_guards():
     """Item 129, review of #372: `from sage.modular.dims import *` bound
     `factor` to the module's object, past the namespace's guard on it. The

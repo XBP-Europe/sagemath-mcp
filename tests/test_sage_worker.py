@@ -2097,7 +2097,8 @@ def test_every_runtime_hint_row_is_reachable():
 
     for exc_type, needle, hint in _sage_worker._RUNTIME_HINTS:
         exc = {"AttributeError": AttributeError, "TypeError": TypeError,
-               "SyntaxError": SyntaxError}[exc_type](f"prefix {needle} suffix")
+               "SyntaxError": SyntaxError, "RuntimeError": RuntimeError,
+               }[exc_type](f"prefix {needle} suffix")
         resolved = _sage_worker._hint_for(exc)
         expected = {
             "NUMBER_CALLED": _sage_worker._NUMBER_CALLED_HINT,

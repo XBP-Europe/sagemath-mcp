@@ -70,6 +70,10 @@ class SageSessionManager:
         # in coroutine steps with no await between read and write, so the
         # single-threaded event loop already serialises it -- no lock needed.
         self._aliases: dict[str, str] = {}
+        # Keys whose journal this process wrote when it stopped or culled their
+        # workspace: on disk, though no longer in `_sessions`. `shutdown()`
+        # deletes them with the live workspaces' journals.
+        self._journalled: set[str] = set()
         # Spare workers with Sage preloaded but no client identity yet. A new
         # session adopts one instead of paying the ~2s startup import. Filled by
         # warm_up() at server start and topped up in the background; the refill
@@ -212,6 +216,7 @@ class SageSessionManager:
         self._lost_variables.pop(key, None)
         if session is None:
             return False
+        self._note_journalled(key)
         with contextlib.suppress(Exception):
             session.save_journal()
         await session.shutdown()
@@ -397,7 +402,14 @@ class SageSessionManager:
         if not session._code_journal:
             # Falls back to pre-digest filenames so upgrading does not lose state.
             path = session.existing_journal_path()
-            if path:
+            if path and session_id.startswith(RESERVED_SCOPE_PREFIX):
+                # The server's own workspaces are never restored. Their keys are
+                # the same in every process, so one was the only journal a later
+                # process could replay: what a client ran in the readiness
+                # probe's workspace came back at every start (item 136).
+                with contextlib.suppress(SageProcessError):
+                    session._discard_persisted_journal()
+            elif path:
                 journal = SageSession.load_journal(path)
                 if journal:
                     LOGGER.info(
@@ -454,6 +466,7 @@ class SageSessionManager:
         # culling did not -- so with persistence enabled the ordinary idle
         # lifecycle silently discarded state that was meant to survive.
         for sid, session in sessions_to_shutdown:
+            self._note_journalled(sid)
             try:
                 session.save_journal()
             except Exception:  # never let a journal failure block reclaiming a worker
@@ -465,6 +478,18 @@ class SageSessionManager:
         for (sid, _), result in zip(sessions_to_shutdown, results, strict=False):
             if isinstance(result, Exception):
                 LOGGER.warning("Failed to shut down session %s cleanly: %s", sid, result)
+
+    def _note_journalled(self, key: str) -> None:
+        if self.settings.persist_sessions and self.settings.persist_dir:
+            self._journalled.add(key)
+
+    def _delete_journals(self, live: list[str]) -> None:
+        for key in sorted({*live, *self._journalled}):
+            try:
+                SageSession(key, self.settings)._discard_persisted_journal()
+            except SageProcessError as exc:
+                LOGGER.warning("Could not delete the journal of %s at shutdown: %s", key, exc)
+        self._journalled.clear()
 
     def _keep_lost_record(self, key: str, record: dict[str, str]) -> None:
         """Keep a culled workspace's lost variables, within `_LOST_RECORDS_KEPT`."""
@@ -497,12 +522,13 @@ class SageSessionManager:
             spares = list(self._warm_pool) + list(self._warm_in_flight)
             self._warm_pool.clear()
             self._warm_in_flight.clear()
-        # Persist journals before shutting down workers (spares hold no state).
-        for session in sessions:
-            try:
-                session.save_journal()
-            except Exception:
-                LOGGER.debug("Failed to save journal for %s", session.session_id)
+        # A journal brings a workspace back within this process. None outlives
+        # it: no later process can name these keys (a token is an alias held in
+        # memory, a scope is a connection's or this process's, and the
+        # readiness probe's is never restored), so a journal kept at shutdown
+        # was caller code on disk that nothing would read or delete. Spares
+        # hold no state.
+        self._delete_journals([session.session_id for session in sessions])
         to_stop = sessions + spares
         if not to_stop:
             return

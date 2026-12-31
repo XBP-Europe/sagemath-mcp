@@ -9,8 +9,8 @@ resolution-markers = [
     "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version == '3.14.*' and sys_platform != 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and sys_platform == 'win32'",
     "python_full_version == '3.13.*' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
     "python_full_version < '3.13' and sys_platform != 'win32'",
 ]
 
@@ -5821,7 +5821,7 @@ requires-dist = [
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.5.0" },
     { name = "cosmic-ray", marker = "extra == 'dev'", specifier = ">=8.7.0" },
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.15.4" },
-    { name = "fastmcp", specifier = ">=4.2.11,<5" },
+    { name = "fastmcp", specifier = ">=4.2.12,<5" },
     { name = "hatchling", marker = "extra == 'dev'", specifier = ">=1.32.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.167.1" },
     { name = "mcp", extras = ["cli"], marker = "extra == 'cli'", specifier = ">=2.3.0" },

@@ -153,6 +153,11 @@ async def readiness_check(request: Request) -> Response:
             capture_stdout=False,
             timeout_seconds=min(_READINESS_TIMEOUT_SECONDS, runtime.SETTINGS.eval_timeout),
         )
+        # Nothing to replay: every probe appended its `1 + 1` to the journal of
+        # a session that is never idle long enough to be culled, so it grew
+        # by one entry per probe for as long as the server ran -- and with
+        # persistence on, it was saved and replayed by the next start.
+        sage._code_journal.clear()
         ready = result.result == "2"
     except (SageProcessError, SageEvaluationError, TimeoutError) as exc:
         return JSONResponse(

@@ -194,6 +194,7 @@ class _StubEval:
     def __init__(self, result: str | None, exc: Exception | None = None):
         self._result = result
         self._exc = exc
+        self._code_journal: list[tuple[str, bool]] = []
 
     async def evaluate(self, code, **kwargs):
         if self._exc is not None:
@@ -222,6 +223,20 @@ async def test_readiness_is_ready_when_sage_computes(monkeypatch):
     body = json.loads(bytes(response.body).decode("utf-8"))
     assert body["status"] == "ready"
     assert "elapsed_ms" in body
+
+
+async def test_the_readiness_probe_keeps_no_journal(sage_manager):
+    """Each probe's `1 + 1` is not kept: the probe's session is never culled.
+
+    The journal grew by one entry per probe for as long as the server ran
+    (8,640 a day at the chart's 10 s period), and with persistence on it was
+    saved at shutdown and replayed by the next start's first probe.
+    """
+    for _ in range(3):
+        response = await server.readiness_check(object())
+        assert response.status_code == 200
+    probe = await sage_manager.get(server._READINESS_SESSION_KEY)
+    assert probe._code_journal == []
 
 
 async def test_readiness_is_unready_on_a_wrong_answer(monkeypatch):

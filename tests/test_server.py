@@ -1,8 +1,17 @@
 import asyncio
 import contextlib
 import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
 
 import pytest
+from fastmcp import Client
 
 from sagemath_mcp import app, runtime, server
 from sagemath_mcp.tools import core as core_tools
@@ -117,6 +126,70 @@ async def test_lifespan_without_cull_task(monkeypatch):
     async with app._lifespan(server.mcp):
         # Force _CULL_TASK to None to test the branch
         monkeypatch.setattr(app, "_CULL_TASK", None)
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _wait_until_ready(port: int, process: subprocess.Popen, log: Path) -> None:
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        assert process.poll() is None, f"the server exited early:\n{log.read_text()}"
+        with contextlib.suppress(OSError):
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/ready", timeout=2) as reply:
+                if reply.status == 200:
+                    return
+        time.sleep(0.1)
+    pytest.fail(f"the server was not ready within 60 s:\n{log.read_text()}")
+
+
+async def _bind_a_variable_in_a_new_workspace(port: int, name: str) -> None:
+    async with Client(f"http://127.0.0.1:{port}/mcp") as client:
+        started = await client.call_tool("start_sage_session", {"name": name})
+        token = started.structured_content["workspace_token"]
+        bound = await client.call_tool("evaluate_sage", {"code": "a = 5", "session": token})
+        assert not bound.is_error, bound.content
+
+
+def test_stopping_the_http_server_saves_every_workspace_journal(tmp_path):
+    """A SIGTERM to an HTTP server runs the lifespan's shutdown, which saves journals.
+
+    fastmcp 4.2.11 and older ended the process on SIGTERM without running the
+    lifespan's cleanup, so with persistence on, a `docker stop` or a pod restart
+    saved no workspace's journal (found 2026-12-31; fastmcp 4.2.12 runs it).
+    The lifespan tests above call `_lifespan` themselves and cannot see that;
+    this one stops the real server the way a supervisor does.
+    """
+    port = _free_port()
+    log = tmp_path / "server.log"
+    journals = tmp_path / "journals"
+    env = {
+        **os.environ,
+        "SAGEMATH_MCP_FORCE_PYTHON_WORKER": "1",
+        "SAGEMATH_MCP_PERSIST_SESSIONS": "1",
+        "SAGEMATH_MCP_PERSIST_DIR": str(journals),
+    }
+    command = [
+        sys.executable, "-c", "from sagemath_mcp.server import main; main()",
+        "--transport", "streamable-http", "--host", "127.0.0.1", "--port", str(port),
+    ]
+    with log.open("wb") as output:
+        process = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
+    try:
+        _wait_until_ready(port, process, log)
+        asyncio.run(_bind_a_variable_in_a_new_workspace(port, "kept"))
+        process.send_signal(signal.SIGTERM)
+        process.wait(30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+    saved = [json.loads(path.read_text()) for path in journals.rglob("*__kept-*.journal.json")]
+    assert saved == [[{"code": "a = 5", "trusted": False}]], log.read_text()
 
 
 def test_the_health_route_reaches_the_built_http_app() -> None:

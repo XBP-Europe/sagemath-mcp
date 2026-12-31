@@ -25,12 +25,38 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   X.Y.Z), which `scripts/bump_version.py` moves with every release; set
   `image.tag` only to deploy a different one.
 
+- **fastmcp 4.2.11 is now the minimum** (it was 4.2.9), in `pyproject.toml`
+  and the conda recipe. pip keeps an installed fastmcp for as long as it
+  satisfies the requirement, so an environment that had 4.2.9 or 4.2.10 kept
+  what 4.2.11 fixed: a client-chosen `Mcp-Session-Id` reaching another
+  user's session data (GHSA-6hqr-xhrp-282v), background tasks bypassing a
+  mounted server's middleware (GHSA-rr78-9cpj-xghq), unbounded OAuth request
+  bodies (GHSA-qj57-rjw3-rgx3) and a malicious server steering the FastMCP
+  client (GHSA-c2xp-w798-5c6j). None of them reaches what this server uses:
+  it keeps no fastmcp session state, and never scopes a workspace by a
+  session id the client picked (`REVIEW_ACTIONS.md` item 99). The floor keeps
+  them out of the environment all the same.
+
+- **Dependencies refreshed** (2026-12-31): fastmcp 4.2.12, anyio 4.17.0,
+  sse-starlette 5.0.1, typer 0.35.0, cyclopts 5.11.0 and smaller updates in
+  the lock, and numpy 2.6.0 in the passagemath export. Tool names, schemas
+  and descriptions are unchanged. Sphinx, docutils, mpmath and
+  memory-allocator stay where passagemath and Sage hold them.
+
 - **The release job's mcp-publisher moves to v1.8.63**, still checked by
   sha256 before it runs. Its changes since v1.8.53 are to sign-in and
   credential cleanup; the GitHub OIDC login and publish this release uses
   work as before.
 
 ### Fixed
+
+- **Stopping the HTTP server saves the workspaces it persists.** With
+  `SAGEMATH_MCP_PERSIST_SESSIONS=1`, a SIGTERM to an HTTP server
+  (`docker stop`, a pod restart) ended the process without running its
+  shutdown, so no live workspace's journal was saved: only workspaces
+  already stopped or culled had one. fastmcp 4.2.12 runs the shutdown, and
+  the lock moves to it. A test now starts the real server, binds a variable
+  through an MCP client, sends SIGTERM and checks the journal.
 
 - **The passagemath images carry the OCI labels.** The primary image is
   built with `org.opencontainers.image.source`, `revision`, `version`,

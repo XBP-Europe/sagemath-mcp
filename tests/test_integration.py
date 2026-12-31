@@ -755,14 +755,13 @@ async def test_the_caller_allowlist_matches_this_sage():
       cannot reach them, so a Sage upgrade quietly loses functionality. Each one
       needs a look before it is added: this is the review step the whole
       deny-by-default design exists to create.
-    * **Removals** — names the list allows that no longer exist. Harmless to
-      security (reading one is a NameError either way) but the list has gone
-      stale, and stale is how a list stops being read.
+    * **Removals** — names the list allows that this Sage does not bind.
+      Harmless to security (reading one is a NameError either way), but the
+      caller is told the name is offered and then that it does not exist, and
+      an offered name is never declared as a symbol (`tau`, item 135).
 
     Regenerate with the snippet in the failure message, then review the diff.
     """
-    import math
-
     # Through `_artifacts`, not `allowlist` directly, so this validates whichever
     # runtime is installed: the monolithic list under the Docker Sage, the
     # passagemath list under the `[passagemath]` extra. Importing the monolithic
@@ -810,9 +809,9 @@ async def test_the_caller_allowlist_matches_this_sage():
     live = {name for name in namespace if not name.startswith("_")}
     live |= {name for name in _restricted_builtins()
              if not name.startswith("_") and name.isidentifier()}
-    # The generator also covers the pure-Python worker's `from math import *`, so
-    # the comparison has to include those or every one of them reads as drift.
-    live |= {name for name in vars(math) if not name.startswith("_")}
+    # Nothing else counts as live. The generator once added every `math` name for
+    # the pure-Python worker, and this comparison added them back, so 32 names
+    # Sage never binds were offered and NameErrored, unseen (item 135).
 
     additions = sorted(live - ALLOWED_CALLER_NAMES - guarded)
     removals = sorted(ALLOWED_CALLER_NAMES - live)
@@ -966,6 +965,28 @@ async def test_every_sage_spelling_hint_computes():
         assert (await value("find_root(x^2 - 2, 1, 2)")).startswith("1.41421356237")
         assert "x == sqrt(2)" in await value("solve(x^2 - 2 == 0, x)")
         assert (await value("srange(0, 1, 0.25)")).startswith("[0.000000000000000, 0.250")
+        # The `math` names Sage does not bind (item 135).
+        assert await value("log(1000, 10)") == "3"
+        assert await value("log(1 + x)") == "log(x + 1)"
+        assert await value("exp(x) - 1") == "e^x - 1"
+        assert await value("2**x") == "2^x"
+        assert await value("x**(1/3)") == "x^(1/3)"
+        assert await value("real_nth_root(-8, 3)") == "-2"
+        assert await value("sqrt(3**2 + 4**2)") == "5"
+        assert await value("falling_factorial(7, 2)") == "42"
+        assert await value("abs(-3)") == "3"
+        assert await value("180*pi/180") == "pi"
+        assert await value("pi*180/pi") == "180"
+        assert await value("log_gamma(5)") == "log(24)"
+        assert await value("abs(0.1 + 0.2 - 0.3) < 1e-9") == "True"
+        assert await value("RR(NaN).is_NaN()") == "True"
+        assert await value("RR(oo).is_infinity()") == "True"
+        assert await value("oo") == "+Infinity"
+        assert await value("-Infinity") == "-Infinity"
+        assert await value("NaN") == "NaN"
+        assert await value("2*3 + 4") == "10"
+        assert await value("norm(vector([1, 2]) - vector([4, 6]))") == "5"
+        assert await value("vector([1, 2]).dot_product(vector([3, 4]))") == "11"
     finally:
         await session.shutdown()
 

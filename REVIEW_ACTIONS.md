@@ -9222,3 +9222,85 @@ accepted (98.9726% -> 98.9783%), 3,773 -> 3,752 refused; fingerprint
 ### Status
 
 Fixed 2026-12-30.
+
+## 135. Thirty-two Python `math` names were offered that Sage does not bind — low — DONE
+
+### What was wrong
+
+`log10(100)`, `comb(5, 2)` and `fma(2, 3, 4)` passed validation and then
+failed with "name 'log10' is not defined". `scripts/generate_allowlist.py`
+added every name in `vars(math)` to the allowlist, so that the pure-Python
+test worker, which runs `from math import *`, could use them. On SageMath
+11.0, 32 of them have no binding in Sage's namespace: `cbrt`, `comb`,
+`copysign`, `degrees`, `dist`, `exp2`, `expm1`, `fabs`, `fma`, `fmod`,
+`frexp`, `fsum`, `hypot`, `inf`, `isclose`, `isfinite`, `isinf`, `isnan`,
+`ldexp`, `lgamma`, `log10`, `log1p`, `modf`, `nan`, `nextafter`, `perm`,
+`radians`, `remainder`, `sumprod`, `tau`, `trunc`, `ulp`. The passagemath
+list, generated on Python 3.12, had 31 (no `fma`).
+
+Two things made it worse than a late NameError:
+
+- `from math import log10` was dropped before validation, as an import
+  that names only offered names, so the caller still got the NameError.
+- `tau` is a Greek letter, but an offered name is never declared as a
+  symbol, so `tau + 1` failed while `omega + 1` worked. The tools already
+  declared it, because `declare_free_symbols` asks whether Sage binds the
+  name; only `evaluate_sage` failed.
+
+The drift test that compares the allowlist with the installed Sage added
+`vars(math)` to its side of the comparison as well, so its removals check
+never saw these names.
+
+First seen 2026-09-15, when a spelling hint keyed on `comb` never fired
+because validation accepted the name. The cause was found 2026-12-31, when
+the refusal analysis showed `fma` as offered but raising NameError on Sage.
+
+### Why low
+
+Nothing became reachable: every name was a pure function or constant in
+Python's `math`, and a name Sage does not bind can't be read. The cost was
+wrong answers to callers. They were told a name was offered, then that it
+did not exist, and were given no Sage spelling. And `tau` could not be used
+as a symbol in `evaluate_sage`.
+
+### The fix
+
+- The generator adds nothing that Sage does not bind. Both allowlists were
+  regenerated; the diff removes exactly the 32 names (31 on passagemath)
+  and adds none.
+- The drift test compares the allowlist with Sage's namespace and the
+  restricted builtins only, so an allowlisted name Sage does not bind now
+  fails it.
+- Twenty-one of the names get a Sage spelling in `_SAGE_SPELLINGS`, such as
+  `log10` → `log(x, 10)`, `comb` → `binomial(n, k)`, `inf` → `oo` and
+  `isnan` → `RR(x).is_NaN()`.
+- A refused `from <module> import ...` now names the spelling of each
+  imported name that has one: "SageMath spells 'log10' as log(x, 10)".
+- `tau` is declared as a symbol like the other Greek letters, and it is no
+  longer in the tool prelude's `_excluded` set (the generated-code
+  snapshot changes on that one line, at its 8 sites).
+
+### How to verify
+
+`tests/test_sage_worker.py` checks, for both allowlists, that none of the
+32 names is offered, and that `tau` is auto-declared beside `omega`.
+`tests/test_security.py` checks that `from math import sqrt, comb, inf`
+names the spellings of `comb` and `inf` and not of `sqrt`. On real Sage:
+
+- `test_math_names_sage_does_not_bind_are_refused_with_its_spelling`
+  evaluates `tau + 1`, then checks that `log10`, `comb`, `fma`, `inf` and
+  `from math import log10` are refused with their spelling and that
+  `log(1000, 10)` is 3;
+- `test_every_sage_spelling_hint_computes` runs every new spelling;
+- `test_the_caller_allowlist_matches_this_sage` now compares without
+  `vars(math)`.
+
+### Corpus
+
+Unchanged on SageMath 11.0's doctests, 2026-12-31: the verdict fingerprint
+is still 96578a5a.... Sage's own examples never read these names (Sage does
+not bind them), so the fix changes no doctest's verdict or message.
+
+### Status
+
+Fixed 2026-12-31.

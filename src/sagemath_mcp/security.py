@@ -434,11 +434,19 @@ def _refuse_import(node: ast.Import | ast.ImportFrom, ctx: _ValidationContext) -
                  if found),
                 None,
             )
+            # `from math import log10` is how Python spells what Sage spells
+            # `log(x, 10)`: name that, as a bare `log10` is told (item 135).
+            spelled = [
+                f"'{alias.name}' as {spelling}"
+                for alias in (node.names if isinstance(node, ast.ImportFrom) else [])
+                if (spelling := sage_spelling(alias.name))
+            ]
             _raise_violation(
                 "Import statements are disabled for Sage executions. "
                 + (f"Use {advice}. " if advice else
                    "SageMath is already loaded: use matrix, vector, RDF, srange, "
                    "numerical_integral, desolve_odeint and the rest directly. ")
+                + (f"SageMath spells {'; '.join(spelled)}. " if spelled else "")
                 + "An import that would change nothing is dropped rather than "
                 "refused, so this one is asking for something the server does "
                 "not offer",

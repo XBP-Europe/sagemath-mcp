@@ -27,7 +27,7 @@ class _SymbolLocals(dict):
     # KeyError rather than a symbol is the important branch: it is what
     # lets the lookup fall through to the namespace, so `matrix`, `QQ`
     # and `sin` resolve normally.
-    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'tau', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
+    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
     _greek = frozenset(['alpha', 'beta', 'chi', 'delta', 'epsilon', 'eta', 'gamma', 'iota', 'kappa', 'lamda', 'mu', 'nu', 'omega', 'omicron', 'phi', 'psi', 'rho', 'sigma', 'tau', 'theta', 'upsilon', 'xi', 'zeta', 'Α', 'Β', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ', 'Ω', 'α', 'β', 'γ', 'δ', 'ε', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'ρ', 'ς', 'τ', 'υ', 'φ', 'χ', 'ω', 'ϑ', 'ϕ', 'ϖ', 'ϱ', 'ϵ'])
 
     def __missing__(self, name):
@@ -216,7 +216,7 @@ class _SymbolLocals(dict):
     # KeyError rather than a symbol is the important branch: it is what
     # lets the lookup fall through to the namespace, so `matrix`, `QQ`
     # and `sin` resolve normally.
-    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'tau', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
+    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
     _greek = frozenset(['alpha', 'beta', 'chi', 'delta', 'epsilon', 'eta', 'gamma', 'iota', 'kappa', 'lamda', 'mu', 'nu', 'omega', 'omicron', 'phi', 'psi', 'rho', 'sigma', 'tau', 'theta', 'upsilon', 'xi', 'zeta', 'Α', 'Β', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ', 'Ω', 'α', 'β', 'γ', 'δ', 'ε', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'ρ', 'ς', 'τ', 'υ', 'φ', 'χ', 'ω', 'ϑ', 'ϕ', 'ϖ', 'ϱ', 'ϵ'])
 
     def __missing__(self, name):
@@ -282,7 +282,7 @@ class _SymbolLocals(dict):
     # KeyError rather than a symbol is the important branch: it is what
     # lets the lookup fall through to the namespace, so `matrix`, `QQ`
     # and `sin` resolve normally.
-    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'tau', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
+    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
     _greek = frozenset(['alpha', 'beta', 'chi', 'delta', 'epsilon', 'eta', 'gamma', 'iota', 'kappa', 'lamda', 'mu', 'nu', 'omega', 'omicron', 'phi', 'psi', 'rho', 'sigma', 'tau', 'theta', 'upsilon', 'xi', 'zeta', 'Α', 'Β', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ', 'Ω', 'α', 'β', 'γ', 'δ', 'ε', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'ρ', 'ς', 'τ', 'υ', 'φ', 'χ', 'ω', 'ϑ', 'ϕ', 'ϖ', 'ϱ', 'ϵ'])
 
     def __missing__(self, name):
@@ -2365,7 +2365,7 @@ class _SymbolLocals(dict):
     # KeyError rather than a symbol is the important branch: it is what
     # lets the lookup fall through to the namespace, so `matrix`, `QQ`
     # and `sin` resolve normally.
-    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'tau', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
+    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
     _greek = frozenset(['alpha', 'beta', 'chi', 'delta', 'epsilon', 'eta', 'gamma', 'iota', 'kappa', 'lamda', 'mu', 'nu', 'omega', 'omicron', 'phi', 'psi', 'rho', 'sigma', 'tau', 'theta', 'upsilon', 'xi', 'zeta', 'Α', 'Β', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ', 'Ω', 'α', 'β', 'γ', 'δ', 'ε', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'ρ', 'ς', 'τ', 'υ', 'φ', 'χ', 'ω', 'ϑ', 'ϕ', 'ϖ', 'ϱ', 'ϵ'])
 
     def __missing__(self, name):
@@ -2428,7 +2428,7 @@ class _SymbolLocals(dict):
     # KeyError rather than a symbol is the important branch: it is what
     # lets the lookup fall through to the namespace, so `matrix`, `QQ`
     # and `sin` resolve normally.
-    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'tau', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
+    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
     _greek = frozenset(['alpha', 'beta', 'chi', 'delta', 'epsilon', 'eta', 'gamma', 'iota', 'kappa', 'lamda', 'mu', 'nu', 'omega', 'omicron', 'phi', 'psi', 'rho', 'sigma', 'tau', 'theta', 'upsilon', 'xi', 'zeta', 'Α', 'Β', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ', 'Ω', 'α', 'β', 'γ', 'δ', 'ε', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'ρ', 'ς', 'τ', 'υ', 'φ', 'χ', 'ω', 'ϑ', 'ϕ', 'ϖ', 'ϱ', 'ϵ'])
 
     def __missing__(self, name):
@@ -2491,7 +2491,7 @@ class _SymbolLocals(dict):
     # KeyError rather than a symbol is the important branch: it is what
     # lets the lookup fall through to the namespace, so `matrix`, `QQ`
     # and `sin` resolve normally.
-    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'tau', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
+    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
     _greek = frozenset(['alpha', 'beta', 'chi', 'delta', 'epsilon', 'eta', 'gamma', 'iota', 'kappa', 'lamda', 'mu', 'nu', 'omega', 'omicron', 'phi', 'psi', 'rho', 'sigma', 'tau', 'theta', 'upsilon', 'xi', 'zeta', 'Α', 'Β', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ', 'Ω', 'α', 'β', 'γ', 'δ', 'ε', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'ρ', 'ς', 'τ', 'υ', 'φ', 'χ', 'ω', 'ϑ', 'ϕ', 'ϖ', 'ϱ', 'ϵ'])
 
     def __missing__(self, name):
@@ -2554,7 +2554,7 @@ class _SymbolLocals(dict):
     # KeyError rather than a symbol is the important branch: it is what
     # lets the lookup fall through to the namespace, so `matrix`, `QQ`
     # and `sin` resolve normally.
-    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'tau', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
+    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
     _greek = frozenset(['alpha', 'beta', 'chi', 'delta', 'epsilon', 'eta', 'gamma', 'iota', 'kappa', 'lamda', 'mu', 'nu', 'omega', 'omicron', 'phi', 'psi', 'rho', 'sigma', 'tau', 'theta', 'upsilon', 'xi', 'zeta', 'Α', 'Β', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ', 'Ω', 'α', 'β', 'γ', 'δ', 'ε', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'ρ', 'ς', 'τ', 'υ', 'φ', 'χ', 'ω', 'ϑ', 'ϕ', 'ϖ', 'ϱ', 'ϵ'])
 
     def __missing__(self, name):
@@ -2617,7 +2617,7 @@ class _SymbolLocals(dict):
     # KeyError rather than a symbol is the important branch: it is what
     # lets the lookup fall through to the namespace, so `matrix`, `QQ`
     # and `sin` resolve normally.
-    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'tau', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
+    _excluded = frozenset(['D', 'E', 'I', 'J0', 'J1', 'N', 'O', 'beta', 'e', 'eta', 'gamma', 'i', 'n', 'psi', 'sigma', 't', 'x', 'y', 'z', 'zeta', 'Γ', 'ζ', 'π', 'σ', 'ψ'])
     _greek = frozenset(['alpha', 'beta', 'chi', 'delta', 'epsilon', 'eta', 'gamma', 'iota', 'kappa', 'lamda', 'mu', 'nu', 'omega', 'omicron', 'phi', 'psi', 'rho', 'sigma', 'tau', 'theta', 'upsilon', 'xi', 'zeta', 'Α', 'Β', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ', 'Ω', 'α', 'β', 'γ', 'δ', 'ε', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'ρ', 'ς', 'τ', 'υ', 'φ', 'χ', 'ω', 'ϑ', 'ϕ', 'ϖ', 'ϱ', 'ϵ'])
 
     def __missing__(self, name):

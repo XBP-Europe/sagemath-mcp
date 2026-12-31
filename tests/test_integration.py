@@ -993,6 +993,13 @@ async def test_runtime_hints_fire_on_real_sage():
         assert "Hint: a number is not a function" in message
         message = await failure('f"{pi:.4f}"')
         assert "Hint: a symbolic expression does not support numeric format specifiers" in message
+        # KnotInfo's `.inject()` needs Sage's interactive globals, which the
+        # worker never sets; the hint's own spelling works.
+        message = await failure("KnotInfo.K5_2.inject(verbose=False)")
+        assert "Hint: this method binds names in an interactive Sage session's" in message
+        ok = await session.evaluate("K5_2 = KnotInfo.K5_2\nK5_2.is_alternating()",
+                                    want_latex=False, capture_stdout=False)
+        assert ok.result == "True"
         # A variable that took Sage's N is named, and the restore it suggests works.
         message = await failure("N = 10^6\nN(pi, digits=12)")
         assert "`N` holds 1000000 in this session" in message

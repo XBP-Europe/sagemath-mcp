@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **KnotInfo's `.inject()` failure says what to write instead.**
+  `KnotInfo.K5_2.inject()` failed with Sage's "the user-space globals
+  dictionary has not been initialized. Use initialize_globals() or
+  set_globals() ...", naming functions a caller cannot use. The method
+  writes into Sage's interactive globals, which the server does not hand to
+  Sage, because that would hand it the session's namespace. The error now
+  carries a hint: assign the object yourself, `K5_2 = KnotInfo.K5_2`.
+
 ### Fixed
 
 - **`.sage()` on a computed value is no longer refused as the `sage`

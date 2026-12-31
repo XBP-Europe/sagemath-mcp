@@ -1136,6 +1136,13 @@ _RUNTIME_HINTS: tuple[tuple[str, str, str], ...] = (
     ("TypeError", "'int' object is not callable", "NUMBER_CALLED"),
     ("SyntaxError", "unexpected character after line continuation character",
      "STRAY_BACKSLASH"),
+    # KnotInfo's `.inject()`, on a knot or a link, writes into Sage's interactive
+    # globals, which the worker never sets: handing Sage the namespace dict is
+    # the item 101/102 escape.
+    ("RuntimeError", "the user-space globals dictionary has not been initialized",
+     "this method binds names in an interactive Sage session's globals, which "
+     "this server does not give to Sage; assign what you need yourself: "
+     "K5_2 = KnotInfo.K5_2 rather than KnotInfo.K5_2.inject()"),
 )
 
 # One hint shared by every "a number is not a function" row above.

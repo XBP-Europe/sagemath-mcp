@@ -25,6 +25,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   X.Y.Z), which `scripts/bump_version.py` moves with every release; set
   `image.tag` only to deploy a different one.
 
+- **The release job's mcp-publisher moves to v1.8.63**, still checked by
+  sha256 before it runs. Its changes since v1.8.53 are to sign-in and
+  credential cleanup; the GitHub OIDC login and publish this release uses
+  work as before.
+
 ### Fixed
 
 - **The passagemath images carry the OCI labels.** The primary image is

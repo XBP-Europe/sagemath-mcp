@@ -169,6 +169,22 @@ async def test_a_restart_cut_short_leaves_no_worker_behind(python_settings):
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_after_a_stop_starts_no_worker(python_settings):
+    """A stopped session stays stopped: a late cancel restarts nothing.
+
+    `evaluate_sage` restarting the worker on a cancelled call was the usual way
+    here (item 109's cancel racing a stop); a cancel_sage_session that lands
+    after a stop takes the same path.
+    """
+    session = SageSession("cancel-after-stop", python_settings)
+    await session.evaluate("kept = 1", want_latex=False, capture_stdout=False)
+    await session.shutdown()
+    await session.cancel()
+    assert not session.is_alive()
+    assert session._worker_directory is None
+
+
+@pytest.mark.asyncio
 async def test_shutting_down_a_worker_whose_stdin_is_closed(python_settings):
     """The shutdown request cannot be written; the worker still ends and is cleaned up.
 

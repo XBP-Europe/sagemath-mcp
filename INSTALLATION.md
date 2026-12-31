@@ -71,14 +71,14 @@ drop the `:ro` on that one volume rather than changing ownership of the tree.
 ### Kubernetes (Helm)
 
 ```bash
-helm install sagemath charts/sagemath-mcp \
-  --set image.tag=v0.18.0
+helm install sagemath charts/sagemath-mcp
 ```
 
-The chart pulls `ghcr.io/xbp-europe/sagemath-mcp`; set `image.repository` only
-for your own build. Pin the tag to a released version rather than `latest`.
-`latest` gives you no way to say which build is running when something breaks,
-no clean rollback, and no guarantee that a restarted pod matches its neighbours.
+The chart pulls `ghcr.io/xbp-europe/sagemath-mcp` at the release it came with
+(its `appVersion`); set `image.repository` only for your own build, and
+`image.tag` only to deploy a different release. Avoid `latest`: it gives you no
+way to say which build is running when something breaks, no clean rollback, and
+no guarantee that a restarted pod matches its neighbours.
 
 The chart enforces non-root execution and drops Linux capabilities. Edit `values.yaml` to customise
 ingress, resource limits, or environment variables.

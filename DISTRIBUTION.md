@@ -142,8 +142,9 @@ through SageMath 10.5 and is 1001 from 10.9. Check it after any base image bump 
 `runAsUser`/`runAsGroup` to match. `/home/sage` is mode 0750, so a mismatched UID
 cannot even reach the `sage` executable and the container exits immediately.
 
-Helm deployments reference the same image via `charts/sagemath-mcp/values.yaml`. Adjust
-`image.tag` in values or `--set image.tag=<version>` when installing a specific release.
+Helm deployments pull the same image at the chart's `appVersion`, which
+`scripts/bump_version.py` moves with every release. Set `image.tag` in values, or
+`--set image.tag=<version>`, to deploy a different release.
 
 ### Verifying signatures, provenance and SBOMs
 

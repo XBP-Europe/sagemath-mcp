@@ -418,6 +418,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Extract labels (the manifest job's tag inputs)
+        # The primary image is built with its metadata step's OCI labels
+        # (source, revision, version, licenses, description); these builds had
+        # none, so `docker inspect` on a passagemath image could not say which
+        # commit it came from. Same inputs as the manifest job's step, so the
+        # labels describe the tags the index is published under.
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          flavor: |
+            suffix=-passagemath,onlatest=true
       - name: Build candidate image (native ${{ matrix.arch }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -425,6 +441,7 @@ jobs:
           file: Dockerfile.passagemath
           load: true
           tags: sagemath-mcp-passagemath-candidate:smoke
+          labels: ${{ steps.meta.outputs.labels }}
       - name: Stateful smoke test of the built image
         # Same assign-then-read as the primary image, plus the two things that
         # are specific to this runtime: the passagemath artifact set must be the

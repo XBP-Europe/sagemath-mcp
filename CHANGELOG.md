@@ -43,6 +43,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and descriptions are unchanged. Sphinx, docutils, mpmath and
   memory-allocator stay where passagemath and Sage hold them.
 
+- **The release job's mcp-publisher moves to v1.8.63**, still checked by
+  sha256 before it runs. Its changes since v1.8.53 are to sign-in and
+  credential cleanup; the GitHub OIDC login and publish this release uses
+  work as before.
+
 ### Fixed
 
 - **Stopping the HTTP server saves the workspaces it persists.** With

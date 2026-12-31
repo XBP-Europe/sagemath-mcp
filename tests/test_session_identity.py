@@ -257,10 +257,15 @@ def test_no_client_scope_reaches_the_servers_own_workspaces():
         SageSessionManager.key_for(server._READINESS_SESSION_KEY, "work")
 
 
-async def _evaluate_over_sse(url: str, sent: str, code: str):
+async def _evaluate_over_sse(url: str, sent: str, *code: str):
+    """Run each snippet in turn over one SSE connection; the last call's result."""
     transport = SSETransport(f"{url}/sse", headers={"mcp-session-id": sent})
     async with Client(transport) as client:
-        return await client.call_tool("evaluate_sage", {"code": code}, raise_on_error=False)
+        for snippet in code:
+            result = await client.call_tool(
+                "evaluate_sage", {"code": snippet}, raise_on_error=False
+            )
+        return result
 
 
 @needs_posix_signals
@@ -275,8 +280,12 @@ def test_sse_clients_sending_the_same_session_id_do_not_share_a_workspace(tmp_pa
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     with running_server(tmp_path, transport="sse") as served:
-        bound = asyncio.run(_evaluate_over_sse(served.url, "chosen-136", "kept_136 = 1"))
-        assert not bound.is_error, bound.content
-        read = asyncio.run(_evaluate_over_sse(served.url, "chosen-136", "kept_136"))
-    assert read.is_error, f"a second client read the first one's variable: {read.content}"
-    assert "kept_136" in str(read.content)
+        own = asyncio.run(
+            _evaluate_over_sse(served.url, "chosen-136", "kept_136 = 1", "kept_136 + 1")
+        )
+        assert not own.is_error and '"2"' in str(own.content), (
+            f"one connection lost its own variable between calls: {own.content}"
+        )
+        other = asyncio.run(_evaluate_over_sse(served.url, "chosen-136", "kept_136"))
+    assert other.is_error, f"a second client read the first one's variable: {other.content}"
+    assert "kept_136" in str(other.content)

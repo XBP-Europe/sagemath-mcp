@@ -122,7 +122,9 @@ def native_equivalent(name: str) -> str | None:
 # spelling, not a policy. They come from watching models work: the 2026-09-15
 # tool-surface measurement lost `partitions` three times and `bessel_J_zeros`
 # twice, each to a refusal that suggested checking for a typo; the rest are the
-# SymPy, NumPy and SciPy spellings a model reaches for first.
+# SymPy, NumPy and SciPy spellings a model reaches for first, and the Python
+# `math` names Sage does not bind (`log10`, `comb`, `fma`): they were offered,
+# for the test worker's `from math import *`, and raised NameError (item 135).
 #
 # Every entry is verified against real Sage by
 # `test_every_sage_spelling_hint_computes`: the key must be absent from the
@@ -159,6 +161,27 @@ _SAGE_SPELLINGS: dict[str, str] = {
     "Sum": "sum(f, k, a, b) for a symbolic sum, sum(list) for a finite one",
     "nsolve": "find_root(f, a, b), or solve(f == 0, x) for an exact answer",
     "linspace": "srange(a, b, step), or [a + (b - a)*i/n for i in range(n + 1)]",
+    "log10": "log(x, 10)",
+    "log1p": "log(1 + x)",
+    "expm1": "exp(x) - 1",
+    "exp2": "2**x",
+    "cbrt": "x**(1/3), or real_nth_root(x, 3) for the real cube root of a negative number",
+    "hypot": "sqrt(a**2 + b**2)",
+    "comb": "binomial(n, k)",
+    "perm": "falling_factorial(n, k)",
+    "fabs": "abs(x)",
+    "fsum": "sum(list)",
+    "radians": "d*pi/180",
+    "degrees": "r*180/pi",
+    "lgamma": "log_gamma(x)",
+    "isclose": "abs(a - b) < tol",
+    "isnan": "RR(x).is_NaN()",
+    "isinf": "RR(x).is_infinity()",
+    "inf": "oo, or -Infinity for minus infinity",
+    "nan": "NaN",
+    "fma": "x*y + z, which Sage computes exactly",
+    "dist": "norm(vector(p) - vector(q))",
+    "sumprod": "vector(p).dot_product(vector(q))",
 }
 
 

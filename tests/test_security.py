@@ -799,6 +799,22 @@ def test_mpmath_and_functools_imports_name_an_alternative():
         validate_code("import mpmath\nmpmath.mp.dps = 50\nmpmath.pi")
 
 
+def test_importing_a_math_name_sage_does_not_bind_names_its_spelling():
+    """`from math import log10` is how Python spells `log(x, 10)`. Sage binds
+    neither `log10` nor any `math` name it lacks, so the import is refused --
+    and says what to write, as a bare `log10` is told (item 135)."""
+    with pytest.raises(SecurityViolation) as excinfo:
+        validate_code("from math import sqrt, comb, inf\ncomb(5, 2)")
+    message = str(excinfo.value)
+    assert message.startswith("Import statements are disabled"), message
+    assert "SageMath spells 'comb' as binomial(n, k); 'inf' as oo" in message, message
+    assert "'sqrt' as" not in message, message
+    # A plain import binds a module, not a name: nothing to spell.
+    with pytest.raises(SecurityViolation) as excinfo:
+        validate_code("import math")
+    assert "SageMath spells" not in str(excinfo.value), str(excinfo.value)
+
+
 
 @pytest.mark.parametrize(
     "code",

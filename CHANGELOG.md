@@ -20,6 +20,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   accepted (98.8904%, 4,255 refused; passagemath 98.9783%, 21 more), and
   101 of the 139 the old rule refused now name the external program they
   call.
+- **`log10`, `comb`, `tau` and 29 more Python `math` names are no longer
+  offered where Sage does not bind them.** The allowlist generator added
+  every `math` name for the unit tests' pure-Python worker, so on Sage
+  `log10(100)` passed validation and then failed with "name 'log10' is not
+  defined", `from math import log10` included, and `tau + 1` failed in
+  `evaluate_sage` while `omega + 1` worked (REVIEW_ACTIONS 135). Both
+  allowlists drop those names, and `tau` is now declared as a symbol like
+  the other Greek letters. Twenty-one of the names are refused with their
+  Sage spelling (`log(x, 10)`, `binomial(n, k)`, `oo`, `RR(x).is_NaN()`,
+  ...), and a refused `from math import ...` names them too. The drift test
+  now fails on an allowlisted name Sage does not bind. The corpus
+  fingerprint is unchanged: Sage's own doctests never read these names.
 
 ## [0.18.0] - 2026-12-30
 

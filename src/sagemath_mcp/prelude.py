@@ -16,8 +16,8 @@ from .symbols import PREDEFINED_SYMBOLS
 
 # Symbol-shaped names SageMath already defines, which must never be turned into
 # a fresh variable: `e` is Euler's number, `I` the imaginary unit, and `gamma`,
-# `zeta`, `beta`, `psi`, `sigma`, `eta` and `tau` are functions. Auto-declaring
-# any of them would shadow real mathematics with an empty symbol.
+# `zeta`, `beta`, `psi`, `sigma` and `eta` are functions. Auto-declaring any of
+# them would shadow real mathematics with an empty symbol.
 # The Greek alphabet as single characters, which is how a physicist writes it.
 # `_GREEK_NAMES` covers the spelled-out forms (`alpha`, `omega`); these are the
 # letters themselves, and `str.isalpha()` calls them letters while
@@ -34,7 +34,7 @@ _GREEK_LETTERS = frozenset(
 
 # Symbol-shaped names SageMath already defines, which must never be turned into
 # a fresh variable: `e` is Euler's number, `I` the imaginary unit, and `gamma`,
-# `zeta`, `beta`, `psi`, `sigma`, `eta` and `tau` are functions. So are five of
+# `zeta`, `beta`, `psi`, `sigma` and `eta` are functions. So are five of
 # the Greek letters -- capital gamma, zeta, pi, sigma and psi -- which is why
 # the letters are
 # filtered through the allowlist rather than trusted wholesale. Declaring any of

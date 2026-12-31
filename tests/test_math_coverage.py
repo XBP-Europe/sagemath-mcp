@@ -1164,6 +1164,38 @@ async def test_a_sage_method_on_a_computed_value_runs_as_the_bound_form_does() -
 
 @requires_sage
 @pytest.mark.asyncio
+async def test_math_names_sage_does_not_bind_are_refused_with_its_spelling() -> None:
+    """`log10`, `comb`, `fma` and 29 more Python `math` names were offered and
+    then raised NameError, `from math import log10` included (the import was
+    dropped as naming an offered name), and `tau` was never declared as a symbol
+    (REVIEW_ACTIONS 135). Now `tau` is a symbol like `omega`, and the others are
+    refused with the Sage spelling."""
+    from sagemath_mcp.errors import SageEvaluationError
+
+    session = await _session("math-only")
+    try:
+        assert await _value(session, "tau + 1") == "tau + 1"
+        assert await _value(session, "omega + tau") == "omega + tau"
+        for code, spelling in (
+            ("log10(1000)", "log(x, 10)"),
+            ("comb(10, 3)", "binomial(n, k)"),
+            ("fma(2, 3, 4)", "x*y + z"),
+            ("inf", "oo"),
+        ):
+            with pytest.raises(SageEvaluationError) as excinfo:
+                await _value(session, code)
+            assert f"SageMath spells it {spelling}" in str(excinfo.value), code
+        with pytest.raises(SageEvaluationError) as excinfo:
+            await _value(session, "from math import log10\nlog10(1000)")
+        assert "is not defined" not in str(excinfo.value)
+        assert "SageMath spells 'log10' as log(x, 10)" in str(excinfo.value)
+        assert await _value(session, "log(1000, 10)") == "3"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
 async def test_an_unvetted_star_import_stays_refused() -> None:
     """The subsystem is a curated exception, not an opening of imports. A module
     that is not on the list -- and a name a listed module does not export -- are

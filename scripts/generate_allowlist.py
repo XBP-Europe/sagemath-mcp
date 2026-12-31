@@ -29,7 +29,6 @@ in `scrub_catalog.py`.
 
 from __future__ import annotations
 
-import math
 import textwrap
 import types
 
@@ -185,10 +184,11 @@ def main() -> int:
         name for name in _restricted_builtins()
         if not name.startswith("_") and name.isidentifier()
     }
-    # The pure-Python worker used by the unit suite preloads `from math import *`,
-    # so log10, comb and friends are legitimate names there. Including them keeps
-    # one allowlist valid for both runtimes; they are ordinary maths either way.
-    names |= {name for name in vars(math) if not name.startswith("_")}
+    # Nothing is added that this Sage does not bind. `vars(math)` was, for the
+    # pure-Python worker's `from math import *`: on Sage, 32 names (`log10`,
+    # `comb`, `fma`, `tau`, ...) passed validation and then raised NameError, and
+    # `tau` was kept from being declared as a symbol (item 135). The test worker
+    # withholds them instead, as Sage would refuse them.
     # The caller shims were already excluded above, before classification; three
     # tests fail if either `attrcall` or `set_verbose` lands in the allowlist.
     names -= set(_CALLER_SHIMS)

@@ -1627,6 +1627,38 @@ def test_auto_declarable_symbols_keeps_a_called_interface_redirect():
     assert "r" in bare
 
 
+# The Python `math` names SageMath does not bind. The generator offered every
+# `math` name for the pure-Python worker's `from math import *`, so on Sage these
+# passed validation and raised NameError, and `tau` was never declared as a
+# symbol (item 135). A Sage release that starts binding one of them puts it back
+# on the generated list legitimately; drop it from here then.
+_MATH_ONLY = frozenset({
+    "cbrt", "comb", "copysign", "degrees", "dist", "exp2", "expm1", "fabs", "fma",
+    "fmod", "frexp", "fsum", "hypot", "inf", "isclose", "isfinite", "isinf", "isnan",
+    "ldexp", "lgamma", "log10", "log1p", "modf", "nan", "nextafter", "perm",
+    "radians", "remainder", "sumprod", "tau", "trunc", "ulp",
+})
+
+
+@pytest.mark.parametrize("module", ["allowlist", "allowlist_passagemath"])
+def test_no_math_name_sage_does_not_bind_is_offered(module):
+    import importlib
+
+    offered = importlib.import_module(f"sagemath_mcp.{module}").ALLOWED_CALLER_NAMES
+    assert not _MATH_ONLY & offered, sorted(_MATH_ONLY & offered)
+
+
+def test_tau_is_declared_as_a_symbol_like_the_other_greek_names():
+    """`omega + 1` was a symbol and `tau + 1` a NameError, because `tau` was
+    offered (as `math.tau`) and an offered name is never declared."""
+    from sagemath_mcp import _sage_worker
+    from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
+
+    declared = _sage_worker._auto_declarable_symbols(
+        ast.parse("tau + omega"), set(ALLOWED_CALLER_NAMES), frozenset()
+    )
+    assert declared == {"tau", "omega"}
+
 def test_declare_symbols_binds_through_the_namespace_var():
     """Each name is bound via the namespace's own `var`, unless already present;
     a namespace with no `var` (the pure-Python harness) is left untouched."""
@@ -2065,7 +2097,8 @@ def test_every_runtime_hint_row_is_reachable():
 
     for exc_type, needle, hint in _sage_worker._RUNTIME_HINTS:
         exc = {"AttributeError": AttributeError, "TypeError": TypeError,
-               "SyntaxError": SyntaxError}[exc_type](f"prefix {needle} suffix")
+               "SyntaxError": SyntaxError, "RuntimeError": RuntimeError,
+               }[exc_type](f"prefix {needle} suffix")
         resolved = _sage_worker._hint_for(exc)
         expected = {
             "NUMBER_CALLED": _sage_worker._NUMBER_CALLED_HINT,

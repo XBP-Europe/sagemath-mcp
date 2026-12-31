@@ -81,14 +81,14 @@ async def test_logarithmic_and_power_functions(python_settings):
     try:
         cases = [
             ("log(e)", 1.0),
-            ("log10(1000)", math.log10(1000)),
+            ("log(1000, 10)", math.log(1000, 10)),
             ("log2(8)", math.log2(8)),
             ("exp(1)", math.e),
-            ("exp2(5)", math.pow(2, 5)),
-            ("expm1(1e-6)", math.expm1(1e-6)),
+            ("2 ** 5", math.pow(2, 5)),
+            ("exp(1e-6) - 1", math.exp(1e-6) - 1),
             ("sqrt(49)", 7.0),
             ("pow(5, 3)", math.pow(5, 3)),
-            ("hypot(3, 4)", math.hypot(3, 4)),
+            ("sqrt(3 ** 2 + 4 ** 2)", math.hypot(3, 4)),
         ]
         for expr, expected in cases:
             value = await _evaluate_expression(session, expr)
@@ -103,8 +103,8 @@ async def test_combinatorics_and_factorials(python_settings):
     try:
         cases = [
             ("factorial(6)", math.factorial(6)),
-            ("comb(10, 3)", math.comb(10, 3)),
-            ("perm(7, 2)", math.perm(7, 2)),
+            ("factorial(10) // (factorial(3) * factorial(7))", math.comb(10, 3)),
+            ("factorial(7) // factorial(5)", math.perm(7, 2)),
         ]
         for expr, expected in cases:
             value = await _evaluate_expression(session, expr)

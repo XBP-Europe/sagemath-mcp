@@ -17,15 +17,11 @@
   A pip install runs with your own privileges; for untrusted input or a shared
   host, run the container image instead (below, and in the README).
 - Or install the server and Sage together from conda-forge (Linux and macOS):
-  `conda install -c conda-forge "sagemath-mcp>=0.16.0" sage`. Keep the floor --
-  releases before 0.16.0 lack critical security fixes (REVIEW_ACTIONS
-  items 125-127 and 129-131, before 0.15.0 items 114, 116-121, 123 and 124,
-  and before 0.14.0 items 112 and 113), and
-  releases before 0.10.1 cannot start a worker on
-  conda-forge's `sage` unless its environment is activated, which an MCP
-  client does not do.
-  conda-forge's `sage` is still 10.10, while the allowlist is generated from
-  11.0: on 10.10 the 25 names new in 11.0 are offered but do not exist.
+  `conda install -c conda-forge "sagemath-mcp>=0.16.0" sage`. Keep the version
+  floor: without it the solver may pick an older release that lacks critical
+  security fixes. conda-forge's `sage` is 10.10, while the allowlist is
+  generated from 11.0, so there the 25 names 11.0 added are offered but do not
+  exist; everything else works as on 11.0.
 - Or a `sage` you already have, on your `PATH` or in the server's own
   environment. Prefer 11.0: the set of names callers may use is generated from
   a specific SageMath and baked into the package, so a different release can
@@ -609,11 +605,9 @@ Render a 2D plot of an expression and return it as MCP image content (PNG by def
 
 **Returns:** an MCP **image content block**, not JSON.
 
-The plotting tools used to return `{"image_base64": ...}`, a plain dict that
-serialises as JSON text — so a client showed a wall of base64 instead of a
-picture, and paid the context cost with nothing to look at. They now decode to
-bytes and return an `ImageContent` block, which a client renders directly.
-Nothing has to parse a string or build a `data:` URI.
+The image is returned as an `ImageContent` block, which a client renders
+directly, not as base64 text in JSON. Nothing has to parse a string or build a
+`data:` URI.
 
 ```
 > plot_expression(expression="sin(x)*e^(-x/5)", range_min=-5, range_max=20)
@@ -894,11 +888,11 @@ Both directions therefore speak decimal strings past that boundary:
 - Integer arguments also accept a decimal string wrapped in one matching pair
   of literal quotes, for clients that include the quotes in the argument value.
 - **Out:** integer results beyond that boundary come back as decimal strings.
-  Smaller integers keep their numeric type, so ordinary results are unchanged.
+  Smaller integers keep their numeric type.
 - **Matrices:** entries may be integers, decimal strings or floats. Integer
   entries stay exact rather than being rounded through a double, and an
-  integral result past the boundary comes back exact. Float matrices behave
-  exactly as before.
+  integral result past the boundary comes back exact. Float entries are
+  computed in floating point.
 
 ```json
 {"operation": "bell", "result": "846749014511809332450147"}
@@ -923,16 +917,10 @@ All code --- whether from `evaluate_sage` or generated internally by helper tool
 > was download, compile and execute in one expression. `gp('system("id")')` ran a
 > shell command. Neither involved a name any rule mentioned.
 >
-> This section was previously inaccurate: it claimed `subprocess.*`, `pathlib.*`
-> and `socket.*` were blocked when none of them were, because a rule required a
-> module *and* a specific attribute name to match. Seven further bypasses were
-> found and closed at the same time. It was inaccurate a second time, more
-> subtly: the forbidden names were rejected only where they were *called*, so
-> `f = open` followed by `f("/etc/passwd")` passed --- through the specialised
-> tools as well as `evaluate_sage`. Forbidden names are now rejected wherever
-> they are read, and the worker's namespace no longer contains them at all.
-> The table below is covered by a test that fails if the code stops enforcing
-> it, and that test now checks aliases, not just call sites.
+> Forbidden names are rejected wherever they are read, not only where they are
+> called (`f = open` is refused, not just `open(...)`), and the worker's
+> namespace does not contain them at all. The table below is covered by a test
+> that fails if the code stops enforcing it, aliases included.
 
 **The rule that comes first: an allowlist.**
 
@@ -941,24 +929,22 @@ mathematical names SageMath preloads, the safe builtins, and whatever the caller
 defines itself (assignments, loop variables, function arguments, `var('t')`, and
 anything created earlier in the same session). Everything else is refused.
 
-That inversion is the point. Seven sandbox bypasses in two days had one shape
-between them: a name nobody had thought to forbid --- `cython`, `sh`, `gp`,
+That inversion is the point. The dangerous names have one shape between them:
+each is a name someone would have to think to forbid --- `cython`, `sh`, `gp`,
 `get_remote_file`, `unpickle_global`. A denylist over a namespace that size is
 always one name behind. It does not retroactively catch something dangerous still
 sitting in the namespace, but a helper added by a future SageMath release is
 denied until someone looks at it, rather than reachable the day it lands. A test
 run weekly, and on every push, fails when the two disagree.
 
-The rules below still apply, and now serve as defence in depth behind it.
+The rules below still apply, as defence in depth behind it.
 
 **What is blocked:**
 
 Names in the first three rows are rejected **anywhere they are read** --- called,
 assigned, aliased, defaulted into a `lambda`, placed in a list, or reached through
-an attribute chain --- not only in call position. The last of those mattered
-more than it sounds: when `sage` was still an allowed root,
-`sage.misc.sage_eval.sage_eval("...")` reached the same function that a bare
-`sage_eval` could not. `eval`, `input`, `locals` and `vars` are the exception:
+an attribute chain --- not only in call position. `eval`, `input`, `locals`
+and `vars` are the exception:
 the bare names reach nothing (no builtin, worker name or allowlist entry
 offers them), so mathematics may use them as variable names (`eval = ...`,
 `def f(vars): ...`), and they are refused as *attributes* (`latex.eval`).
@@ -973,18 +959,19 @@ offers them), so mathematics may use them as variable names (`eval = ...`,
 | External CAS interfaces | `gp`, `maxima`, `gap`, `singular`, `octave`, `magma`, `sage0` and everything else `sage.interfaces.all` exports --- each spawns the real program, and those have shell escapes of their own |
 | Names that write, fetch or display | `oeis` (queries oeis.org), `install_doc`, `show`, `view`, `animate`, `html`, `search_src`, `search_doc`, `reference`, `Profiler` --- each demonstrated a file written, a network request or the installation read. `latex` is the exception and is **callable but not reachable into**: `latex(expr)` builds a string and is offered, while `latex.eval()` and `latex.has_file()` run a LaTeX toolchain, so every attribute of it is refused rather than a list of the dangerous ones (item 92). Plot tools are unaffected: they render through `.savefig(BytesIO)`, and LaTeX output imports `latex` from `sage.all` directly rather than from the caller namespace |
 | Sage loaders | `load()` and `attach()` execute whatever path they are given, and `load()` accepts a URL |
-| String-path attribute access | `attrgetter`, `methodcaller`, `itemgetter`, and the `operator` module that carries them. Every attribute rule here is enforced on the AST, and these take the path as a *runtime string* the AST never sees: `operator.attrgetter("misc.persist.unpickle_global")(sage)` returned the real function, which is arbitrary code execution. `getattr`, `setattr` and `vars` were already refused, which left `operator` as the only way in |
-| The `sage` package itself | Caller code may not traverse it **at all** --- not `sage.misc.lazy_import.LazyImport(...)`, not `sage.functions.log.exp(1)`, not a bare `sage`. Until September 2026 the guard was a list of dangerous path segments, and ten of the thirty modules the worker classifies as dangerous had none listed: `sage.misc.lazy_import.LazyImport('os','system')('id')` executed while the bare `LazyImport` was correctly refused. Any list of segments is one Sage release behind, so the root is refused instead. Everything you need has a direct spelling --- write `exp(1)`, not `sage.functions.log.exp(1)` --- and the refusal message says so. It costs about 950 of SageMath's own doctest examples, priced deliberately |
+| String-path attribute access | `attrgetter`, `methodcaller`, `itemgetter`, and the `operator` module that carries them. Every attribute rule here is enforced on the AST, and these take the path as a *runtime string* the AST never sees: `operator.attrgetter("misc.persist.unpickle_global")(sage)` would return the real function, which is arbitrary code execution. `getattr`, `setattr` and `vars` are refused for the same reason |
+| The `sage` package itself | Caller code may not traverse it **at all** --- not `sage.misc.lazy_import.LazyImport(...)`, not `sage.functions.log.exp(1)`, not a bare `sage`. A list of dangerous path segments would always be one Sage release behind, so the root is refused instead. Everything you need has a direct spelling --- write `exp(1)`, not `sage.functions.log.exp(1)` --- and the refusal message says so. It costs about 950 of SageMath's own doctest examples, priced deliberately |
 | Forbidden modules | **Every** attribute of `os`, `sys`, `subprocess`, `shutil`, `socket`, `pathlib`, `builtins`, `operator`, `warnings`, `pari`, `oeis` --- at any depth under any offered root, so `codes.databases.os` is caught as well as a bare `os` (a `sage`-rooted spelling is refused one step earlier, by the row above). `pari` is the PARI *library* interface, which the external-CAS scrub missed because it comes from `sage.libs.pari`; `pari('system("id")')` ran a shell command |
-| Sage sub-packages that execute | `cython`, `persist`, `remote_file`, `interfaces`, `inline_fortran`, `repl`, `package`, `temporary_file`, `attached_files`, `explain_pickle`, `edit_module`, `dev_tools`, `trace`, `sh` --- at any depth. Blocked as a *path*, so `A.trace()` is still ordinary mathematics and is not refused. Since the root rule above, a `sage`-rooted spelling like `sage.misc.trace.trace(...)` is caught one step earlier; this row still governs the same names under any other offered root |
+| Sage sub-packages that execute | `cython`, `persist`, `remote_file`, `interfaces`, `inline_fortran`, `repl`, `package`, `temporary_file`, `attached_files`, `explain_pickle`, `edit_module`, `dev_tools`, `trace`, `sh` --- at any depth. Blocked as a *path*, so `A.trace()` is ordinary mathematics and is not refused. A `sage`-rooted spelling like `sage.misc.trace.trace(...)` is caught one step earlier, by the root rule above; this row governs the same names under any other offered root |
 | Imports | **Refused by default.** An import is how you get back a helper the worker removed, and the namespace already has Sage loaded. Two narrow exceptions change nothing reachable: an import of names already offered, and `from <module> import *` for a curated set of internal SageMath modules whose public names are all ordinary mathematics --- screened clean as a whole and generated into `star_exports.py`, with any re-exported module object dropped so it cannot become a pivot. Nothing is added to the allowlist |
 | Scope manipulation | `global` and `nonlocal` statements (configurable) |
 | Namespace removal | The worker's `__builtins__` omits `open`, `eval`, `exec`, `compile`, `input`, `breakpoint`, `globals`, `locals`, `vars`, `memoryview`, `help`, `exit` and `quit` outright --- a backstop for spellings the AST pass misses. `__import__` deliberately stays, because Sage imports lazily during ordinary mathematics; it is unreachable from caller code, which cannot name any dunder. |
 
 Caller-supplied expressions passed to the specialised tools are validated as
 expressions in their own right before they are embedded in generated code.
-Without that, `calculate_expression("__import__('os').getuid()")` reached the
-operating system, because the validator saw only a string constant.
+Otherwise the validator would see only a string constant, and
+`calculate_expression("__import__('os').getuid()")` would reach the operating
+system.
 
 **Objects of another interpreter are shown, not handed out.** Some offered
 methods return an object that belongs to another interpreter rather than a Sage
@@ -1062,7 +1049,7 @@ class you define. Names cannot be set on modules or on SageMath's and Python's
 classes (subclass one instead), nor on their objects (`a.note = 1` on an algebraic
 number); your own objects and functions take attributes, and Sage's option objects
 (`Partitions.options.display = 'exp'`) and numpy's own setters (`a.shape = ...`) take
-values as before. `copy()` applies an object's state only to an object of its own
+values. `copy()` applies an object's state only to an object of its own
 class, and `function()` takes no `print_func`, since an expression's printed text is
 written into Maxima and GAP source. A class you define cannot supply its own interpreter text (`_gap_init_`,
 `_maxima_init_` and the like), the ring of `GL(n, R)` and the variable of `assume` are
@@ -1238,12 +1225,8 @@ For HTTP transports, point the client at `http://HOST:PORT/mcp` and enable strea
 
 ## Configuration reference
 
-Every setting is an environment variable, and this is all of them. Ten were
-undocumented until 2026-09-21, four of those being security toggles -- an
-operator could turn off the deny-by-default allowlist or re-enable imports
-with nothing in the documentation saying the switch existed.
-`tests/test_docs_settings.py` now fails if a setting is added without a row
-here.
+Every setting is an environment variable, and this is all of them.
+`tests/test_docs_settings.py` fails if a setting is added without a row here.
 
 ### Runtime
 
@@ -1316,7 +1299,7 @@ before you decide to turn one off.
 ## Troubleshooting Tips
 - **ModuleNotFoundError for `sage`** in the worker: `SAGEMATH_MCP_SAGE_BINARY` (or the `sage` found first) is not the Sage you meant. The worker runs on that Sage's own Python -- `sage -python`, or the interpreter a console-script `sage` names -- so point the variable at the right executable.
 - **Long-running jobs**: use `interrupt_sage_session` first — it stops the computation and keeps your variables. `cancel_sage_session` also works but restarts the worker, so everything defined in that session is gone.
-- **Idle sessions**: the background culler removes sessions after `SAGEMATH_MCP_IDLE_TTL` seconds (default 900) without a call. Culling discards the session's variables unless persistence is on, and the next call that reads one is told so by name. A computation still running is never culled, so a long `timeout` is safe. Adjust it with `SAGEMATH_MCP_IDLE_TTL`; every setting is listed under [Configuration reference](#configuration-reference) above. (This line used to point at `README.md`, which documents no environment variables at all.)
+- **Idle sessions**: the background culler removes sessions after `SAGEMATH_MCP_IDLE_TTL` seconds (default 900) without a call. Culling discards the session's variables unless persistence is on, and the next call that reads one is told so by name. A computation still running is never culled, so a long `timeout` is safe. Adjust it with `SAGEMATH_MCP_IDLE_TTL`; every setting is listed under [Configuration reference](#configuration-reference) above.
 - **`SecurityViolation` on ordinary-looking code**: caller code is checked
   against an **allowlist**, so the question is not "is this name forbidden" but
   "is this name offered". You get the mathematical names SageMath preloads, the
@@ -1339,8 +1322,8 @@ before you decide to turn one off.
 - **`Reaching into the 'sage' module is not permitted`**: write the name
   directly. `exp(1)` rather than `sage.functions.log.exp(1)`, `Integer(5)`
   rather than `sage.rings.integer.Integer(5)`. Everything SageMath preloads is
-  already offered to you by its plain name, so the dotted spelling buys nothing
-  and the module tree is the route a sandbox escape took in September 2026. The
+  already offered to you by its plain name, so the dotted spelling buys nothing,
+  while the module tree also holds the helpers the namespace leaves out. The
   same applies to tool parameters, including fragments written in Sage-only
   syntax such as `[a..b]`.
 
@@ -1353,8 +1336,8 @@ before you decide to turn one off.
   `evaluate_sage` and the specialised tools declare those on sight. What stays
   an error is a name that is not symbol-shaped, which is the point: a typo like
   `sinn(3)` is reported rather than quietly turned into a symbol. `var('w')` is
-  never wrong to write, it is simply no longer required.
+  never wrong to write, it is simply not required.
 - **Indented code is fine.** A snippet pasted out of a markdown block with four
-  spaces on every line used to fail as a syntax error; the shared indentation is
-  now stripped before anything else happens.
+  spaces on every line is accepted: the shared indentation is stripped before
+  anything else happens.
 - **Permission denied on volume mounts**: the checkout is mounted read-only on purpose, so a write failure there is usually the application trying to write where it should not. If the path really is meant to be writable (a persistence volume), give that single path to UID/GID 1001 — not the whole tree.

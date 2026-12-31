@@ -18,7 +18,7 @@ import string
 from pathlib import Path
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from sagemath_mcp import runtime, server
@@ -381,9 +381,13 @@ def test_distinct_workspaces_never_share_a_key(
     differ in scope or in normalised name must not compose to one key.
 
     Names normalise -- stripped, and empty becomes the default -- so the
-    comparison is between normalised pairs, not raw arguments.
+    comparison is between normalised pairs, not raw arguments. A scope with
+    the reserved prefix is refused outright (the next test), so it has no key.
     """
-    from sagemath_mcp.manager import SageSessionManager
+    from sagemath_mcp.manager import RESERVED_SCOPE_PREFIX, SageSessionManager
+
+    assume(not scope_a.startswith(RESERVED_SCOPE_PREFIX))
+    assume(not scope_b.startswith(RESERVED_SCOPE_PREFIX))
 
     def normalised(name: str) -> str:
         return (name or DEFAULT_SESSION_NAME).strip() or DEFAULT_SESSION_NAME
@@ -410,6 +414,19 @@ def test_an_unminted_handle_is_always_refused(name: str) -> None:
     handle = WORKSPACE_TOKEN_PREFIX + name
     with pytest.raises(SageProcessError, match="Unknown or expired"):
         manager.resolve_key("scope", handle)
+
+
+@given(
+    rest=st.text(alphabet=string.ascii_letters + string.digits + "-_", max_size=12),
+    name=st.text(alphabet=string.ascii_letters + string.digits + "-_ ", max_size=12),
+)
+def test_no_scope_with_the_reserved_prefix_gets_a_key(rest: str, name: str) -> None:
+    """The server's own workspaces (the readiness probe's) are out of every client's reach."""
+    from sagemath_mcp.errors import SageProcessError
+    from sagemath_mcp.manager import RESERVED_SCOPE_PREFIX, SageSessionManager
+
+    with pytest.raises(SageProcessError, match="reserved"):
+        SageSessionManager.key_for(RESERVED_SCOPE_PREFIX + rest, name)
 
 
 @given(

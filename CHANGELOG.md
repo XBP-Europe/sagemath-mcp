@@ -21,8 +21,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   defaulted to `latest` with `pullPolicy: IfNotPresent`, so a node kept
   whichever `latest` it pulled first, and the pods of one deployment could
   run different releases without saying which. An empty tag now means the
-  chart's `appVersion` (`ghcr.io/xbp-europe/sagemath-mcp:0.18.0` in this
-  release), which `scripts/bump_version.py` moves with every release; set
+  chart's `appVersion` (`ghcr.io/xbp-europe/sagemath-mcp:X.Y.Z` for chart
+  X.Y.Z), which `scripts/bump_version.py` moves with every release; set
   `image.tag` only to deploy a different one.
 
 ### Fixed

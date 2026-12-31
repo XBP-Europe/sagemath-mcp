@@ -87,16 +87,25 @@ def test_the_recipe_pulls_tags_the_release_actually_publishes() -> None:
 
 
 def test_the_workflow_asks_for_the_tags_the_guard_requires() -> None:
-    """The guard script states the requirement; the metadata step has to be
-    configured to meet it, in both image jobs."""
-    assert WORKFLOW.count("type=semver,pattern={{version}}") == 2
-    assert WORKFLOW.count("type=semver,pattern={{major}}.{{minor}}") == 2
-    # Invocations, not mentions. This counted occurrences in the file and
-    # broke when a comment named the script -- a test that fails because the
-    # code around it was explained is measuring the wrong thing.
+    """The guard script states the requirement; every metadata step has to be
+    configured to meet it -- both image jobs', and the passagemath builds'
+    labels step, whose version label is read from the same tags."""
     import yaml
 
     config = yaml.safe_load(WORKFLOW)
+    metadata = [
+        step["with"]["tags"]
+        for job in config["jobs"].values()
+        for step in (job.get("steps") or [])
+        if "docker/metadata-action@" in (step.get("uses") or "")
+    ]
+    assert len(metadata) == 3, f"{len(metadata)} metadata steps, expected 3"
+    for tags in metadata:
+        assert "type=semver,pattern={{version}}" in tags, tags
+        assert "type=semver,pattern={{major}}.{{minor}}" in tags, tags
+    # Invocations, not mentions. This counted occurrences in the file and
+    # broke when a comment named the script -- a test that fails because the
+    # code around it was explained is measuring the wrong thing.
     invocations = sum(
         1
         for job in config["jobs"].values()
@@ -104,6 +113,28 @@ def test_the_workflow_asks_for_the_tags_the_guard_requires() -> None:
         if "scripts/check_image_tags.py" in (step.get("run") or "")
     )
     assert invocations == 2, f"the tag guard runs in {invocations} jobs, expected 2"
+
+
+def test_every_image_is_built_with_the_oci_labels() -> None:
+    """The passagemath images were built without labels: `docker inspect` on
+    0.18.0-passagemath showed only the MCP name, not the source, revision or
+    version the primary image carries. Each candidate build takes its job's
+    metadata labels."""
+    import yaml
+
+    config = yaml.safe_load(WORKFLOW)
+    builds = [
+        (name, step, job["steps"])
+        for name, job in config["jobs"].items()
+        for step in (job.get("steps") or [])
+        if "docker/build-push-action@" in (step.get("uses") or "")
+    ]
+    assert {name for name, _, _ in builds} == {"docker", "docker-passagemath"}, builds
+    for name, step, steps in builds:
+        assert step["with"].get("labels") == "${{ steps.meta.outputs.labels }}", name
+        meta = [s for s in steps if s.get("id") == "meta"]
+        assert meta and "docker/metadata-action@" in meta[0]["uses"], name
+        assert steps.index(meta[0]) < steps.index(step), name
 
 
 def test_no_bare_major_tag_is_promised() -> None:

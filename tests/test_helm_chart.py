@@ -50,6 +50,27 @@ def deployment() -> dict:
     pytest.fail("the chart rendered no Deployment")
 
 
+def test_the_image_is_the_release_the_chart_came_with(deployment: dict) -> None:
+    """The chart defaulted to `latest` with `IfNotPresent`: a node that had
+    pulled `latest` once kept that build, so pods of one deployment could run
+    different releases and none of them said which. An empty tag now means the
+    chart's `appVersion`, which `scripts/bump_version.py` moves every release,
+    and the tag that release pushes (`X.Y.Z`) is the one rendered."""
+    chart = yaml.safe_load((CHART / "Chart.yaml").read_text(encoding="utf-8"))
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    assert container["image"] == f"ghcr.io/xbp-europe/sagemath-mcp:{chart['appVersion']}"
+    assert ":latest" not in container["image"]
+
+
+def test_an_explicit_image_tag_wins() -> None:
+    for doc in _render("image.tag=0.17.0-passagemath"):
+        if doc.get("kind") == "Deployment":
+            image = doc["spec"]["template"]["spec"]["containers"][0]["image"]
+            assert image == "ghcr.io/xbp-europe/sagemath-mcp:0.17.0-passagemath"
+            return
+    pytest.fail("the chart rendered no Deployment")
+
+
 def test_the_pod_runs_under_the_default_seccomp_profile(deployment: dict) -> None:
     """Docker applies its default seccomp profile without being asked.
     Kubernetes does not: absent `seccompProfile`, the pod runs **Unconfined**,

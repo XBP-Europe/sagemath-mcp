@@ -17,7 +17,22 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Sage, because that would hand it the session's namespace. The error now
   carries a hint: assign the object yourself, `K5_2 = KnotInfo.K5_2`.
 
+- **The Helm chart deploys the release it came with.** `image.tag`
+  defaulted to `latest` with `pullPolicy: IfNotPresent`, so a node kept
+  whichever `latest` it pulled first, and the pods of one deployment could
+  run different releases without saying which. An empty tag now means the
+  chart's `appVersion` (`ghcr.io/xbp-europe/sagemath-mcp:X.Y.Z` for chart
+  X.Y.Z), which `scripts/bump_version.py` moves with every release; set
+  `image.tag` only to deploy a different one.
+
 ### Fixed
+
+- **The passagemath images carry the OCI labels.** The primary image is
+  built with `org.opencontainers.image.source`, `revision`, `version`,
+  `licenses` and `description`; the two passagemath builds were built with
+  none, so `docker inspect` on `0.18.0-passagemath` named only the MCP
+  server, not the commit it came from. Each architecture's build now takes
+  the labels from a metadata step with the same inputs as its tags.
 
 - **`.sage()` on a computed value is no longer refused as the `sage`
   module.** `QQ(1).sage()` and `G.gap().sage()` were refused with "Reaching

@@ -33,8 +33,8 @@
   non-root `sage` user (UID/GID 1001). The project directory is mounted
   **read-only**, so it needs no ownership change — do not `chown -R` your
   checkout.
-- To deploy to Kubernetes, use the Helm chart in `charts/sagemath-mcp` and set
-  `image.tag` to a released version (non-root execution is enforced by default).
+- To deploy to Kubernetes, use the Helm chart in `charts/sagemath-mcp`. It
+  deploys the release it came with, and enforces non-root execution by default.
 
 ## Installing Dependencies
 In a checkout:

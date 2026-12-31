@@ -83,7 +83,7 @@ def client_scope(ctx: Any, session: str = DEFAULT_SESSION_NAME, *, minting: bool
       name, rather than handing out a fresh session per call. `minting` is
       the exception: `start_sage_session` gets a brand-new scope the server
       generates, because the token it returns is the only way back in.
-    - **otherwise**: the transport's session id, as it always was.
+    - **otherwise**: the connection's scope, `transport_scope`.
 
     Never `ctx.session_id` when minting on the per-request era. There is no
     negotiated session on that era, so fastmcp falls back to the raw
@@ -99,7 +99,40 @@ def client_scope(ctx: Any, session: str = DEFAULT_SESSION_NAME, *, minting: bool
         if not minting:
             raise ToolError(PER_REQUEST_REFUSAL)
         return f"minted-{secrets.token_hex(16)}"
-    return ctx.session_id
+    return transport_scope(ctx)
+
+
+# Where a connection keeps the scope the server made for it, in the MCP SDK's
+# per-connection state (which lasts as long as the connection).
+_CONNECTION_SCOPE_KEY = "sagemath_mcp.scope"
+
+
+def transport_scope(ctx: Any) -> str:
+    """A handshake-era call's scope: the transport's session, never the client's word.
+
+    `ctx.session_id` is that only where the transport negotiated one:
+    streamable HTTP issues the id and answers an id it did not issue with 404.
+    Where nothing was negotiated -- SSE, stateless HTTP -- fastmcp reports the
+    request's own `mcp-session-id` header instead, which the client sets to
+    anything, so a client could name another client's workspace (if it knew
+    its id) or the readiness probe's (REVIEW_ACTIONS 136). There the
+    connection gets a scope the server makes, kept in the connection's state
+    so it lasts exactly as long as the connection does.
+
+    The connection is read the way fastmcp's own `Context.session_id` reads
+    it, off the SDK session's `_connection`; the SSE test in
+    `tests/test_session_identity.py` goes through the real SDK and fails if
+    that stops resolving. A context with no connection behind it -- an
+    in-process call, a test double -- carries no request a client could have
+    written, so its own id is used.
+    """
+    session = getattr(getattr(ctx, "request_context", None), "session", None)
+    connection = getattr(session, "_connection", None)
+    if connection is None:
+        return ctx.session_id
+    if negotiated := getattr(connection, "session_id", None):
+        return negotiated
+    return connection.state.setdefault(_CONNECTION_SCOPE_KEY, f"conn-{secrets.token_hex(16)}")
 
 
 def get_session_manager() -> SageSessionManager:

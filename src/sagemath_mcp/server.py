@@ -124,7 +124,8 @@ async def health_check(request: Request) -> Response:
 
 # A session key reserved for the readiness probe, so repeated probes reuse one
 # warm worker instead of creating a session per call (which would fight the
-# idle culler and the session ceiling). It is a normal session otherwise.
+# idle culler and the session ceiling). It is a normal session otherwise. Its
+# `__` prefix is `manager.RESERVED_SCOPE_PREFIX`, which no client key can carry.
 _READINESS_SESSION_KEY = "__readiness_probe__"
 _READINESS_TIMEOUT_SECONDS = 10.0
 

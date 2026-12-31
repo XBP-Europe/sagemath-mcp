@@ -9304,3 +9304,76 @@ not bind them), so the fix changes no doctest's verdict or message.
 ### Status
 
 Fixed 2026-12-31.
+
+## 136. On SSE a client chose its own workspace scope with a request header — low — DONE
+
+### What was wrong
+
+On the handshake protocol era, `runtime.client_scope` used `ctx.session_id`
+as the caller's workspace scope. That is the transport's session only where
+the transport negotiated one: streamable HTTP issues the id and answers an id
+it did not issue with 404. Where nothing is negotiated -- the `sse` transport,
+and streamable HTTP with `FASTMCP_STATELESS_HTTP` -- fastmcp 4 reports the
+request's own `mcp-session-id` header instead (`fastmcp/server/context.py`),
+and the client sets that header to anything it likes. So over SSE:
+
+- two clients sending the same header shared one workspace, and a client that
+  knew another client's scope could read and change its variables;
+- a client sending `__readiness_probe__` worked in the readiness probe's
+  workspace, which every server has under that fixed key. A long computation
+  there makes `/ready` time out, so an orchestrator stops routing to the pod
+  or restarts it. With persistence on, what the client ran there was
+  journalled under that key, which, unlike any client's key, is the same in
+  the next process, so the next start replayed it at its first `/ready`.
+
+`SageSessionManager.key_for` refused only scopes containing `::`, so nothing
+kept a client key off the probe's.
+
+### Why low
+
+The default transport is streamable HTTP, which negotiates its session ids,
+and stdio has one client per process; neither was affected, nor was the
+2026-07-28 era, where fastmcp ignores the header and a call by name is refused.
+Reading another client's workspace needs its scope, a random id the server
+never sends to anyone else (items 57 and 58). The probe's workspace holds only
+`1 + 1`, and what a client planted there was validated like any caller code,
+both when it ran and when it was replayed. What a client gained was the
+ability to stall the readiness probe, and to make that last across restarts
+when persistence is on. It is item 99's shape on another path: a scope taken
+from a header nothing validates.
+
+### The fix
+
+- `runtime.transport_scope` gives a handshake-era call the scope the
+  transport negotiated, read off the MCP SDK's per-client `Connection` the
+  way fastmcp reads it. Where there is none, the connection gets a scope the
+  server makes (`conn-<128 random bits>`), kept in the connection's own
+  state, so it lasts exactly as long as the connection. Nothing the client
+  sends picks it.
+- `key_for` also refuses a scope starting with `__`
+  (`manager.RESERVED_SCOPE_PREFIX`), the readiness probe's prefix, so no
+  client key can reach a workspace the server keeps for itself whatever a
+  scope turns out to be.
+
+### How to verify
+
+Written first, and failing against the code before the fix:
+
+- `tests/test_session_identity.py::test_sse_clients_sending_the_same_session_id_do_not_share_a_workspace`
+  starts the real server on SSE and connects two clients that send the same
+  `mcp-session-id` value. The first binds a variable; the second must get
+  a NameError for it. Before the fix it read the value. This goes through
+  the real SDK and fastmcp, so it also fails if the connection stops
+  resolving where `transport_scope` reads it.
+- `test_a_session_id_the_client_sent_is_not_its_scope` and
+  `test_the_session_id_the_transport_negotiated_is_the_scope` pin both
+  cases on the shapes fastmcp hands a tool.
+- `test_no_client_scope_reaches_the_servers_own_workspaces` checks that the
+  readiness key carries the reserved prefix and that `key_for` refuses it,
+  with and without a workspace name.
+
+The integration suite ran in the SageMath 11.0 container.
+
+### Status
+
+Fixed 2026-12-31, found by a code review of #421.

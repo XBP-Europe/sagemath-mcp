@@ -19,17 +19,21 @@ fastmcp 4 does, so a test that passes is not relying on a stable id by luck.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from types import SimpleNamespace
 
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import SSETransport
 from fastmcp.exceptions import ToolError
 
 from sagemath_mcp import runtime, server
 from sagemath_mcp.manager import WORKSPACE_TOKEN_PREFIX
 
 from .conftest import FakeContext
+from .http_server import needs_posix_signals, running_server
 
 
 class RotatingContext(FakeContext):
@@ -197,3 +201,82 @@ async def test_each_mint_on_the_per_request_era_gets_its_own_workspace(sage_mana
         "'mine' in dir()", session=second.workspace_token, ctx=HeaderChosenContext("same")
     )
     assert probe.result == "False"
+
+
+# -- the handshake era: a session id only the client sent is not an identity --
+
+
+class _Connection:
+    """The MCP SDK's per-client `Connection`, as far as the scope reads it."""
+
+    def __init__(self, session_id: str | None = None):
+        self.session_id = session_id
+        self.state: dict[str, object] = {}
+
+
+def _handshake_call(connection: _Connection, reported: str) -> FakeContext:
+    """A handshake-era call whose `Context.session_id` is *reported*.
+
+    With nothing negotiated (SSE, stateless HTTP), fastmcp reports the
+    request's own `mcp-session-id` header there: whatever the client sent.
+    """
+    ctx = FakeContext(reported)
+    ctx.request_context = SimpleNamespace(
+        protocol_version="2025-11-25", session=SimpleNamespace(_connection=connection)
+    )
+    return ctx
+
+
+def test_a_session_id_the_client_sent_is_not_its_scope(unanchored):
+    """Item 136: on SSE the scope was the client's own header, any value it liked."""
+    connection = _Connection()
+    scope = runtime.client_scope(_handshake_call(connection, "__readiness_probe__"))
+    assert scope != "__readiness_probe__"
+    assert runtime.client_scope(_handshake_call(connection, "something-else")) == scope, (
+        "one connection is one client: its scope must not move with what it sends"
+    )
+    assert runtime.client_scope(_handshake_call(_Connection(), "__readiness_probe__")) != scope
+
+
+def test_the_session_id_the_transport_negotiated_is_the_scope(unanchored):
+    """Streamable HTTP issues the id and answers an unknown one with 404: that one is kept."""
+    connection = _Connection(session_id="9b2f61c0d4e54b7f8a3c1e2d5f607182")
+    reported = _handshake_call(connection, "9b2f61c0d4e54b7f8a3c1e2d5f607182")
+    assert runtime.client_scope(reported) == "9b2f61c0d4e54b7f8a3c1e2d5f607182"
+
+
+def test_no_client_scope_reaches_the_servers_own_workspaces():
+    """The readiness probe's key is out of reach whatever a scope turns out to be."""
+    from sagemath_mcp.errors import SageProcessError
+    from sagemath_mcp.manager import RESERVED_SCOPE_PREFIX, SageSessionManager
+
+    assert server._READINESS_SESSION_KEY.startswith(RESERVED_SCOPE_PREFIX)
+    with pytest.raises(SageProcessError, match="reserved"):
+        SageSessionManager.key_for(server._READINESS_SESSION_KEY)
+    with pytest.raises(SageProcessError, match="reserved"):
+        SageSessionManager.key_for(server._READINESS_SESSION_KEY, "work")
+
+
+async def _evaluate_over_sse(url: str, sent: str, code: str):
+    transport = SSETransport(f"{url}/sse", headers={"mcp-session-id": sent})
+    async with Client(transport) as client:
+        return await client.call_tool("evaluate_sage", {"code": code}, raise_on_error=False)
+
+
+@needs_posix_signals
+def test_sse_clients_sending_the_same_session_id_do_not_share_a_workspace(tmp_path, monkeypatch):
+    """Item 136, through the real server: what the client sends never picks its workspace.
+
+    Over SSE nothing is negotiated, and fastmcp answers `Context.session_id`
+    with the request's `mcp-session-id` header. That was the workspace scope,
+    so a client could name another client's workspace if it knew its id, or
+    the readiness probe's, `__readiness_probe__`, which every server has.
+    """
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    with running_server(tmp_path, transport="sse") as served:
+        bound = asyncio.run(_evaluate_over_sse(served.url, "chosen-136", "kept_136 = 1"))
+        assert not bound.is_error, bound.content
+        read = asyncio.run(_evaluate_over_sse(served.url, "chosen-136", "kept_136"))
+    assert read.is_error, f"a second client read the first one's variable: {read.content}"
+    assert "kept_136" in str(read.content)

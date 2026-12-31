@@ -24,6 +24,9 @@ DEFAULT_SESSION_NAME = "default"
 # Separates the MCP client scope from the workspace name in a storage key.
 # Chosen so it cannot collide with a name a caller might pick.
 _NAME_SEPARATOR = "::"
+# Scopes the server keeps for its own workspaces (the readiness probe's,
+# `server._READINESS_SESSION_KEY`). No client scope may start with it.
+RESERVED_SCOPE_PREFIX = "__"
 
 
 # Server-issued workspace handles carry this prefix. A `session` argument that
@@ -105,21 +108,28 @@ class SageSessionManager:
             key_for("A::x", "default") -> "A::x"
 
         -- one client's named workspace and another client's default, sharing
-        a worker and its namespace. It is not reachable today: the scope is
-        the MCP session id, fastmcp issues it as a hex UUID and answers a
-        client-supplied `Mcp-Session-Id` with 404 (measured, 2026-09-21). But
-        that is an invariant of a dependency, asserted nowhere here, and the
-        isolation this composes is the one thing the whole key scheme is for.
+        a worker and its namespace. Scopes come from `runtime.client_scope`,
+        which never takes one from what a client sent (REVIEW_ACTIONS 136: on
+        SSE it once took the request's `mcp-session-id` header). But that is
+        an invariant of another module, and the isolation this composes is the
+        one thing the whole key scheme is for.
 
         So the scope is checked rather than trusted. Refusing costs nothing --
-        no id fastmcp issues contains the separator -- and changing the key
-        format instead would rename every persisted journal on disk.
+        no scope the server makes contains the separator or starts with
+        `RESERVED_SCOPE_PREFIX` -- and changing the key format instead would
+        rename every persisted journal on disk. The prefix keeps every client
+        key off the server's own workspaces, the readiness probe's among them.
         """
         if _NAME_SEPARATOR in scope:
             raise SageProcessError(
                 f"A session scope may not contain {_NAME_SEPARATOR!r}: it would "
                 "compose to the same storage key as another client's named "
                 "workspace, and the two would share a worker"
+            )
+        if scope.startswith(RESERVED_SCOPE_PREFIX):
+            raise SageProcessError(
+                f"A session scope may not start with {RESERVED_SCOPE_PREFIX!r}: "
+                "that prefix is reserved for the server's own workspaces"
             )
         name = (name or DEFAULT_SESSION_NAME).strip() or DEFAULT_SESSION_NAME
         return scope if name == DEFAULT_SESSION_NAME else f"{scope}{_NAME_SEPARATOR}{name}"

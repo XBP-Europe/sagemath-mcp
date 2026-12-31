@@ -50,6 +50,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A call the client cancels keeps the session's variables.**
+  `evaluate_sage` interrupted the computation, as every tool does, and then
+  also restarted the worker, discarding the variables the interrupt had
+  kept. Under the MCP SDK's cancellation that restart was itself cut short
+  after it closed the worker's stdin and before it killed the worker, so the
+  next call to that workspace failed with "Connection lost", and the worker
+  and its temporary directory outlived the server's shutdown. A cancelled
+  call now only interrupts.
+
+- **A worker's shutdown finishes when it is cut short.** A shutdown or
+  restart cancelled while it waits, as the idle culler is when the server
+  stops, still kills the worker and removes its temporary directory, and a
+  worker whose stdin is already closed is shut down instead of failing with
+  "Connection lost".
+
 - **Stopping the HTTP server saves the workspaces it persists.** With
   `SAGEMATH_MCP_PERSIST_SESSIONS=1`, a SIGTERM to an HTTP server
   (`docker stop`, a pod restart) ended the process without running its

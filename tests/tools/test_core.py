@@ -5,8 +5,10 @@ Moved out of tests/test_server.py in the 2026-09 refactor, unchanged.
 
 import asyncio
 import contextlib
+import functools
 import shutil
 
+import anyio
 import pytest
 from fastmcp.exceptions import ToolError
 
@@ -83,7 +85,13 @@ async def test_evaluate_sage_with_latex(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_evaluate_sage_handles_cancel(monkeypatch):
+async def test_a_cancelled_call_does_not_restart_the_session(monkeypatch):
+    """The cancel is passed on, and the worker is left to the interrupt.
+
+    `SageSession._exchange` interrupts a cancelled computation and keeps the
+    namespace. This tool restarted the worker on top of that, discarding the
+    variables the interrupt kept.
+    """
     class FakeSession:
         def __init__(self):
             self.cancelled = False
@@ -106,7 +114,49 @@ async def test_evaluate_sage_handles_cancel(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await server.evaluate_sage("long_calculation()", ctx=ctx)
 
-    assert fake_session.cancelled is True
+    assert fake_session.cancelled is False
+
+
+_LONG_LOOP = "x = 0\nfor i in range(10**9):\n    x += i\nx"
+
+
+async def _until_computing(ctx: FakeContext) -> None:
+    session = await runtime.session_for(ctx, "default")
+    for _ in range(500):
+        if session._in_flight is not None:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the loop was not running after 5 s")
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_keeps_the_sessions_variables(sage_manager):
+    """A client's cancel stops the computation, not the session."""
+    ctx = FakeContext("cancel-keeps")
+    await server.evaluate_sage("kept = 7", ctx=ctx)
+    call = asyncio.create_task(server.evaluate_sage(_LONG_LOOP, ctx=ctx))
+    await _until_computing(ctx)
+    call.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await call
+    assert (await server.evaluate_sage("kept", ctx=ctx)).result == "7"
+
+
+@pytest.mark.asyncio
+async def test_a_call_its_task_group_cancels_leaves_the_session_usable(sage_manager):
+    """Under anyio, as in the MCP SDK, a cancel cancels every later await too.
+
+    The restart this tool ran on a cancel was itself cancelled there, after it
+    closed the worker's stdin and before it killed the worker, and the next
+    call to the workspace failed with a raw "Connection lost".
+    """
+    ctx = FakeContext("cancel-anyio")
+    await server.evaluate_sage("kept = 7", ctx=ctx)
+    async with anyio.create_task_group() as group:
+        group.start_soon(functools.partial(server.evaluate_sage, _LONG_LOOP, ctx=ctx))
+        await _until_computing(ctx)
+        group.cancel_scope.cancel()
+    assert (await server.evaluate_sage("kept", ctx=ctx)).result == "7"
 
 
 @pytest.mark.asyncio

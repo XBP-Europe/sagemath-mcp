@@ -3,8 +3,10 @@ import contextlib
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
+import anyio
 import pytest
 
 from sagemath_mcp.config import SageSettings
@@ -141,6 +143,68 @@ async def test_cancelling_a_running_computation_says_so(python_settings):
         assert "unexpectedly" not in message
     finally:
         await session.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_restart_cut_short_leaves_no_worker_behind(python_settings):
+    """A cancel whose own awaits are cancelled still kills the old worker.
+
+    anyio cancels every await inside a cancelled scope. The restart closed the
+    worker's stdin, was cancelled waiting for it to close, and left the live
+    worker as `_process` behind the closed pipe, its directory still there.
+    """
+    session = SageSession("restart-cut-short", python_settings)
+    try:
+        await session.evaluate("kept = 1", want_latex=False, capture_stdout=False)
+        directory = session._worker_directory
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            await session.cancel()
+        assert session._process is None
+        assert directory is not None and not _exists(directory)
+        result = await session.evaluate("2 + 2", want_latex=False, capture_stdout=False)
+        assert result.result == "4"
+    finally:
+        await session.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutting_down_a_worker_whose_stdin_is_closed(python_settings):
+    """The shutdown request cannot be written; the worker still ends and is cleaned up.
+
+    `drain()` raised "Connection lost" and skipped the wait, the kill and the
+    directory: what a cancel cut short (above) used to leave for the server's
+    shutdown.
+    """
+    session = SageSession("closed-stdin", python_settings)
+    await session.evaluate("kept = 1", want_latex=False, capture_stdout=False)
+    process, directory = session._process, session._worker_directory
+    assert process is not None and process.stdin is not None
+    process.stdin.close()
+    await process.stdin.wait_closed()
+    await session.shutdown()
+    await asyncio.wait_for(process.wait(), timeout=5)
+    assert directory is not None and not _exists(directory)
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_cut_short_still_ends_the_worker(python_settings):
+    """Cancelled while waiting out the grace period, it kills the worker anyway.
+
+    The culler is cancelled when the server stops, possibly while it waits
+    here, and the session is out of the manager's table by then, so nothing
+    else would end the worker or remove its directory.
+    """
+    session = SageSession("shutdown-cut-short", replace(python_settings, shutdown_grace=30.0))
+    running = await _start_long_loop(session)
+    process, directory = session._process, session._worker_directory
+    assert process is not None
+    with anyio.move_on_after(0.3):
+        await session.shutdown()
+    await asyncio.wait_for(process.wait(), timeout=5)
+    assert directory is not None and not _exists(directory)
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(running, timeout=5)
 
 
 @pytest.mark.asyncio

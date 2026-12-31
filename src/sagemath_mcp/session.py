@@ -167,6 +167,18 @@ def _remove_live_worker_directories() -> None:
 atexit.register(_remove_live_worker_directories)
 
 
+async def _closed(stdin: asyncio.StreamWriter) -> None:
+    """Wait for a worker's stdin to close, without cancelling its close future.
+
+    A cancelled `wait_closed()` cancels the stream's shared close future, and
+    when the pipe closes after that, asyncio's protocol sets a result on the
+    cancelled future and logs an InvalidStateError ("Exception in callback
+    SubprocessStreamProtocol.pipe_connection_lost()"). Shielded, a cancel
+    stops only the wait.
+    """
+    await asyncio.shield(stdin.wait_closed())
+
+
 class SageSession(JournalMixin, WorkerChannelMixin):
     """Encapsulates a single long-lived Sage worker."""
 
@@ -605,22 +617,34 @@ class SageSession(JournalMixin, WorkerChannelMixin):
             self._remove_worker_directory()
             return
         assert self._process.stdin  # noqa: S101
-        payload = {"id": str(uuid.uuid4()), "type": "shutdown"}
-        self._process.stdin.write(json.dumps(payload).encode("utf-8") + b"\n")
-        await self._process.stdin.drain()
         try:
-            await asyncio.wait_for(self._process.wait(), timeout=self.settings.shutdown_grace)
-        except TimeoutError:
-            self._kill_worker_group()
-            # Until asyncio collects the exit, the worker reads as alive, and a
-            # late call on this session would write to it: "Connection lost".
-            await self._process.wait()
-        self._process.stdin.close()
+            payload = {"id": str(uuid.uuid4()), "type": "shutdown"}
+            # A stdin already closed or broken cannot carry the request; the
+            # grace period and the kill below still end the worker. Raising
+            # here skipped both, and the directory with them.
+            with contextlib.suppress(ConnectionError):
+                self._process.stdin.write(json.dumps(payload).encode("utf-8") + b"\n")
+                await self._process.stdin.drain()
+            try:
+                await asyncio.wait_for(self._process.wait(), timeout=self.settings.shutdown_grace)
+            except TimeoutError:
+                self._kill_worker_group()
+                # Until asyncio collects the exit, the worker reads as alive, and a
+                # late call on this session would write to it: "Connection lost".
+                await self._process.wait()
+        finally:
+            # Also when an await above is cancelled: the culler is cancelled when
+            # the server stops, possibly while it waits here, and the session is
+            # out of the manager's table by then, so nothing else would end this
+            # worker or remove its directory. None of this awaits.
+            if self._process.returncode is None:
+                self._kill_worker_group()
+            self._process.stdin.close()
+            if self._stderr_task:
+                self._stderr_task.cancel()
+            self._remove_worker_directory()
         with contextlib.suppress(Exception):
-            await self._process.stdin.wait_closed()
-        if self._stderr_task:
-            self._stderr_task.cancel()
-        self._remove_worker_directory()
+            await _closed(self._process.stdin)
 
     def is_alive(self) -> bool:
         return bool(self._process and self._process.returncode is None)
@@ -670,16 +694,23 @@ class SageSession(JournalMixin, WorkerChannelMixin):
         if self._stderr_task:
             self._stderr_task.cancel()
             self._stderr_task = None
-        if self._process:
-            if self._process.stdin:
-                self._process.stdin.close()
-                with contextlib.suppress(Exception):
-                    await self._process.stdin.wait_closed()
-            if self._process.returncode is None:
-                self._kill_worker_group()
+        try:
+            if self._process:
+                if self._process.stdin:
+                    self._process.stdin.close()
+                # Killed before anything is awaited. A cancel cut short at the
+                # await on the closed stdin left a live worker behind it, still
+                # `self._process`, and the next call wrote to the closed pipe:
+                # "Connection lost".
+                if self._process.returncode is None:
+                    self._kill_worker_group()
+                if self._process.stdin:
+                    with contextlib.suppress(Exception):
+                        await _closed(self._process.stdin)
                 await self._process.wait()
-        self._process = None
-        self._remove_worker_directory()
+        finally:
+            self._process = None
+            self._remove_worker_directory()
 
     async def _reap_dead_worker(self) -> None:
         """Wait for a worker whose stdout closed to exit, with what it spawned.

@@ -1633,7 +1633,7 @@ def test_every_sage_sql_database_is_one_the_worker_lets_open():
     fails until it is listed (and its constructor read)."""
     import importlib
 
-    from sagemath_mcp._sage_worker import _SAGE_SQL_DATABASES
+    from sagemath_mcp.sage_hardening import _SAGE_SQL_DATABASES
 
     importlib.import_module("sage.all")
     try:
@@ -2098,10 +2098,10 @@ def test_pybind11_methods_count_as_an_objects_own_setstate():
     is the object's own: copy hands it the state, which it never reads as
     slots."""
     contourpy = pytest.importorskip("contourpy._contourpy")
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import copies
 
     assert type(contourpy.FillType.__dict__["__setstate__"]).__qualname__ == "instancemethod"
-    assert _sage_worker._sets_state_itself(contourpy.FillType)
+    assert copies._sets_state_itself(contourpy.FillType)
 
 
 @requires_sage

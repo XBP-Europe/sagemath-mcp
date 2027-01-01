@@ -1870,8 +1870,7 @@ def test_a_forbidden_attribute_cannot_be_reached_by_alias(code: str) -> None:
     [
         ("unused reflex import", "import numpy as np\nmatrix(QQ, [[1, 2], [3, 4]]).det()"),
         ("unused plain import", "import os\n2 + 2"),
-        ("a name already offered",
-         "from sage.rings.integer import Integer\nInteger(6).divisors()"),
+        ("a name already offered", "from sage.arith.misc import gcd\ngcd(12, 18)"),
         ("an offered name, aliased",
          "from sage.functions.log import exp as e_pow\ne_pow(0)"),
         ("several offered names", "from sage.all import matrix, vector\nmatrix(QQ, [[1]])"),

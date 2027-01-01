@@ -57,9 +57,10 @@ def rewrite_permitted_imports(
     Three shapes are dropped, and the safety of all three is one argument:
     **nothing is imported, so nothing new becomes reachable.**
 
-    1. `from X import a, b` where every name is already offered. The source
-       module is never touched, so what it is does not matter: the caller ends
-       up with the object they could already read. An alias is checked against
+    1. `from X import a, b` where every name is already offered, and X is
+       not a vetted module (whose names bind its own objects, item 139). The
+       source module is never touched, so what it is does not matter: the
+       caller ends up with the object they could already read. An alias is checked against
        the name being *imported*, not the alias, so `from sage.all import os as
        m` is still refused -- that was a real bypass. Not when a name means
        something else here (`refusals.false_friend`, item 137): the caller
@@ -134,6 +135,31 @@ def rewrite_permitted_imports(
             return []
 
         if isinstance(node, ast.ImportFrom):
+            listed = policy.star_export_modules.get(node.module or "")
+            if listed is not None and all(alias.name in listed for alias in node.names):
+                # A vetted module's names bind its own objects, as its star
+                # import binds them (item 139): `from itertools import product`
+                # is itertools' `product`, though the namespace offers Sage's
+                # symbolic one under that name. The guarded names stay the
+                # namespace's (item 138), and so does a listed name this
+                # runtime's module lacks, when the namespace offers it, as the
+                # star expansion narrows to what the module has. A listed name
+                # that is neither stays, and fails as any missing import does.
+                candidates = [a.name for a in node.names if a.name not in GUARDED_NAMES]
+                module_name = cast(str, node.module)  # vetted, so named
+                found = set(present(module_name, candidates) if present else candidates)
+                namespace = [
+                    alias for alias in node.names
+                    if alias.name in GUARDED_NAMES
+                    or (alias.name not in found and alias.name in offered)
+                ]
+                kept = [alias for alias in node.names if alias not in namespace]
+                statements: list[ast.stmt] = _aliases_of(namespace)
+                if kept:
+                    statements.insert(0, ast.copy_location(
+                        ast.ImportFrom(module=node.module, names=kept, level=0), node
+                    ))
+                return statements
             wanted = [alias.name for alias in node.names]
             if all(name in offered for name in wanted) and not any(
                 false_friend(node.module, name) for name in wanted
@@ -141,19 +167,6 @@ def rewrite_permitted_imports(
                 # Bind the object the caller could already read. Only an alias
                 # needs a statement; without one the name is already correct.
                 return _aliases_of(node.names)
-            listed = policy.star_export_modules.get(node.module or "", frozenset())
-            guarded = [alias for alias in node.names if alias.name in listed & GUARDED_NAMES]
-            if guarded:
-                # A vetted import naming a guarded name beside the rest (item
-                # 138): the guarded names stay the namespace's, as the star
-                # expansion leaves them, and the rest are imported as written.
-                kept = [alias for alias in node.names if alias not in guarded]
-                statements: list[ast.stmt] = _aliases_of(guarded)
-                if kept:
-                    statements.insert(0, ast.copy_location(
-                        ast.ImportFrom(module=node.module, names=kept, level=0), node
-                    ))
-                return statements
         # `import X` binds a module object, which is a capability even when the
         # name looks familiar: `import sage.misc.persist` is not a no-op.
         return None

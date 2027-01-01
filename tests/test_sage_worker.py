@@ -2120,6 +2120,10 @@ def test_sage_only_errors_are_hinted_by_message_text():
     ))
     assert "N(value, digits=...)" in hint
     assert "double precision" in hint
+    # itertools' permutations wants a Python int, and the preparser made `2` a
+    # Sage Integer (item 139).
+    hint = worker_replies._hint_for(TypeError("Expected int as r"))
+    assert "permutations(v, int(2))" in hint
 
 
 def test_every_runtime_hint_row_is_reachable():

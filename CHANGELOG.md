@@ -7,6 +7,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`from itertools import product` gives itertools' own functions.**
+  `itertools` is vetted like the curated SageMath modules: every one of its
+  20 functions imports by name, and `from itertools import *` binds them
+  all, so `list(product([1, 2], [3, 4]))` is the Cartesian product. An
+  explicit import from any vetted module now binds that module's own object
+  rather than being dropped for an offered name, except the names the worker
+  guards. `import itertools` and `itertools.product` stay refused, and say
+  how to import the functions. `permutations(v, 2)` needs `int(2)`, because
+  SageMath reads `2` as its own Integer, and the error now says so (item 139).
+
 ### Changed
 
 - **The worker's replies and its side of the protocol are modules of their
@@ -40,13 +52,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mod` from `operator`, `numpy` or `gmpy2` made `mod(7, 3) + 5` zero,
   NumPy's `std` became the sample deviation, `random.seed(1)` seeded nothing,
   and `beta(2, 3)` from `numpy.random` was the Beta function, not a draw.
-  28 such names, and every name from `numpy.random` and `scipy.stats`, are
+  27 such names, and every name from `numpy.random` and `scipy.stats`, are
   now refused with SageMath's meaning and a spelling that works, such as
-  `cartesian_product([A, B])`, `a % n`, `std(v, bias=True)`,
-  `set_random_seed(n)` and `log(x, 2)`. Names SageMath computes the same
-  way, exactly, are still dropped (`from math import sqrt`). The advice for a
-  refused `itertools` import no longer points at SageMath's `product`, and
-  `operator` gets advice of its own (item 137).
+  `a % n`, `std(v, bias=True)`, `set_random_seed(n)` and `log(x, 2)`. Names
+  SageMath computes the same way, exactly, are still dropped
+  (`from math import sqrt`), and `operator` gets advice of its own (item
+  137). `itertools` imports its own functions now; see Added.
 
 ### Security
 

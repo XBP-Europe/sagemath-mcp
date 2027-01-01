@@ -235,9 +235,16 @@ def _star_export_spelling(node: ast.Attribute, policy: SecurityPolicy) -> bool:
     # An Attribute rooted at a Name always yields at least two segments, so
     # `segments[:-1]` is never empty and needs no guard.
     segments = attribute_segments(node)
+    module = ".".join(segments[:-1])
+    if "." not in module:
+        # A dotted spelling reaches through a package the namespace binds, as
+        # `sage` is. A single-segment module is vetted by name only: nothing
+        # binds `itertools`, so `itertools.product` would read a name the
+        # caller never bound (item 139).
+        return False
     # Not a name the worker guards: `sage.modular.dims.factor` is Sage's
     # unguarded `factor`, not the namespace's (item 138).
-    names = vetted_names(policy, ".".join(segments[:-1]))
+    names = vetted_names(policy, module)
     return names is not None and segments[-1] in names
 
 

@@ -547,6 +547,79 @@ def test_a_vetted_star_import_keeps_the_namespace_guards():
     assert [alias.name for alias in imports[0].names] == ["helper"]
 
 
+def test_an_explicit_vetted_import_binds_the_modules_own_object():
+    """Item 139. `from itertools import product` named only an offered name, so
+    it was dropped, and the caller got Sage's symbolic `product`. A vetted
+    module's names now import as its star import binds them: the module's own
+    objects, whether or not the namespace offers the same name. The guarded
+    names stay the namespace's (item 138)."""
+    import ast
+
+    policy = _policy_with_star({"my.safe.module": frozenset({"product", "helper", "factor"})})
+    offered = frozenset({"product", "factor"})
+
+    def rewritten(code, present=None):
+        return rewrite_permitted_imports(
+            ast.parse(code), offered=offered, policy=policy, present=present
+        )
+
+    def imported(tree):
+        return [
+            (alias.name, alias.asname)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        ]
+
+    for code, expected in (
+        ("from my.safe.module import product", [("product", None)]),
+        ("from my.safe.module import product as p", [("product", "p")]),
+        ("from my.safe.module import product, factor", [("product", None)]),
+    ):
+        tree = rewritten(code)
+        assert imported(tree) == expected, code
+        validate_module(tree, code=code, policy=policy)
+
+    # A listed name this runtime's module lacks falls back to the namespace
+    # when it is offered, as the star expansion narrows to what is there; an
+    # unoffered one stays, and fails as any import of a missing name would.
+    def lacks(missing):
+        return lambda module, names: [name for name in names if name not in missing]
+
+    tree = rewritten("from my.safe.module import product as p, helper", lacks({"product"}))
+    assert imported(tree) == [("helper", None)]
+    assert "p = product" in ast.unparse(tree)
+    tree = rewritten("from my.safe.module import helper", lacks({"helper"}))
+    assert imported(tree) == [("helper", None)]
+
+
+def test_itertools_imports_by_name_and_not_as_a_module():
+    """The shipped lists vet `itertools` (item 139): its functions import by
+    name, `product` among them, and its star import expands to them. The
+    module object itself is still refused, and so is the dotted spelling,
+    since the namespace binds no `itertools` to reach through."""
+    import ast
+
+    from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES, STAR_EXPORTS
+
+    assert {"product", "permutations", "combinations", "chain"} <= STAR_EXPORTS["itertools"]
+    for code in ("from itertools import product, permutations",
+                 "from itertools import product as P",
+                 "from itertools import *"):
+        tree = rewrite_permitted_imports(
+            ast.parse(code), offered=ALLOWED_CALLER_NAMES, policy=SECURITY_POLICY
+        )
+        names = [alias.name for node in ast.walk(tree)
+                 if isinstance(node, ast.ImportFrom) for alias in node.names]
+        assert "product" in names, code
+        validate_module(tree, code=code, policy=SECURITY_POLICY)
+    for code in ("import itertools\nitertools.product([1], [2])",
+                 "itertools.product([1], [2])"):
+        with pytest.raises(SecurityViolation) as excinfo:
+            validate_code(code)
+        assert "from itertools import" in str(excinfo.value), str(excinfo.value)
+
+
 def test_a_vetted_import_never_binds_a_name_the_worker_guards():
     """Item 138. The worker's namespace holds its own guard over `factor` (item
     129) and over `sage_wraps` (item 124), and a vetted module that re-exports
@@ -687,7 +760,10 @@ def test_the_generated_star_exports_are_structurally_sound():
     from sagemath_mcp.star_exports import STAR_EXPORTS
 
     for module_name, names in STAR_EXPORTS.items():
-        assert isinstance(module_name, str) and "." in module_name
+        # A SageMath module, or the one standard-library module vetted by
+        # name (item 139).
+        assert isinstance(module_name, str)
+        assert module_name.startswith("sage.") or module_name == "itertools"
         assert isinstance(names, frozenset) and names
         for name in names:
             assert name.isidentifier() and not name.startswith("_")
@@ -884,8 +960,8 @@ def test_mpmath_and_functools_imports_name_an_alternative():
     assert "RealField" in import_alternative("mpmath")
     assert "RealField" in import_alternative("mpmath.mp")
     assert "reduce" in import_alternative("functools")
-    # Not Sage's `product`, which is the symbolic product (item 137).
-    assert "cartesian_product" in import_alternative("itertools")
+    # Its functions import by name; the module object does not (item 139).
+    assert "from itertools import" in import_alternative("itertools")
     assert "a % n" in import_alternative("operator")
     assert import_alternative("no_such_module") is None
     with pytest.raises(SecurityViolation, match="RealField"):

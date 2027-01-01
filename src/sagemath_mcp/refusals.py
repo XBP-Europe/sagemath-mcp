@@ -46,9 +46,9 @@ _IMPORT_ALTERNATIVES: tuple[tuple[str, str], ...] = (
     ("fractions", "QQ and Rational are already available"),
     ("decimal", "RealField(precision) is already available"),
     ("statistics", "mean, median, variance, std are already available"),
-    # Not "product": Sage's `product` is the symbolic product (item 137).
-    ("itertools", "cartesian_product([A, B]) for the Cartesian product, "
-                  "Permutations(v, k) and Combinations(v, k), and comprehensions"),
+    # Its functions are vetted by name (item 139); the module object is not.
+    ("itertools", "from itertools import product, permutations, combinations, and "
+                  "the rest: each function imports by name, the module itself does not"),
     ("operator", "the operators themselves (a + b, a * b, a % n) or a lambda; "
                  "sum(v) and prod(v) fold a list"),
     # Both found by the 2026-09-15 tool-surface measurement: Gemini reached for
@@ -63,9 +63,10 @@ _IMPORT_ALTERNATIVES: tuple[tuple[str, str], ...] = (
 
 # Imports that are NOT dropped, though SageMath offers every name they import,
 # because the name means something else here (item 137). A dropped
-# `from itertools import product` handed the caller Sage's symbolic `product`,
-# and `list(product([1, 2], [3, 4]))` answered `[3, 4, 3, 4]`; `from operator
-# import mod` made `mod(7, 3) + 5` zero, a residue class in Z/3Z. So the import
+# `from operator import mod` made `mod(7, 3) + 5` zero, a residue class in
+# Z/3Z, and `from itertools import product` handed over Sage's symbolic
+# `product` until `itertools` was vetted, so that it imports itertools' own
+# (item 139). So the import
 # stays in place, the validator refuses it, and the refusal says what the name
 # is here and what to write. The rewrite's safety argument is untouched --
 # keeping an import can only refuse more -- this is about right answers.
@@ -78,9 +79,6 @@ _IMPORT_ALTERNATIVES: tuple[tuple[str, str], ...] = (
 # and_its_spelling_computes`: the module's object is not the namespace's, the
 # worker refuses the import, and the spelling computes.
 _FALSE_FRIENDS: dict[tuple[str, str], str] = {
-    ("itertools", "product"):
-        "SageMath's product is the symbolic product, not the Cartesian one: use "
-        "cartesian_product([A, B]) or [(a, b) for a in A for b in B]",
     ("operator", "add"): "SageMath's add sums a list: write a + b, or add(v) for a list",
     ("numpy", "add"): "SageMath's add sums a list: write a + b, or add(v) for a list",
     ("gmpy2", "add"): "SageMath's add sums a list: write a + b, or add(v) for a list",
@@ -287,6 +285,9 @@ _SAGE_SPELLINGS: dict[str, str] = {
     "fma": "x*y + z, which Sage computes exactly",
     "dist": "norm(vector(p) - vector(q))",
     "sumprod": "vector(p).dot_product(vector(q))",
+    # A module, not a function: its functions are vetted by name (item 139).
+    "itertools": "from itertools import product (each itertools function imports by "
+                 "name; the module object does not)",
 }
 
 

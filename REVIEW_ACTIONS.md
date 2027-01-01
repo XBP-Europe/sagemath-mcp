@@ -9556,3 +9556,84 @@ module, and the sweep excludes every example holding an import.
 ### Status
 
 Fixed 2027-01-01.
+
+## 139. `from itertools import product` could not bind itertools' own function — usability — DONE
+
+### What was wrong
+
+Callers write `from itertools import product` constantly. The server could
+not give them itertools' function. The import was dropped as naming an
+offered name, which bound SageMath's symbolic `product` and answered
+`list(product([1, 2], [3, 4]))` with `[3, 4, 3, 4]`. Since item 137 it is
+refused with the Cartesian spelling instead, which is right but still a
+refusal of ordinary Python. Every other itertools function
+(`permutations`, `combinations`, `chain`, `groupby`, ...) was refused
+outright, as `itertools` was on no list.
+
+The same drop applied to the curated SageMath modules: an explicit
+`from <vetted module> import a` naming only offered names bound the
+namespace's object, not the module's. The star import of the same module
+binds the module's.
+
+### The fix
+
+- `itertools` joins `CANDIDATE_MODULES` in `scripts/generate_star_exports.py`.
+  It screens clean as a whole on both runtimes, with 20 public names.
+  Curation, not the screen, is the decision. Every name is an iterator
+  combinator whose documentation gives its pure-Python equivalent. The
+  ones that apply a function (`starmap`, `accumulate`, `groupby`,
+  `filterfalse`, `takewhile`, `dropwhile`) apply the caller's own, as
+  `map`, `filter` and `sorted` already do. They hand values back only
+  through iteration and calls, which the boundary guards. The module
+  exposes no module object, no file, no process and no string-path
+  attribute access. Both star-export artifacts were regenerated; each diff
+  is the `itertools` entry and the header text.
+- The rewrite keeps an explicit import from a vetted module real, so it
+  binds the module's own objects, as the star import does. Two kinds of
+  name still bind the namespace's object: the guarded names (item 138),
+  and a listed name this runtime's module lacks, when the namespace offers
+  it. `from sage.rings.integer import Integer` now runs instead of being
+  dropped, and binds the same object.
+- A dotted spelling is a star-export spelling only for a module under a
+  package the namespace binds. Nothing binds `itertools`, so
+  `itertools.product` is refused, as `import itertools` is. Both now say
+  how to import the functions.
+- The `("itertools", "product")` entry leaves item 137's table.
+- `permutations(v, 2)` fails with "Expected int as r": itertools wants a
+  Python int, and the preparser reads `2` as SageMath's Integer.
+  `combinations`, `islice`, `repeat` and `batched` accept it. The error now
+  carries a hint: `permutations(v, int(2))`, or `Permutations(v, 2)`.
+
+### How to verify
+
+Written first, and failing against the code before the fix:
+
+- `tests/test_security.py::test_an_explicit_vetted_import_binds_the_modules_own_object`
+  covers plain, aliased and mixed imports, a guarded name beside the rest,
+  and a listed name the module lacks, offered or not.
+- `test_itertools_imports_by_name_and_not_as_a_module` checks the shipped
+  list, the explicit, aliased and star imports, and the refusals of
+  `import itertools` and `itertools.product`.
+- The structural tests admit `itertools` as the one module outside
+  `sage.`.
+
+On real Sage, `test_itertools_functions_import_and_compute` checks:
+
+- `product`, aliased and with `repeat=`, and the star import;
+- `permutations` with `int(2)`, and its hint without it;
+- `accumulate`, `starmap` over a lambda, `groupby` and `islice`;
+- the two refusals;
+- that `from sage.rings.integer import Integer` still computes.
+
+`test_every_sage_spelling_hint_computes` runs the new `itertools` spelling.
+
+### Corpus
+
+Unchanged on SageMath 11.0's doctests, 2027-01-01: the verdict fingerprint
+is still 96578a5a.... The sweep excludes every example holding an import,
+and the doctests that write `itertools.` import it in an earlier example,
+which binds the name for the examples after it.
+
+### Status
+
+Fixed 2027-01-01.

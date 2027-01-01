@@ -62,9 +62,11 @@ def test_passagemath_star_exports_shape() -> None:
 
     star = star_exports_passagemath.STAR_EXPORTS
     assert isinstance(star, dict)
-    assert len(star) == 60
+    assert len(star) == 61
     for module, exported in star.items():
-        assert module.startswith("sage.")
+        # A SageMath module, or the one standard-library module vetted by
+        # name (item 139).
+        assert module.startswith("sage.") or module == "itertools"
         assert isinstance(exported, frozenset)
         assert exported and all(isinstance(n, str) for n in exported)
 

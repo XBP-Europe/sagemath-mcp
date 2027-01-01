@@ -59,6 +59,12 @@ _RUNTIME_HINTS: tuple[tuple[str, str, str], ...] = (
     ("TypeError", "'int' object is not callable", "NUMBER_CALLED"),
     ("SyntaxError", "unexpected character after line continuation character",
      "STRAY_BACKSLASH"),
+    # `from itertools import permutations` works (item 139), but its length
+    # must be a Python int and the preparser reads `2` as Sage's Integer.
+    ("TypeError", "Expected int as r",
+     "itertools' permutations takes its length as a Python int, and SageMath reads "
+     "2 as its own Integer: write permutations(v, int(2)), or Permutations(v, 2) "
+     "for SageMath's own"),
     # KnotInfo's `.inject()`, on a knot or a link, writes into Sage's interactive
     # globals, which the worker never sets: handing Sage the namespace dict is
     # the item 101/102 escape.

@@ -7,6 +7,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **Over SSE, a client no longer picks its own workspace.** Where the
+  transport negotiates no session (`--transport sse`, or stateless HTTP),
+  fastmcp reports the request's own `mcp-session-id` header as the session
+  id, and that was the workspace scope. Two clients sending the same value
+  shared a workspace. A client sending `__readiness_probe__` worked in the
+  readiness probe's, where a long computation stalls `/ready` and, with
+  persistence on, was replayed at the next start. Such a connection now gets
+  a scope the server makes, and no client scope may start with `__`.
+  Streamable HTTP, the default, and stdio were not affected.
+  `REVIEW_ACTIONS.md` item 136 (low), found by a code review.
+
 ### Changed
 
 - **KnotInfo's `.inject()` failure says what to write instead.**

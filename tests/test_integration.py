@@ -987,6 +987,56 @@ async def test_every_sage_spelling_hint_computes():
         assert await value("2*3 + 4") == "10"
         assert await value("norm(vector([1, 2]) - vector([4, 6]))") == "5"
         assert await value("vector([1, 2]).dot_product(vector([3, 4]))") == "11"
+        # The module, whose functions import by name (item 139).
+        assert await value("from itertools import product\nlen(list(product([1], [2])))") == "1"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
+async def test_itertools_functions_import_and_compute():
+    """Item 139: `from itertools import product` binds itertools' `product`,
+    not Sage's symbolic one, and so does the star import; the module object
+    itself stays refused. A vetted Sage module's explicit import still runs."""
+    session = SageSession(
+        "itertools", SageSettings(force_python_worker=False, eval_timeout=120.0)
+    )
+
+    async def value(code: str) -> str:
+        result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+        return (result.result or "").strip()
+
+    try:
+        assert await value("from itertools import product\nlist(product([1, 2], [3, 4]))") == (
+            "[(1, 3), (1, 4), (2, 3), (2, 4)]"
+        )
+        assert await value(
+            "from itertools import product as P\nlen(list(P(range(3), repeat=2)))"
+        ) == "9"
+        assert await value(
+            "from itertools import *\nlen(list(permutations([1, 2, 3], int(2))))"
+        ) == "6"
+        assert await value("len(list(combinations([1, 2, 3], 2)))") == "3"
+        # permutations alone wants a Python int, and `2` is Sage's Integer here.
+        with pytest.raises(SageEvaluationError) as excinfo:
+            await session.evaluate("list(permutations([1, 2, 3], 2))",
+                                   want_latex=False, capture_stdout=False)
+        assert "permutations(v, int(2))" in str(excinfo.value)
+        assert await value("Permutations([1, 2, 3], 2).cardinality()") == "6"
+        assert await value("list(accumulate([1, 2, 3]))") == "[1, 3, 6]"
+        assert await value("list(starmap(lambda a, b: a**b, [(2, 3), (3, 2)]))") == "[8, 9]"
+        assert await value("[k for k, _ in groupby('aabbbc')]") == "['a', 'b', 'c']"
+        assert await value("list(islice(count(5), 3))") == "[5, 6, 7]"
+        for code in ("import itertools\nitertools.product([1], [2])",
+                     "itertools.product([1], [2])"):
+            with pytest.raises(SageEvaluationError) as excinfo:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert "from itertools import" in str(excinfo.value), code
+        # A vetted Sage module's explicit import now runs rather than being dropped.
+        assert await value("from sage.rings.integer import Integer\nInteger(6).divisors()") == (
+            "[1, 2, 3, 6]"
+        )
     finally:
         await session.shutdown()
 
@@ -1039,9 +1089,6 @@ async def test_every_false_friend_import_is_refused_and_its_spelling_computes():
             assert meaning in str(excinfo.value), code
 
         # One computation per spelling the entries recommend.
-        pairs = "[(1, 3), (1, 4), (2, 3), (2, 4)]"
-        assert await value("list(cartesian_product([[1, 2], [3, 4]]))") == pairs
-        assert await value("A = [1, 2]; B = [3, 4]; [(a, b) for a in A for b in B]") == pairs
         assert await value("a, b = 2, 3; a + b, add([a, b]), a * b, prod([a, b])") == (
             "(5, 5, 6, 6)"
         )

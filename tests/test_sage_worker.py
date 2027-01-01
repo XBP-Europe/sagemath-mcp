@@ -3144,3 +3144,17 @@ def test_the_worker_reports_its_confinement(monkeypatch):
     assert json.loads(out.getvalue()) == {
         "ok": True, "id": "s1", "confinement": "landlock (ABI 4)"
     }
+
+
+def test_the_guarded_names_are_every_guard_the_worker_installs():
+    """`imports.GUARDED_NAMES` keeps vetted imports from binding Sage's object
+    over one of the worker's guards (item 138). A guard or shim added to the
+    namespace without it would be bypassable through any vetted module that
+    re-exports the name."""
+    from sagemath_mcp import _sage_worker
+    from sagemath_mcp.arguments import NAMESPACE_GUARDED
+    from sagemath_mcp.imports import GUARDED_NAMES
+
+    assert GUARDED_NAMES == (
+        NAMESPACE_GUARDED | frozenset(_sage_worker._CALLER_SHIMS) | {"sage_wraps"}
+    )

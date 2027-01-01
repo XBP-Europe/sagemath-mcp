@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeGuard
 
-from .imports import attribute_segments
+from .imports import attribute_segments, vetted_names
 from .policy import SECURITY_POLICY, SecurityPolicy, SecurityViolation
 from .refusals import (
     LOST_VARIABLE_HINT,
@@ -234,7 +234,9 @@ def _star_export_spelling(node: ast.Attribute, policy: SecurityPolicy) -> bool:
     # An Attribute rooted at a Name always yields at least two segments, so
     # `segments[:-1]` is never empty and needs no guard.
     segments = attribute_segments(node)
-    names = policy.star_export_modules.get(".".join(segments[:-1]))
+    # Not a name the worker guards: `sage.modular.dims.factor` is Sage's
+    # unguarded `factor`, not the namespace's (item 138).
+    names = vetted_names(policy, ".".join(segments[:-1]))
     return names is not None and segments[-1] in names
 
 
@@ -411,13 +413,11 @@ def _refuse_import(node: ast.Import | ast.ImportFrom, ctx: _ValidationContext) -
         # exactly this, and a caller may also write it out. A name the
         # screen dropped is not on the list, so spelling out a dirty member
         # of an otherwise-listed module does not smuggle it in.
-        star_permitted = (
-            isinstance(node, ast.ImportFrom)
-            and node.module in policy.star_export_modules
-            and all(
-                alias.name in policy.star_export_modules[node.module]
-                for alias in node.names
-            )
+        # Nor a name the worker guards, which the rewrite leaves to the
+        # namespace: a tree that still imports one is refused (item 138).
+        vetted = vetted_names(policy, node.module) if isinstance(node, ast.ImportFrom) else None
+        star_permitted = vetted is not None and all(
+            alias.name in vetted for alias in node.names
         )
         if not star_permitted and not all(
             _is_allowed_import(mod, policy) for mod in modules

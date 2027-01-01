@@ -9,9 +9,31 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Iterable
+from typing import cast
 
 from .arguments import NAMESPACE_GUARDED
 from .policy import SECURITY_POLICY, SecurityPolicy
+
+# The names the worker's namespace holds as its own guard or shim over Sage's
+# object: the functions item 129 guards, `sage_wraps` (item 124) and the caller
+# shims `attrcall` and `set_verbose`. A vetted module that re-exports one holds
+# Sage's unguarded object under the same name, so no import and no dotted
+# spelling may bind it from there (item 138): `from sage.modular.dims import
+# factor, CO_delta` bound the unguarded `factor`. The caller keeps the
+# namespace's, the same function behind its guard.
+# `test_the_guarded_names_are_every_guard_the_worker_installs` keeps this in step.
+GUARDED_NAMES: frozenset[str] = NAMESPACE_GUARDED | frozenset(
+    {"sage_wraps", "attrcall", "set_verbose"}
+)
+
+
+def vetted_names(policy: SecurityPolicy, module: str | None) -> frozenset[str] | None:
+    """The names an import from *module*, or its dotted spelling, may bind:
+    the module's screened list without `GUARDED_NAMES`. None when the module
+    is not vetted. Every authorization a star-export list grants reads it
+    here: the star expansion, the explicit import and the dotted chain."""
+    names = policy.star_export_modules.get(module or "")
+    return None if names is None else names - GUARDED_NAMES
 
 
 def rewrite_permitted_imports(
@@ -79,9 +101,9 @@ def rewrite_permitted_imports(
             # what runs is exactly what was reviewed. The validator then permits
             # the explicit import and the names bind as the caller's own.
             if isinstance(node, ast.ImportFrom) and node.module in policy.star_export_modules:
-                # Not the names the namespace guards (item 129): the star would
-                # rebind `factor` to the module's unguarded object.
-                screened = sorted(policy.star_export_modules[node.module] - NAMESPACE_GUARDED)
+                # Not the names the namespace guards (items 129, 138): the star
+                # would rebind `factor` to the module's unguarded object.
+                screened = sorted(cast(frozenset[str], vetted_names(policy, node.module)))
                 if present is not None:
                     found = set(present(node.module, screened))
                     screened = [name for name in screened if name in found]
@@ -112,14 +134,20 @@ def rewrite_permitted_imports(
             if all(name in offered for name in wanted):
                 # Bind the object the caller could already read. Only an alias
                 # needs a statement; without one the name is already correct.
-                return [
-                    ast.Assign(
-                        targets=[ast.Name(id=alias.asname, ctx=ast.Store())],
-                        value=ast.Name(id=alias.name, ctx=ast.Load()),
-                    )
-                    for alias in node.names
-                    if alias.asname
-                ]
+                return _aliases_of(node.names)
+            listed = policy.star_export_modules.get(node.module or "", frozenset())
+            guarded = [alias for alias in node.names if alias.name in listed & GUARDED_NAMES]
+            if guarded:
+                # A vetted import naming a guarded name beside the rest (item
+                # 138): the guarded names stay the namespace's, as the star
+                # expansion leaves them, and the rest are imported as written.
+                kept = [alias for alias in node.names if alias not in guarded]
+                statements: list[ast.stmt] = _aliases_of(guarded)
+                if kept:
+                    statements.insert(0, ast.copy_location(
+                        ast.ImportFrom(module=node.module, names=kept, level=0), node
+                    ))
+                return statements
         # `import X` binds a module object, which is a capability even when the
         # name looks familiar: `import sage.misc.persist` is not a no-op.
         return None
@@ -140,6 +168,19 @@ def rewrite_permitted_imports(
     rewritten = ast.Module(body=body, type_ignores=list(module.type_ignores))
     ast.fix_missing_locations(rewritten)
     return rewritten
+
+
+def _aliases_of(names: list[ast.alias]) -> list[ast.stmt]:
+    """Bind each aliased name to the object the namespace already holds under
+    the original name. Without an alias the name is already correct."""
+    return [
+        ast.Assign(
+            targets=[ast.Name(id=alias.asname, ctx=ast.Store())],
+            value=ast.Name(id=alias.name, ctx=ast.Load()),
+        )
+        for alias in names
+        if alias.asname
+    ]
 
 
 def attribute_segments(node: ast.Attribute) -> list[str]:

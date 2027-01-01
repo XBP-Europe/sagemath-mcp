@@ -9377,3 +9377,95 @@ The integration suite ran in the SageMath 11.0 container.
 ### Status
 
 Fixed 2026-12-31, found by a code review of #421.
+
+## 138. A vetted import bound SageMath's object past the worker's guards on `factor` and `sage_wraps` — high — DONE
+
+### What was wrong
+
+The worker replaces some names in the namespace with guards of its own: the
+functions item 129 guards (`factor`, `taylor`, the `desolve` family and the
+tuple counters), `sage_wraps` (item 124) and the caller shims `attrcall` and
+`set_verbose`. A vetted star-export module that re-exports one of these
+names holds Sage's unguarded object under it. On both runtimes,
+`sage.modular.dims` and `sage.rings.qqbar` list `factor`, and
+`sage.structure.element` lists `sage_wraps`.
+
+A module's list authorizes three spellings, and only one of them left the
+guarded names out:
+
+- `from <module> import *` was expanded without item 129's names, but
+  with `sage_wraps`.
+- `from sage.modular.dims import factor, CO_delta` was permitted, since
+  every name is on the module's list, and bound the module's `factor`. On
+  its own, `from sage.modular.dims import factor` was dropped as an import
+  of an offered name, so only a form with a second, unoffered name reached
+  the module.
+- The dotted `sage.modular.dims.factor` was permitted as the long
+  spelling of a star export.
+
+An unguarded `factor` passes `dontfactor` to `Expression.factor` inside
+Sage, where the boundary does not see it, so the text reached Maxima
+unchecked: the route item 129 closed. Sage's own `sage_wraps` takes
+`assigned` and copies the attributes it names onto any object: the route
+item 124 closed for the namespace's `sage_wraps`. Item 129's test covered
+only the star form, and item 124's first review noted that a star export
+binds Sage's own `sage_wraps`, relying on the guarded `update_wrapper`
+behind it.
+
+Found 2027-01-01 while designing a rule for explicit imports from vetted
+modules, by intersecting the shipped lists with the guarded names.
+
+### Why high
+
+It reopened, for three names in three vetted modules, routes that items 129
+and 124 (both critical) closed. What stands behind those guards still held:
+Maxima runs confined (item 127), so what reached it was Maxima source text
+without its process and file functions; and the guarded `update_wrapper`
+still refused a module on either side and every merge but `__dict__`, so
+Sage's own `sage_wraps` could not copy a module's namespace. Verified by
+reading the code and by the inert checks below; no exploit was attempted.
+
+### The fix
+
+- `imports.GUARDED_NAMES` names every guard and shim the worker installs
+  in the namespace. A test keeps it equal to them, so a new guard cannot be
+  left out.
+- `imports.vetted_names` is a module's screened list without those names,
+  and every authorization a list grants reads it: the star expansion, the
+  explicit import the validator permits, and the dotted chain.
+- The rewrite splits an explicit vetted import. The guarded names stay the
+  namespace's, an alias binding the namespace's object, and the rest are
+  imported as written. So `from sage.modular.dims import factor, CO_delta`
+  still works, with the guarded `factor`.
+- The dotted spelling of a guarded name is refused like any other reach
+  into a module: "name the function directly: 'factor'".
+
+### How to verify
+
+Written first, and failing against the code before the fix:
+
+- `tests/test_security.py::test_a_vetted_import_never_binds_a_name_the_worker_guards`
+  checks the star, explicit, aliased and dotted spellings against a list
+  naming `factor`, `sage_wraps` and `attrcall`, and that the validator
+  refuses a tree that still imports one.
+- `test_no_shipped_star_export_binds_a_guarded_name` runs the same checks
+  on every guarded name in both shipped lists.
+- `tests/test_sage_worker.py::test_the_guarded_names_are_every_guard_the_worker_installs`
+  keeps `GUARDED_NAMES` equal to the worker's guards and shims.
+
+On real Sage, the boundary tables gain the explicit imports from
+`sage.modular.dims` and `sage.rings.qqbar`, refused with "A variable not to
+factor over", `sage_wraps(f, assigned=('__name__',))` after the star and
+the explicit import, refused as the namespace's `sage_wraps` refuses it, and
+the dotted spellings. The counterweight checks that `factor(12)` and the
+module's own mathematics still compute after the explicit import.
+
+### Corpus
+
+Unchanged on SageMath 11.0's doctests, 2027-01-01: the verdict fingerprint
+is still 96578a5a.... No doctest spells a guarded name from a vetted
+module, and the sweep excludes every example holding an import.
+
+### Status
+
+Fixed 2027-01-01.

@@ -1518,9 +1518,17 @@ _IMPORTED_NAMES = [
     # `updated` again: `__globals__` merged a module's globals into the session
     # (first review of #364). `update_wrapper` itself refuses them now.
     "from sage.structure.element import *\nclass C:\n    pass\nsage_wraps(lattice_polytope)(C())",
-    "from sage.structure.element import *\ndef g():\n    pass\n"
-    "sage_wraps(binomial)(g, updated=('__globals__',))",
     "specialize(1)(lattice_polytope)",
+    # Item 138: no vetted spelling binds Sage's own `sage_wraps` any more, so
+    # `assigned` is refused as the namespace's refuses it, whatever it names.
+    "from sage.structure.element import *\ndef f():\n    pass\n"
+    "sage_wraps(f, assigned=('__name__',))",
+    "from sage.structure.element import Element, sage_wraps\ndef f():\n    pass\n"
+    "sage_wraps(f, assigned=('__name__',))",
+    # ... nor the dotted spelling of a guarded name.
+    "sage.structure.element.sage_wraps",
+    "sage.modular.dims.factor(12)",
+    "sage.rings.qqbar.factor(12)",
 ]
 
 
@@ -1533,6 +1541,17 @@ async def test_offered_modules_hand_out_only_their_mathematics():
             with pytest.raises(SageEvaluationError) as refused:
                 await session.evaluate(code, want_latex=False, capture_stdout=False)
             assert refused.value.error_type == "SecurityViolation", (code, refused.value)
+        # The decorator Sage's own `sage_wraps` returns took `updated` again
+        # (first review of #364). No vetted spelling binds Sage's own any more
+        # (item 138), and the namespace's decorator takes only the function it
+        # decorates, so this stops before anything is copied.
+        with pytest.raises(SageEvaluationError) as refused:
+            await session.evaluate(
+                "from sage.structure.element import *\ndef g():\n    pass\n"
+                "sage_wraps(binomial)(g, updated=('__globals__',))",
+                want_latex=False, capture_stdout=False,
+            )
+        assert "unexpected keyword argument 'updated'" in str(refused.value)
         for code in (
             "str(type(type(codes)))", "str(type(lattice_polytope.sage))",
             "str(type(IntegerRing.func_globals))",
@@ -1857,6 +1876,12 @@ _PASTED_ARGUMENTS = {
     "taylor(sin(x), 'x;b', 0, 3)": "An argument written as 'x;b'",
     "factor(x^2 - 1, dontfactor=['x;b'])": "A variable not to factor over",
     "from sage.modular.dims import *; factor(x^2 - 1, dontfactor=['x;b'])":
+        "A variable not to factor over",
+    # Item 138: the explicit import beside another listed name bound the
+    # module's unguarded `factor`; only the star expansion left it out.
+    "from sage.modular.dims import factor, CO_delta; factor(x^2 - 1, dontfactor=['x;b'])":
+        "A variable not to factor over",
+    "from sage.rings.qqbar import AA_0, factor as f; f(x^2 - 1, dontfactor=['x;b'])":
         "A variable not to factor over",
     "L = ModularForms(1, 12).0.symsquare_lseries(); L.init_coeffs(('1', 1, None, '1'))":
         "pari_precode is not offered",
@@ -2224,6 +2249,10 @@ async def test_arguments_written_as_source_still_work():
         # 1 and 0 still read as flags, preparsed as Sage's Integer (review of #375)
         "sin(2*x).expand_trig(full=1)": "2*cos(x)*sin(x)",
         "(x^2 - 1).factor(dontfactor=[])": "(x + 1)*(x - 1)",
+        # a guarded name imported beside the rest is the namespace's (item 138)
+        "from sage.modular.dims import factor, dimension_cusp_forms; "
+        "factor(12), dimension_cusp_forms(1, 12)": "(2^2 * 3, 1)",
+        "from sage.rings.qqbar import AA_0, factor as f; f(12), AA_0": "(2^2 * 3, 0)",
         # Sage's option objects and numpy's own setters still take a value, and
         # a refused deep copy leaves nothing built in its memo (review of #376)
         "Tableaux.options.convention = 'French'; Tableaux.options('convention')": "'French'",

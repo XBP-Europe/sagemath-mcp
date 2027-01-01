@@ -9629,7 +9629,10 @@ On real Sage, `test_itertools_functions_import_and_compute` checks:
 
 ### Corpus
 
-CORPUS_PLACEHOLDER
+Unchanged on SageMath 11.0's doctests, 2027-01-01: the verdict fingerprint
+is still 96578a5a.... The sweep excludes every example holding an import,
+and the doctests that write `itertools.` import it in an earlier example,
+which binds the name for the examples after it.
 
 ### Status
 

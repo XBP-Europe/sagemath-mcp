@@ -1007,11 +1007,15 @@ async def test_every_false_friend_import_is_refused_and_its_spelling_computes():
     from sagemath_mcp.refusals import _FALSE_FRIEND_MODULES, _FALSE_FRIENDS
 
     for module, name in _FALSE_FRIENDS:
-        theirs = getattr(importlib.import_module(module), name)
+        # A runtime without the module or the name binds nothing under it --
+        # passagemath's mpmath 1.3 has no `log2` -- and the entry still stands:
+        # the dropped import would hand over Sage's object all the same.
+        try:
+            theirs = getattr(importlib.import_module(module), name, None)
+        except ImportError:
+            theirs = None
         ours = getattr(sage.all, name, getattr(builtins, name, None))
         assert ours is not None and theirs is not ours, (module, name)
-    for module in _FALSE_FRIEND_MODULES:
-        importlib.import_module(module)
 
     session = SageSession(
         "false-friends", SageSettings(force_python_worker=False, eval_timeout=120.0)

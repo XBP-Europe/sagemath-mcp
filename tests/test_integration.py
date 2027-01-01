@@ -1518,8 +1518,6 @@ _IMPORTED_NAMES = [
     # `updated` again: `__globals__` merged a module's globals into the session
     # (first review of #364). `update_wrapper` itself refuses them now.
     "from sage.structure.element import *\nclass C:\n    pass\nsage_wraps(lattice_polytope)(C())",
-    "from sage.structure.element import *\ndef g():\n    pass\n"
-    "sage_wraps(binomial)(g, updated=('__globals__',))",
     "specialize(1)(lattice_polytope)",
     # Item 138: no vetted spelling binds Sage's own `sage_wraps` any more, so
     # `assigned` is refused as the namespace's refuses it, whatever it names.
@@ -1543,6 +1541,17 @@ async def test_offered_modules_hand_out_only_their_mathematics():
             with pytest.raises(SageEvaluationError) as refused:
                 await session.evaluate(code, want_latex=False, capture_stdout=False)
             assert refused.value.error_type == "SecurityViolation", (code, refused.value)
+        # The decorator Sage's own `sage_wraps` returns took `updated` again
+        # (first review of #364). No vetted spelling binds Sage's own any more
+        # (item 138), and the namespace's decorator takes only the function it
+        # decorates, so this stops before anything is copied.
+        with pytest.raises(SageEvaluationError) as refused:
+            await session.evaluate(
+                "from sage.structure.element import *\ndef g():\n    pass\n"
+                "sage_wraps(binomial)(g, updated=('__globals__',))",
+                want_latex=False, capture_stdout=False,
+            )
+        assert "unexpected keyword argument 'updated'" in str(refused.value)
         for code in (
             "str(type(type(codes)))", "str(type(lattice_polytope.sage))",
             "str(type(IntegerRing.func_globals))",

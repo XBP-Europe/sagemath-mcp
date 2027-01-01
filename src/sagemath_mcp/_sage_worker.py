@@ -11,12 +11,10 @@ import importlib
 import io
 import json
 import os
-import re
 import shutil
 import sys
 import tempfile
 import time
-import traceback
 import types
 from collections.abc import Callable, Iterable, MutableMapping
 from types import SimpleNamespace
@@ -32,6 +30,8 @@ from sagemath_mcp import (
     landlock,
     scrub_catalog,
     spawns,
+    worker_frames,
+    worker_replies,
 )
 from sagemath_mcp._artifacts import ALLOWED_CALLER_NAMES
 from sagemath_mcp.imports import rewrite_permitted_imports
@@ -1095,282 +1095,6 @@ def _restricted_builtins() -> dict[str, Any]:
     return offered
 
 
-# Runtime errors with a Sage-specific cause a model does not know, and the fix.
-#
-# Each row is (exception type, a substring of its message, the hint). They were
-# collected by watching models fail: the 2026-09-15 tool-surface measurement
-# lost cases to every one of them, and a model that reads "'float' object has no
-# attribute 'n'" retries with another `.n()` because it does not know that a
-# `numerical_integral` result is a Python float. The hint is appended to the
-# message the model reads; the type and traceback are untouched. Matching is on
-# the message text and the type only, so the same table serves the real worker
-# and the pure-Python one. Nothing here can hide an error: a hint is added,
-# never substituted.
-_RUNTIME_HINTS: tuple[tuple[str, str, str], ...] = (
-    ("AttributeError", "'float' object has no attribute 'n'",
-     "this is a Python float (numerical_integral results, float(...) and RDF "
-     "arithmetic produce them) and has no .n(); wrap it: N(value) or RR(value)"),
-    ("AttributeError", "'int' object has no attribute 'n'",
-     "this is a Python int (len(), range() and indices produce them) and has no "
-     ".n(); wrap it: N(value) or Integer(value)"),
-    ("TypeError", "to a rational",
-     "QQ('...') and Rational('...') do not parse decimal or scientific notation; "
-     "use RR('6.62607015e-34') or RealField(200)('...') for more digits, then "
-     "QQ(...) if a rational is wanted"),
-    ("TypeError", "cannot approximate to a precision of",
-     "the value is a 53-bit machine float (RDF, float, or a numerical_integral "
-     "result) and more digits cannot be recovered from it; compute at the "
-     "precision you need from the start: N(exact_expression, digits=...) or "
-     "RealField(200)(...)"),
-    ("TypeError", "unsupported format string passed to "
-     "sage.symbolic.expression.Expression.__format__",
-     "a symbolic expression does not support numeric format specifiers; evaluate "
-     "it first with N(value, digits=...) or RealField(precision)(value), then "
-     "format the numeric result; float(value) is suitable for double precision"),
-    ("TypeError", "RealNumber' object is not callable", "NUMBER_CALLED"),
-    ("TypeError", "RealLiteral' object is not callable", "NUMBER_CALLED"),
-    ("TypeError", "RealDoubleElement_gsl' object is not callable", "NUMBER_CALLED"),
-    ("TypeError", "Integer' object is not callable", "NUMBER_CALLED"),
-    ("TypeError", "Rational' object is not callable", "NUMBER_CALLED"),
-    ("TypeError", "'float' object is not callable", "NUMBER_CALLED"),
-    ("TypeError", "'int' object is not callable", "NUMBER_CALLED"),
-    ("SyntaxError", "unexpected character after line continuation character",
-     "STRAY_BACKSLASH"),
-    # KnotInfo's `.inject()`, on a knot or a link, writes into Sage's interactive
-    # globals, which the worker never sets: handing Sage the namespace dict is
-    # the item 101/102 escape.
-    ("RuntimeError", "the user-space globals dictionary has not been initialized",
-     "this method binds names in an interactive Sage session's globals, which "
-     "this server does not give to Sage; assign what you need yourself: "
-     "K5_2 = KnotInfo.K5_2 rather than KnotInfo.K5_2.inject()"),
-)
-
-# One hint shared by every "a number is not a function" row above.
-_NUMBER_CALLED_HINT = (
-    "a number is not a function: write multiplication explicitly (2*x, not 2(x)), "
-    "and check that a variable has not shadowed the function you meant (a "
-    "session that ran `sum = 0` has no sum() until reset)"
-)
-
-# The same SyntaxError has two causes, told apart by the line it points at.
-_DOUBLE_ESCAPE_HINT = (
-    "a stray backslash: usually a newline that arrived as the two characters "
-    "backslash and n (double-escaped by the client), or a shell-style line "
-    "continuation; send real newlines"
-)
-_BACKSLASH_SOLVE_HINT = (
-    "`A \\ b` is not valid syntax here: Python has no backslash operator; solve "
-    "A*x = b with A.solve_right(b), or x*A = b with A.solve_left(b)"
-)
-# A backslash between two operands -- `H \ b`, `A\b`, `M \ vector(...)` -- as
-# opposed to one followed by the letter n, which is a double-escaped newline.
-_OPERAND_BACKSLASH = re.compile(r"[\w)\]]\s*\\\s*[\w(\[]")
-
-# What N() and n() are, for a session whose own variable has taken the name.
-_NUMERICAL_APPROX_ALTERNATIVE = (
-    "numerical_approx(value, digits=...) and value.n(digits=...) still work, "
-    "and `{name} = numerical_approx` restores it"
-)
-
-
-def _stray_backslash_hint(exc: BaseException) -> str:
-    line = getattr(exc, "text", None) or ""
-    if "\\n" not in line and _OPERAND_BACKSLASH.search(line):
-        return _BACKSLASH_SOLVE_HINT
-    return _DOUBLE_ESCAPE_HINT
-
-
-def _values_called(
-    exc: BaseException, trees: tuple[ast.AST | None, ...], namespace: dict[str, Any]
-) -> list[tuple[str, Any]]:
-    """The names *trees* call that the session holds as a value of the type *exc* names.
-
-    `N = 10^6` and then `N(s, digits=12)` fails with "'sage.rings.integer.Integer'
-    object is not callable": it says what was called, not which name held it,
-    and Sage's `N` is the name a model least expects to have lost. Claude Code
-    did exactly this in both client runs on 2026-11-24. Matching the value's
-    type against the message keeps a callable variable, or a number the snippet
-    never calls, out of the hint.
-    """
-    text = str(exc)
-    found: dict[str, Any] = {}
-    for tree in trees:
-        if tree is None:
-            continue
-        for node in ast.walk(tree):
-            # The boundary's own guard calls are calls too; they name no variable.
-            if (
-                isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id not in boundary.GUARDS
-            ):
-                name = node.func.id
-                value = namespace.get(name)
-                if name in namespace and f"{type(value).__name__}'" in text:
-                    found.setdefault(name, value)
-    return list(found.items())
-
-
-def _number_called_hint(called: list[tuple[str, Any]]) -> str:
-    if not called:
-        return _NUMBER_CALLED_HINT
-    parts = []
-    for name, value in called[:3]:
-        shown = repr(value)
-        shown = shown if len(shown) <= 40 else shown[:37] + "..."
-        part = (
-            f"`{name}` holds {shown} in this session, so `{name}(...)` calls that "
-            f"value; give the variable another name"
-        )
-        if name in ("N", "n"):
-            part += "; " + _NUMERICAL_APPROX_ALTERNATIVE.format(name=name)
-        else:
-            part += " (reset_sage_session restores the original, but discards variables)"
-        parts.append(part)
-    return "a number is not a function: " + "; ".join(parts)
-
-
-def _hint_for(
-    exc: BaseException,
-    values_called: Callable[[BaseException], list[tuple[str, Any]]] | None = None,
-) -> str | None:
-    """The hint for *exc*, or None when the error is not one of the known ones.
-
-    *values_called* finds the session variables a failing snippet called; it is
-    only run for a "not callable" error, so other failures cost nothing."""
-    kind = exc.__class__.__name__
-    text = str(exc)
-    for exc_type, needle, hint in _RUNTIME_HINTS:
-        if kind == exc_type and needle in text:
-            if hint == "NUMBER_CALLED":
-                return _number_called_hint(values_called(exc) if values_called else [])
-            if hint == "STRAY_BACKSLASH":
-                return _stray_backslash_hint(exc)
-            return hint
-    return None
-
-
-def _error_payload(
-    exc: BaseException,
-    stdout_value: str,
-    values_called: Callable[[BaseException], list[tuple[str, Any]]] | None = None,
-) -> dict[str, Any]:
-    """The failure response for *exc*: type, message (with a hint when one is
-    known), traceback and whatever stdout was produced before it.
-
-    Building it runs caller code: an exception's `__str__`, its class's name,
-    the values a hint reads. Whatever that raises, `SystemExit` included,
-    would leave the worker and the session with it (first review of #364), so
-    a failure here gives a plain message instead.
-    """
-    try:
-        message = str(exc)
-        hint = _hint_for(exc, values_called)
-        if hint:
-            message = f"{message}. Hint: {hint}."
-        return {
-            "ok": False,
-            "stdout": stdout_value,
-            "error": {
-                "type": exc.__class__.__name__,
-                "message": message,
-                "traceback": traceback.format_exc(),
-            },
-        }
-    except BaseException:  # caller code can raise anything here
-        name = _type_name(type(exc))
-        return {
-            "ok": False,
-            "stdout": stdout_value,
-            "error": {"type": name, "message": f"{name} (its message could not be shown)",
-                      "traceback": ""},
-        }
-
-
-def _type_name(cls: type) -> str:
-    """*cls*'s name, read with `type`'s own descriptor: a metaclass cannot
-    replace it with code."""
-    return str(vars(type)["__name__"].__get__(cls))
-
-
-def _format_result(value: Any) -> str:
-    """Render a result the way the Sage REPL renders it.
-
-    `repr` stacks a sequence of matrices one after another; Sage lays them out
-    side by side, in columns, and that is what its own doctests record:
-
-        (
-        [1 0]  [0 1]  [0 0]  [0 0]
-        [0 0], [0 0], [1 0], [0 1]
-        )
-
-    The difference is not cosmetic for a server whose entire output is text --
-    a basis of eight 3x3 matrices is 32 lines one way and 4 the other. It was
-    found by executing SageMath's doctests rather than by reading them, and it
-    was the only class of disagreement left in that suite.
-
-    Sage's own `format_list` does it, so nothing here reimplements the layout:
-    it returns the tall form when the entries are tall and plain `repr`
-    otherwise, so `[1, 2, 3]` is untouched. The formatter lives in
-    `sage.repl.display`, which callers do not get -- this is the worker
-    importing it internally, as it already does for `latex` when a tool asks
-    for LaTeX.
-    """
-    if not PURE_PYTHON and isinstance(value, (list, tuple)) and value:
-        try:
-            if _wants_tall_layout(value):
-                from sage.repl.display.util import format_list
-
-                return format_list(value)
-        except Exception:  # noqa: S110 - layout is cosmetic; fall back to the plain repr
-            pass
-    return repr(value)
-
-
-def _wants_tall_layout(sequence: Any) -> bool:
-    """Sage's own condition for laying a sequence out in columns.
-
-    Not every multi-line repr gets the treatment, and guessing which do was
-    wrong twice: a list of morphisms has a multi-line repr and Sage prints it
-    stacked, while a list of matrices gets columns. The rule is in
-    `sage.repl.display.fancy_repr.TallListRepr` and it is an opt-in -- an
-    element, or the parent it comes from, has to say it is ascii art:
-
-        o._repr_option('ascii_art')            # the element says so
-        o.parent()._repr_option('element_ascii_art')   # its parent does
-
-    MatrixSpace sets the second; morphisms set neither. Reading that rather
-    than approximating it is the difference between matching SageMath's
-    doctests and inventing a third layout.
-    """
-    for element in sequence:
-        for probe in (
-            lambda o: o._repr_option("ascii_art"),
-            lambda o: o.parent()._repr_option("element_ascii_art"),
-        ):
-            try:
-                if probe(element):
-                    return True
-            except (AttributeError, TypeError):
-                continue
-    return False
-
-
-def _latex(result: Any) -> str | None:
-    if result is None:
-        return None
-    try:
-        if PURE_PYTHON:
-            # Optional sympy support for nicer formatting during tests/dev.
-            from sympy import latex as sympy_latex  # type: ignore
-
-            return sympy_latex(result)  # pragma: no cover - requires sympy
-        from sage.all import latex as sage_latex
-
-        return sage_latex(result)
-    except Exception:  # pragma: no cover - best effort only
-        return None
-
-
 def _preparse(code: str) -> str:
     """Turn caller code into the Python that Sage's own REPL would run.
 
@@ -1552,98 +1276,6 @@ def _split_code(
                            is_expr=False, injects=injects, auto_symbols=auto_symbols)
 
 
-# Bound captured output in the worker, before it reaches the protocol pipe.
-# This is an encoded JSON budget, so non-ASCII and control characters cannot
-# expand a seemingly small response beyond the parent's stream limit.
-_MAX_CAPTURED_STDOUT_JSON_BYTES = 2 * 1024 * 1024
-_MAX_RESPONSE_JSON_BYTES = 6 * 1024 * 1024
-_MAX_STDOUT_EVENTS = 1_000
-_CAPTURE_TRUNCATION_MARKER = "\n… [output truncated]"
-
-
-class _BoundedStdout(io.StringIO):
-    """Capture a bounded prefix while preserving the file write contract."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._remaining = _MAX_CAPTURED_STDOUT_JSON_BYTES
-        self._truncated = False
-
-    def _capture(self, text: str) -> str:
-        if not isinstance(text, str):
-            raise TypeError("write() argument must be str")
-        if self._truncated:
-            return ""
-        candidate = text[:self._remaining]
-        size = len(json.dumps(candidate)) - 2
-        if size > self._remaining:
-            low, high = 0, len(candidate)
-            while low < high:
-                mid = (low + high + 1) // 2
-                if len(json.dumps(candidate[:mid])) - 2 <= self._remaining:
-                    low = mid
-                else:
-                    high = mid - 1
-            candidate = candidate[:low]
-            size = len(json.dumps(candidate)) - 2
-        self._remaining -= size
-        self._truncated |= len(candidate) != len(text)
-        super().write(candidate)
-        return candidate
-
-    def write(self, text: str) -> int:
-        self._capture(text)
-        return len(text)
-
-    def getvalue(self) -> str:
-        text = super().getvalue()
-        return text + _CAPTURE_TRUNCATION_MARKER if self._truncated else text
-
-
-class _DiscardStdout(io.StringIO):
-    """Discard output without buffering it when capture was not requested."""
-
-    def write(self, text: str) -> int:
-        if not isinstance(text, str):
-            raise TypeError("write() argument must be str")
-        return len(text)
-
-
-class _StreamingStdout(_BoundedStdout):
-    """Capture and emit bounded stdout as completed lines."""
-
-    def __init__(self, msg_id: str, sink) -> None:
-        super().__init__()
-        self._msg_id = msg_id
-        self._sink = sink
-        self._pending = io.StringIO()
-        self._events = 0
-
-    def write(self, text: str) -> int:
-        captured = self._capture(text)
-        while captured and self._events < _MAX_STDOUT_EVENTS:
-            line, separator, captured = captured.partition("\n")
-            self._pending.write(line)
-            if not separator:
-                break
-            self._emit(self._pending.getvalue())
-            self._pending = io.StringIO()
-        return len(text)
-
-    def flush(self) -> None:
-        if self._pending.tell() and self._events < _MAX_STDOUT_EVENTS:
-            self._emit(self._pending.getvalue())
-            self._pending = io.StringIO()
-
-    def _emit(self, line: str) -> None:
-        self._events += 1
-        print(
-            json.dumps({"type": "stdout", "id": self._msg_id, "text": line}),
-            file=self._sink,
-            flush=True,
-        )
-
-
 # The JSON protocol's private stream, populated by _shield_protocol_stream()
 # when running as the actual worker process. None means "not shielded" -- the
 # in-process test harness -- and the protocol falls back to sys.stdout.
@@ -1694,9 +1326,11 @@ def _execute(
         }
     # stream_id turns the buffer into one that also emits line events.
     if capture_stdout and stream_id is not None:
-        stdout_buffer: io.StringIO | None = _StreamingStdout(stream_id, _protocol_stream())
+        stdout_buffer: io.StringIO | None = worker_frames.StreamingStdout(
+            stream_id, _protocol_stream()
+        )
     elif capture_stdout:
-        stdout_buffer = _BoundedStdout()
+        stdout_buffer = worker_frames.BoundedStdout()
     else:
         stdout_buffer = None
     start = time.perf_counter()
@@ -1707,7 +1341,7 @@ def _execute(
             withheld=_WITHHELD_NAMES, lost=lost,
         )
     except Exception as exc:
-        return _error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
+        return worker_replies.error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
 
     # A namespace without builtins would get the interpreter's own from exec --
     # `open`, `eval` and all -- and none of the boundary's guards, which every
@@ -1721,10 +1355,10 @@ def _execute(
     # caller already assigned is not overwritten.
     _declare_symbols(namespace, getattr(compiled, "auto_symbols", frozenset()))
     try:
-        with contextlib.redirect_stdout(stdout_buffer or _DiscardStdout()):
+        with contextlib.redirect_stdout(stdout_buffer or worker_frames.DiscardStdout()):
             # The sandbox's one execution point: `compiled` passed the validator.
             exec(compile(compiled.prefix, "<sagecell>", "exec"), namespace)  # noqa: S102
-            if isinstance(stdout_buffer, _StreamingStdout):
+            if isinstance(stdout_buffer, worker_frames.StreamingStdout):
                 stdout_buffer.flush()   # emit a trailing line with no newline
             result_obj = None
             result_type = "statement"
@@ -1733,7 +1367,7 @@ def _execute(
                     compile(compiled.tail, "<sagecell>", "eval"), namespace
                 )
                 result_type = "expression"
-            if isinstance(stdout_buffer, _StreamingStdout):
+            if isinstance(stdout_buffer, worker_frames.StreamingStdout):
                 stdout_buffer.flush()
         if compiled.injects and not trusted:
             # Only for a snippet that *asked* for an injection, and only for
@@ -1755,8 +1389,14 @@ def _execute(
             # model happened to call in between.
             namespace["_"] = result_obj
             _CALLER_BOUND_NAMES.add("_")
-        result_repr = None if result_obj is None else _format_result(result_obj)
-        latex_repr = _latex(result_obj) if result_obj is not None and want_latex else None
+        result_repr = (
+            None if result_obj is None
+            else worker_replies.format_result(result_obj, pure_python=PURE_PYTHON)
+        )
+        latex_repr = (
+            worker_replies.latex(result_obj, pure_python=PURE_PYTHON)
+            if result_obj is not None and want_latex else None
+        )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
             "ok": True,
@@ -1784,7 +1424,9 @@ def _execute(
         # Also a BaseException. `raise SystemExit` in caller code, or a library
         # calling `sys.exit` (dot2tex does when Graphviz is missing), ended the
         # worker and the session's variables with it (REVIEW_ACTIONS 122).
-        payload = _error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
+        payload = worker_replies.error_payload(
+            exc, stdout_buffer.getvalue() if stdout_buffer else ""
+        )
         try:
             code = repr(exc.code)
         except BaseException:  # the exit value is caller code too
@@ -1795,16 +1437,18 @@ def _execute(
         )
         return payload
     except Exception as exc:
-        return _error_payload(
+        return worker_replies.error_payload(
             exc,
             stdout_buffer.getvalue() if stdout_buffer else "",
-            lambda error: _values_called(error, (compiled.prefix, compiled.tail), namespace),
+            lambda error: worker_replies.values_called(
+                error, (compiled.prefix, compiled.tail), namespace
+            ),
         )
     except BaseException as exc:
         # The rest of the family: `raise GeneratorExit`, `raise BaseException()`,
         # a BaseExceptionGroup, raised by caller code or a library. None is a
         # reason to end the session (second review of #364).
-        return _error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
+        return worker_replies.error_payload(exc, stdout_buffer.getvalue() if stdout_buffer else "")
 
 
     finally:
@@ -1824,62 +1468,6 @@ def _execute(
                 namespace,
                 (frozenset(namespace) - before_trusted) | compiled.bound_here,
             )
-
-def _protocol_error(kind: str, message: str, msg_id: object = None) -> dict[str, Any]:
-    """The response for a frame that cannot be served."""
-    return {"ok": False, "id": msg_id, "error": {"type": kind, "message": message}}
-
-
-def _encode_response(response: dict[str, Any]) -> str:
-    """Keep each protocol line below the reader's bounded frame size."""
-    encoded = json.dumps(response)
-    if len(encoded) <= _MAX_RESPONSE_JSON_BYTES:
-        return encoded
-    limited = _protocol_error(
-        "OutputTooLarge", "Result exceeds the worker response limit", response.get("id")
-    )
-    limited.update({key: response[key] for key in ("names", "symbols") if key in response})
-    encoded = json.dumps(limited)
-    if len(encoded) > _MAX_RESPONSE_JSON_BYTES:
-        return json.dumps(_protocol_error(
-            "OutputTooLarge", "Result exceeds the worker response limit", response.get("id")
-        ))
-    return encoded
-
-
-def _read_frame(line: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Parse one protocol line into `(frame, error)`.
-
-    Exactly one of the two is set, or both are None for a blank line that the
-    loop skips. Pure, so the whole malformed-input surface can be fuzzed
-    without a subprocess (`fuzz/fuzz_protocol.py`).
-
-    It exists because the checks it now performs were missing. The worker
-    holds the session's entire namespace, so an uncaught exception here does
-    not drop one request -- it discards every variable the caller has built
-    and leaves the parent with a closed pipe and no reason. Two shapes did
-    exactly that: any well-formed JSON that is not an object (`[].get` is an
-    AttributeError), and an execute frame with no `code` (a KeyError). Frames
-    come from `session.py`, so neither was reachable from a caller; both were
-    one bug in that file away from a dead session (REVIEW_ACTIONS 91).
-    """
-    line = line.strip()
-    if not line:
-        return None, None
-    try:
-        message = json.loads(line)
-    except (json.JSONDecodeError, RecursionError):
-        return None, _protocol_error("JSONDecodeError", "Invalid JSON payload")
-    if not isinstance(message, dict):
-        return None, _protocol_error(
-            "InvalidFrame", f"Expected a JSON object, got {type(message).__name__}"
-        )
-    if message.get("type") == "execute" and "code" not in message:
-        return None, _protocol_error(
-            "InvalidFrame", "An execute frame needs 'code'", message.get("id")
-        )
-    return message, None
-
 
 def _harden_process() -> None:
     """Run in a private directory, judge every process start (item 121) and
@@ -2038,7 +1626,7 @@ def _main(*, harden: bool = False) -> int:
             continue
         if not raw:
             break
-        message, error = _read_frame(raw)
+        message, error = worker_frames.read_frame(raw)
         if error is not None:
             print(json.dumps(error), file=_protocol_stream(), flush=True)
             continue
@@ -2067,11 +1655,11 @@ def _main(*, harden: bool = False) -> int:
                 # as it did before (review of #364 before 0.14.1).
                 if message.get("trusted"):
                     raise
-                response = _error_payload(exc, "")
+                response = worker_replies.error_payload(exc, "")
             names = _caller_names(namespace)
             response.update(names)
             response["id"] = msg_id
-            print(_encode_response(response), file=_protocol_stream(), flush=True)
+            print(worker_frames.encode_response(response), file=_protocol_stream(), flush=True)
         elif msg_type == "reset":
             namespace = _build_namespace()
             print(json.dumps({"ok": True, "id": msg_id}), file=_protocol_stream(), flush=True)

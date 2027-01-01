@@ -30,6 +30,7 @@ on:
       - "src/sagemath_mcp/imports.py"
       - "src/sagemath_mcp/gates.py"
       - "src/sagemath_mcp/_sage_worker.py"
+      - "src/sagemath_mcp/worker_frames.py"
       - "src/sagemath_mcp/allowlist*.py"
       - "src/sagemath_mcp/star_exports*.py"
       - "fuzz/**"

@@ -9462,7 +9462,9 @@ module's own mathematics still compute after the explicit import.
 
 ### Corpus
 
-CORPUS_PLACEHOLDER
+Unchanged on SageMath 11.0's doctests, 2027-01-01: the verdict fingerprint
+is still 96578a5a.... No doctest spells a guarded name from a vetted
+module, and the sweep excludes every example holding an import.
 
 ### Status
 

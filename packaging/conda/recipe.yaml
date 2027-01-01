@@ -45,10 +45,11 @@ requirements:
     - pip
   run:
     - python >=${{ python_min }}
-    # 4.2.11 is the floor, as in pyproject.toml: older 4.x releases carry the
-    # advisories 4.2.8, 4.2.9 and 4.2.11 fixed. conda-forge carries it (checked
-    # 2026-12-31).
-    - fastmcp >=4.2.11,<5
+    # 4.2.12 is the floor, as in pyproject.toml: older 4.x releases carry the
+    # advisories 4.2.8, 4.2.9 and 4.2.11 fixed, and before 4.2.12 a server that
+    # is not PID 1 skipped its shutdown on SIGTERM. conda-forge carries it
+    # (checked 2026-12-31).
+    - fastmcp >=4.2.12,<5
     - pydantic >=2.13.4
     - anyio >=4.14.2
 

@@ -122,7 +122,7 @@ def _disable_listen_streams(settings: Any) -> None:
     could not start at all. Found by the 0.12.0 release run, whose Sage
     container still had fastmcp 4.1.4: an upgrade with pip leaves an older
     fastmcp in place when it satisfies the requirement. `pyproject.toml` now
-    requires 4.2.11, but an environment installed with `--no-deps` does not
+    requires 4.2.12, but an environment installed with `--no-deps` does not
     honour that, and refusing to start over a setting with nothing behind it
     would be the wrong failure. Before 4.2.5 there are no listen streams to
     turn off.

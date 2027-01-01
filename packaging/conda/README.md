@@ -27,7 +27,7 @@ Every runtime dependency exists on conda-forge (re-checked 2026-10-09):
 
 | Dependency | Required | On conda-forge |
 | --- | --- | --- |
-| `fastmcp` | `>=4.2.11,<5` | 4.2.12 (2026-12-31) |
+| `fastmcp` | `>=4.2.12,<5` | 4.2.12 (2026-12-31) |
 | `pydantic` | `>=2.13.4` | 2.14.0 |
 | `anyio` | `>=4.14.2` | 4.15.1 |
 | `hatchling` | `>=1.32.0` | 1.32.4 |

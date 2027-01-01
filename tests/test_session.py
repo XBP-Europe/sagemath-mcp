@@ -782,10 +782,8 @@ async def test_restore_from_journal_stops_on_error(python_settings):
         await session.shutdown()
 
 
-@pytest.mark.asyncio
-async def test_manager_shutdown_saves_journals(tmp_path):
-    """Manager.shutdown() persists journals for all sessions."""
-    settings = SageSettings(
+def _persisting(tmp_path) -> SageSettings:
+    return SageSettings(
         sage_binary="sage",
         startup_code="from math import *",
         eval_timeout=5.0,
@@ -796,41 +794,68 @@ async def test_manager_shutdown_saves_journals(tmp_path):
         persist_sessions=True,
         persist_dir=str(tmp_path),
     )
-    manager = SageSessionManager(settings)
-    session = await manager.get("shutdown-persist")
-    await session.evaluate("x = 42", want_latex=False, capture_stdout=False)
-    await manager.shutdown()
 
-    journal_path = session._persist_path()
-    assert journal_path.exists()
+
+@pytest.mark.asyncio
+async def test_manager_shutdown_deletes_the_journals_it_owns(tmp_path):
+    """No journal outlives the server: no later process can name its keys.
+
+    A token is an alias held in memory and a scope is a connection's or the
+    process's, so a journal kept at shutdown was caller code on disk that
+    nothing would read or delete. The live workspaces' journals go, and so do
+    those of workspaces stopped or culled earlier in the process, which are
+    kept while it runs.
+    """
+    manager = SageSessionManager(_persisting(tmp_path))
+    live = await manager.get("shutdown-live")
+    await live.evaluate("x = 42", want_latex=False, capture_stdout=False)
+    stopped = await manager.get("shutdown-stopped")
+    await stopped.evaluate("y = 1", want_latex=False, capture_stdout=False)
+    assert await manager.stop("shutdown-stopped", "default")
+    assert stopped._persist_path().exists(), "kept while the server runs"
+    await manager.shutdown()
+    assert sorted(tmp_path.rglob("*.journal.json")) == []
+
+
+@pytest.mark.asyncio
+async def test_a_reserved_keys_journal_is_never_restored(tmp_path):
+    """The server's own workspaces start empty, whatever a file on disk holds.
+
+    Their keys are the same in every process, so the readiness probe's was the
+    one journal a later process could replay (item 136).
+    """
+    settings = _persisting(tmp_path)
+    planted = SageSession("__readiness_probe__", settings)
+    planted._code_journal = [("planted_136 = 1", False)]
+    planted.save_journal()
+    path = planted._persist_path()
+    assert path is not None and path.exists()
+    manager = SageSessionManager(settings)
+    try:
+        probe = await manager.get("__readiness_probe__")
+        result = await probe.evaluate("'planted_136' in dir()", want_latex=False,
+                                      capture_stdout=False)
+        assert result.result == "False"
+        assert not path.exists()
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio
 async def test_manager_restores_journal_on_get(tmp_path):
-    """Manager.get() replays persisted journal for a new session."""
-    settings = SageSettings(
-        sage_binary="sage",
-        startup_code="from math import *",
-        eval_timeout=5.0,
-        idle_ttl=10.0,
-        shutdown_grace=1.0,
-        max_stdout_chars=1000,
-        force_python_worker=True,
-        persist_sessions=True,
-        persist_dir=str(tmp_path),
-    )
-    # First: create and save a session
-    manager1 = SageSessionManager(settings)
-    s1 = await manager1.get("restore-test")
-    await s1.evaluate("saved_var = 123", want_latex=False, capture_stdout=False)
-    await manager1.shutdown()
+    """Manager.get() replays the journal of a workspace stopped earlier in the process."""
+    manager = SageSessionManager(_persisting(tmp_path))
+    try:
+        first = await manager.get("restore-test")
+        await first.evaluate("saved_var = 123", want_latex=False, capture_stdout=False)
+        assert await manager.stop("restore-test", "default")
 
-    # Second: get the same session_id — should restore
-    manager2 = SageSessionManager(settings)
-    s2 = await manager2.get("restore-test")
-    result = await s2.evaluate("saved_var", want_latex=False, capture_stdout=False)
-    assert result.result == "123"
-    await manager2.shutdown()
+        again = await manager.get("restore-test")
+        assert again is not first
+        result = await again.evaluate("saved_var", want_latex=False, capture_stdout=False)
+        assert result.result == "123"
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio
@@ -887,21 +912,21 @@ async def test_manager_get_empty_journal_file(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_manager_shutdown_journal_save_failure(tmp_path, python_settings):
-    """Cover lines 339-340: save_journal raises during shutdown."""
-    manager = SageSessionManager(python_settings)
-    session = await manager.get("save-fail")
+async def test_manager_shutdown_goes_on_when_a_journal_cannot_be_deleted(
+    tmp_path, monkeypatch
+):
+    """A journal that cannot be deleted is logged; the workers are still stopped."""
+    manager = SageSessionManager(_persisting(tmp_path))
+    session = await manager.get("delete-fail")
     await session.evaluate("x = 1", want_latex=False, capture_stdout=False)
 
-    # Make save_journal raise
-    def broken_save():
-        raise OSError("disk full")
+    def undeletable(self):
+        raise SageProcessError("read-only volume")
 
-    session.save_journal = broken_save
-
-    # shutdown should not propagate the exception
+    monkeypatch.setattr(SageSession, "_discard_persisted_journal", undeletable)
     await manager.shutdown()
     assert manager.snapshot() == []
+    assert not session.is_alive()
 
 
 @pytest.mark.asyncio

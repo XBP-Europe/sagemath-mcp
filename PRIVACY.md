@@ -29,8 +29,9 @@ Everything stays where the server runs:
   `SAGEMATH_MCP_IDLE_TTL` seconds of inactivity.
 - **Journals, only if you turn them on.** With `SAGEMATH_MCP_PERSIST_SESSIONS=true`,
   the code each session ran is written to `SAGEMATH_MCP_PERSIST_DIR` (if that is
-  unset, nothing is written) so a restarted worker can replay it. It is off by default,
-  and `reset_sage_session` deletes a session's journal.
+  unset, nothing is written) so a culled or stopped workspace can be replayed
+  while the server runs. It is off by default, `reset_sage_session` deletes a
+  session's journal, and the server deletes its journals when it shuts down.
 - **Logs.** The server logs to standard error. By default
   (`SAGEMATH_MCP_SECURITY_LOG_VIOLATIONS=true`) a refused snippet is logged with
   its code, and anything a Sage worker writes to its own standard error, such as

@@ -1247,19 +1247,24 @@ Every setting is an environment variable, and this is all of them.
 ### Persistence
 
 Off by default. When enabled, a session's statements are journalled to disk and
-replayed when the worker is respawned, which is how a workspace survives a
-restart. `reset_sage_session`, `cancel_sage_session` and a timeout discard the
-journal together with the variables, in memory and on disk, so what they discard
-is not replayed later. So does a worker that crashes or is killed, by the OOM
-killer for example: a replay would not rebuild the namespace it lost (random
-values come back different), and could rebuild the state that exhausted the
-memory. Stopping a session -- `stop_sage_session`, idle culling, the server
-shutting down -- saves the journal first and keeps it. The journal holds caller
-code, so it belongs on the same storage you would trust with the session itself.
+replayed when its workspace is started again while the server runs: after idle
+culling, or after `stop_sage_session` when the same client starts the same name.
+`reset_sage_session`, `cancel_sage_session` and a timeout discard the journal
+together with the variables, in memory and on disk, so what they discard is not
+replayed later. So does a worker that crashes or is killed, by the OOM killer
+for example: a replay would not rebuild the namespace it lost (random values come
+back different), and could rebuild the state that exhausted the memory.
+
+A journal does not outlive the server. A restarted server cannot address the old
+workspaces: a workspace token is an alias held in memory, and a scope belongs to
+one connection or one process. So the server deletes its journals when it shuts
+down. Journals left by a server that was killed (`SIGKILL`, a crash) are never
+read and can be deleted. The journal holds caller code, so it belongs on the
+same storage you would trust with the session itself.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `SAGEMATH_MCP_PERSIST_SESSIONS` | `false` | Journal session state to disk and replay it on respawn. |
+| `SAGEMATH_MCP_PERSIST_SESSIONS` | `false` | Journal session state to disk and replay it when a culled or stopped workspace is started again while the server runs. |
 | `SAGEMATH_MCP_PERSIST_DIR` | *(empty)* | Where journals are written. Empty disables persistence even when `SAGEMATH_MCP_PERSIST_SESSIONS` is true, so set both. |
 
 ### HTTP

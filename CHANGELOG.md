@@ -38,17 +38,28 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   X.Y.Z), which `scripts/bump_version.py` moves with every release; set
   `image.tag` only to deploy a different one.
 
-- **fastmcp 4.2.11 is now the minimum** (it was 4.2.9), in `pyproject.toml`
-  and the conda recipe. pip keeps an installed fastmcp for as long as it
-  satisfies the requirement, so an environment that had 4.2.9 or 4.2.10 kept
-  what 4.2.11 fixed: a client-chosen `Mcp-Session-Id` reaching another
+- **fastmcp 4.2.12 is now the minimum** (it was 4.2.9), in `pyproject.toml`
+  and the conda recipe. 4.2.12 runs the server's shutdown on SIGTERM (see
+  Fixed). And pip keeps an installed fastmcp for as long as it satisfies the
+  requirement, so an environment that had 4.2.9 or 4.2.10 kept what 4.2.11
+  fixed: a client-chosen `Mcp-Session-Id` reaching another
   user's session data (GHSA-6hqr-xhrp-282v), background tasks bypassing a
   mounted server's middleware (GHSA-rr78-9cpj-xghq), unbounded OAuth request
   bodies (GHSA-qj57-rjw3-rgx3) and a malicious server steering the FastMCP
   client (GHSA-c2xp-w798-5c6j). None of them reaches what this server uses:
   it keeps no fastmcp session state, and never scopes a workspace by a
-  session id the client picked (`REVIEW_ACTIONS.md` item 99). The floor keeps
-  them out of the environment all the same.
+  session id the client picked (`REVIEW_ACTIONS.md` items 99 and 136). The
+  floor keeps them out of the environment all the same.
+
+- **Journals no longer outlive the server.** With
+  `SAGEMATH_MCP_PERSIST_SESSIONS` on, the server kept every workspace's
+  journal when it shut down, but a restarted server could never restore one:
+  a workspace token is an alias held in memory, and a scope belongs to one
+  connection or one process. The files piled up, holding caller code that
+  nothing would read or delete. The server now deletes its journals when it
+  shuts down. While it runs, a culled or stopped workspace still comes back
+  from its journal. USAGE.md and PRIVACY.md no longer say that a workspace
+  survives a restart.
 
 - **Dependencies refreshed** (2026-12-31): fastmcp 4.2.12, anyio 4.17.0,
   sse-starlette 5.0.1, typer 0.35.0, cyclopts 5.11.0 and smaller updates in
@@ -78,13 +89,24 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   worker whose stdin is already closed is shut down instead of failing with
   "Connection lost".
 
-- **Stopping the HTTP server saves the workspaces it persists.** With
-  `SAGEMATH_MCP_PERSIST_SESSIONS=1`, a SIGTERM to an HTTP server
-  (`docker stop`, a pod restart) ended the process without running its
-  shutdown, so no live workspace's journal was saved: only workspaces
-  already stopped or culled had one. fastmcp 4.2.12 runs the shutdown, and
-  the lock moves to it. A test now starts the real server, binds a variable
-  through an MCP client, sends SIGTERM and checks the journal.
+- **An HTTP server stopped with SIGTERM shuts its workers down.** Wherever
+  the server is not PID 1 (under systemd, a uvx or pip install,
+  `docker run --init`), fastmcp ended the process on SIGTERM without running
+  the server's shutdown: the workers exited on their own once their pipes
+  closed, and their temporary directories stayed behind. fastmcp 4.2.12 runs
+  it, and is now the minimum. The official images run the server as PID 1,
+  where the kernel ignores the signal uvicorn re-raises, so they were not
+  affected. A test now starts the real server, binds a variable through an
+  MCP client, sends SIGTERM and checks that no worker directory or journal
+  is left.
+
+- **The readiness probe keeps no journal.** Each `/ready` appended its
+  `1 + 1` to the journal of a session that is never idle long enough to be
+  culled, so the journal grew by one entry per probe for as long as the
+  server ran. With persistence on, it was saved at shutdown and replayed by
+  the next start's first probe, which grew slower with every day of uptime.
+  The probe's journal is now cleared after each probe, and the server never
+  restores a journal for one of its own workspaces.
 
 - **The passagemath images carry the OCI labels.** The primary image is
   built with `org.opencontainers.image.source`, `revision`, `version`,

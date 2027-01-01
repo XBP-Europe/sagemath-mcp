@@ -46,7 +46,11 @@ _IMPORT_ALTERNATIVES: tuple[tuple[str, str], ...] = (
     ("fractions", "QQ and Rational are already available"),
     ("decimal", "RealField(precision) is already available"),
     ("statistics", "mean, median, variance, std are already available"),
-    ("itertools", "product, permutations and combinations of Sage's own"),
+    # Not "product": Sage's `product` is the symbolic product (item 137).
+    ("itertools", "cartesian_product([A, B]) for the Cartesian product, "
+                  "Permutations(v, k) and Combinations(v, k), and comprehensions"),
+    ("operator", "the operators themselves (a + b, a * b, a % n) or a lambda; "
+                 "sum(v) and prod(v) fold a list"),
     # Both found by the 2026-09-15 tool-surface measurement: Gemini reached for
     # mpmath in the high-precision physics cases and lost four of them to a
     # refusal that named no alternative.
@@ -55,6 +59,107 @@ _IMPORT_ALTERNATIVES: tuple[tuple[str, str], ...] = (
                "exact expression"),
     ("functools", "reduce is already available"),
 )
+
+
+# Imports that are NOT dropped, though SageMath offers every name they import,
+# because the name means something else here (item 137). A dropped
+# `from itertools import product` handed the caller Sage's symbolic `product`,
+# and `list(product([1, 2], [3, 4]))` answered `[3, 4, 3, 4]`; `from operator
+# import mod` made `mod(7, 3) + 5` zero, a residue class in Z/3Z. So the import
+# stays in place, the validator refuses it, and the refusal says what the name
+# is here and what to write. The rewrite's safety argument is untouched --
+# keeping an import can only refuse more -- this is about right answers.
+#
+# An entry is a name whose Sage object answers the module's usual call
+# differently, silently or with an error that misleads. Names whose Sage object
+# computes the same thing, exactly where the module would round, stay dropped by
+# design: `math.sqrt`, `statistics.mean`, `scipy.special.gamma`. Every
+# entry is checked on real Sage by `test_every_false_friend_import_is_refused_
+# and_its_spelling_computes`: the module's object is not the namespace's, the
+# worker refuses the import, and the spelling computes.
+_FALSE_FRIENDS: dict[tuple[str, str], str] = {
+    ("itertools", "product"):
+        "SageMath's product is the symbolic product, not the Cartesian one: use "
+        "cartesian_product([A, B]) or [(a, b) for a in A for b in B]",
+    ("operator", "add"): "SageMath's add sums a list: write a + b, or add(v) for a list",
+    ("numpy", "add"): "SageMath's add sums a list: write a + b, or add(v) for a list",
+    ("gmpy2", "add"): "SageMath's add sums a list: write a + b, or add(v) for a list",
+    ("operator", "mul"): "SageMath's mul multiplies a list: write a * b, or prod(v) for a list",
+    ("gmpy2", "mul"): "SageMath's mul multiplies a list: write a * b, or prod(v) for a list",
+    ("operator", "mod"):
+        "SageMath's mod(a, n) is a residue class in Z/nZ, and arithmetic with it "
+        "stays modulo n: write a % n for the remainder",
+    ("numpy", "mod"):
+        "SageMath's mod(a, n) is a residue class in Z/nZ, and arithmetic with it "
+        "stays modulo n: write a % n for the remainder",
+    ("gmpy2", "mod"):
+        "SageMath's mod(a, n) is a residue class in Z/nZ, and arithmetic with it "
+        "stays modulo n: write a % n for the remainder",
+    ("math", "log2"): "SageMath's log2 is the constant log(2): write log(x, 2)",
+    ("numpy", "log2"): "SageMath's log2 is the constant log(2): write log(x, 2)",
+    ("gmpy2", "log2"): "SageMath's log2 is the constant log(2): write log(x, 2)",
+    ("mpmath", "log2"): "SageMath's log2 is the constant log(2): write log(x, 2)",
+    ("random", "seed"):
+        "SageMath's seed seeds only inside a with block: call set_random_seed(n)",
+    ("statistics", "mode"):
+        "SageMath's mode returns a list of every most common value: "
+        "max(v, key=v.count) is the first of them, as statistics.mode returns",
+    ("numpy", "std"):
+        "SageMath's std divides by n - 1; std(v, bias=True) divides by n, as NumPy's does",
+    ("numpy", "var"):
+        "SageMath's var declares symbolic variables: variance(v, bias=True) is NumPy's var",
+    ("numpy", "histogram"):
+        "SageMath's histogram draws a plot: TimeSeries(data).histogram(bins) returns "
+        "the counts and the bins",
+    ("numpy", "random"):
+        "SageMath's random is a function giving one float in [0, 1): "
+        "[random() for _ in range(n)] gives n, randint(a, b) includes b, and "
+        "set_random_seed(n) seeds",
+    ("numpy", "diff"):
+        "SageMath's diff differentiates: [b - a for a, b in zip(v, v[1:])] is NumPy's diff",
+    ("scipy", "integrate"):
+        "SageMath's integrate is symbolic integration, not SciPy's module: "
+        "numerical_integral(f, a, b) returns the value and an error estimate, and "
+        "desolve_odeint solves an ODE numerically",
+    ("scipy", "stats"):
+        "SageMath's stats is not SciPy's: RealDistribution('gaussian', sigma) has "
+        "distribution_function(x) for the density, cum_distribution_function(x) "
+        "and cum_distribution_function_inv(p)",
+    ("mpmath", "diff"):
+        "SageMath's diff differentiates a symbolic expression: diff(x**2, x).subs(x=3) "
+        "is the derivative at 3",
+    ("mpmath", "limit"):
+        "SageMath's limit takes a symbolic expression: limit(sin(x)/x, x=0)",
+    ("mpmath", "taylor"):
+        "SageMath's taylor takes a symbolic expression: taylor(exp(x), x, 0, 3)",
+    ("mpmath", "norm"): "SageMath's norm takes a vector or a matrix: norm(vector([3, 4]))",
+    ("numpy.linalg", "solve"):
+        "SageMath's solve solves equations for variables: A.solve_right(b) solves A*x == b",
+    ("scipy.linalg", "solve"):
+        "SageMath's solve solves equations for variables: A.solve_right(b) solves A*x == b",
+}
+
+# Modules where every name is refused: they name samplers and distributions,
+# and many of those names are SageMath's special functions here -- `from
+# numpy.random import beta` then `beta(2, 3)` was 1/12, the Beta function.
+_FALSE_FRIEND_MODULES: dict[str, str] = {
+    "numpy.random":
+        "numpy.random's names draw samples, and here several are SageMath's special "
+        "functions (beta(2, 3) is 1/12): use random(), randint(a, b), which includes b, "
+        "set_random_seed(n), and RealDistribution('gaussian', sigma).get_random_element()",
+    "scipy.stats":
+        "scipy.stats' names are distributions, and here they are SageMath's functions "
+        "(norm is a vector norm): RealDistribution('gaussian', sigma) has "
+        "distribution_function(x) for the density, cum_distribution_function(x) "
+        "and cum_distribution_function_inv(p)",
+}
+
+
+def false_friend(module: str | None, name: str) -> str | None:
+    """What *name* is in SageMath, when it is not what `from <module> import`
+    would bind, and what to write instead; None when the two agree."""
+    module = module or ""
+    return _FALSE_FRIENDS.get((module, name)) or _FALSE_FRIEND_MODULES.get(module)
 
 
 # The mathematics behind a name this server does not offer. Every entry is a

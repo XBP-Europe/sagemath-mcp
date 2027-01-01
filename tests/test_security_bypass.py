@@ -1876,8 +1876,8 @@ def test_a_forbidden_attribute_cannot_be_reached_by_alias(code: str) -> None:
          "from sage.functions.log import exp as e_pow\ne_pow(0)"),
         ("several offered names", "from sage.all import matrix, vector\nmatrix(QQ, [[1]])"),
         ("star import of the namespace", "from sage.all import *\n2 + 2"),
-        ("stdlib name Sage also offers",
-         "from itertools import product\nlen(list(product([1], [2])))"),
+        ("stdlib name Sage means the same by",
+         "from math import factorial\nfactorial(5)"),
     ],
 )
 def test_an_import_that_changes_nothing_is_dropped(label, payload) -> None:
@@ -1890,6 +1890,94 @@ def test_an_import_that_changes_nothing_is_dropped(label, payload) -> None:
         if isinstance(node, (ast.Import, ast.ImportFrom))
     ], f"{label}: the import survived the rewrite"
     validate_module(module, code=payload, policy=SECURITY_POLICY)
+
+
+def _false_friend_entries() -> list[tuple[str, str]]:
+    from sagemath_mcp.refusals import _FALSE_FRIENDS
+
+    return sorted(_FALSE_FRIENDS)
+
+
+@pytest.mark.parametrize("module,name", _false_friend_entries())
+def test_an_import_whose_name_means_something_else_in_sage_is_refused(module, name) -> None:
+    """`from itertools import product` names only an offered name, so it was
+    dropped as changing nothing, and the caller silently got Sage's symbolic
+    `product`: `list(product([1, 2], [3, 4]))` was `[3, 4, 3, 4]` (item 137).
+    These imports stay in place, so the validator refuses them and says what
+    the name means in Sage and what to write instead."""
+    from sagemath_mcp.refusals import _FALSE_FRIENDS
+
+    for payload in (f"from {module} import {name}", f"from {module} import {name} as f"):
+        module_tree = rewrite_permitted_imports(
+            ast.parse(payload), offered=ALLOWED_CALLER_NAMES, policy=SECURITY_POLICY
+        )
+        assert any(
+            isinstance(node, ast.ImportFrom) for node in ast.walk(module_tree)
+        ), f"{payload}: the import was dropped"
+        with pytest.raises(SecurityViolation) as excinfo:
+            validate_module(module_tree, code=payload, policy=SECURITY_POLICY)
+        message = str(excinfo.value)
+        assert "refused, not dropped" in message, message
+        assert _FALSE_FRIENDS[(module, name)] in message, message
+
+
+@pytest.mark.parametrize(
+    "module,name",
+    [("numpy.random", "shuffle"), ("numpy.random", "beta"), ("scipy.stats", "norm"),
+     ("scipy.stats", "t")],
+)
+def test_every_name_from_a_sampling_module_is_refused(module, name) -> None:
+    """`numpy.random` and `scipy.stats` name samplers and distributions that are
+    SageMath's special functions here: `from numpy.random import beta` then
+    `beta(2, 3)` was 1/12, the Beta function, not a draw. Each name from them is
+    refused with the module's advice, not just the ones known to differ."""
+    from sagemath_mcp.refusals import _FALSE_FRIEND_MODULES
+
+    payload = f"from {module} import {name}"
+    module_tree = rewrite_permitted_imports(
+        ast.parse(payload), offered=ALLOWED_CALLER_NAMES, policy=SECURITY_POLICY
+    )
+    with pytest.raises(SecurityViolation) as excinfo:
+        validate_module(module_tree, code=payload, policy=SECURITY_POLICY)
+    assert _FALSE_FRIEND_MODULES[module] in str(excinfo.value)
+
+
+def test_a_false_friend_beside_a_name_to_spell_gets_both_answers() -> None:
+    """`log2` means the constant log(2) in Sage and `log10` is not bound at all:
+    one refusal says both."""
+    from sagemath_mcp.refusals import _FALSE_FRIENDS
+
+    payload = "from math import log2, log10, sqrt"
+    module_tree = rewrite_permitted_imports(
+        ast.parse(payload), offered=ALLOWED_CALLER_NAMES, policy=SECURITY_POLICY
+    )
+    with pytest.raises(SecurityViolation) as excinfo:
+        validate_module(module_tree, code=payload, policy=SECURITY_POLICY)
+    message = str(excinfo.value)
+    assert _FALSE_FRIENDS[("math", "log2")] in message, message
+    assert "SageMath spells 'log10' as log(x, 10)" in message, message
+    # Once, though two names come from the same sampling module.
+    payload = "from numpy.random import beta, gamma"
+    module_tree = rewrite_permitted_imports(
+        ast.parse(payload), offered=ALLOWED_CALLER_NAMES, policy=SECURITY_POLICY
+    )
+    with pytest.raises(SecurityViolation) as excinfo:
+        validate_module(module_tree, code=payload, policy=SECURITY_POLICY)
+    message = str(excinfo.value)
+    assert message.count("numpy.random") == 1, message
+
+
+@pytest.mark.parametrize("allowlist", ["allowlist", "allowlist_passagemath"])
+def test_every_false_friend_is_a_name_sage_offers(allowlist) -> None:
+    """An entry only matters while the import would be dropped, which is while
+    the name is offered. One that stops being offered is refused anyway, with
+    the module's advice, and its entry should go."""
+    import importlib
+
+    from sagemath_mcp.refusals import _FALSE_FRIENDS
+
+    offered = importlib.import_module(f"sagemath_mcp.{allowlist}").ALLOWED_CALLER_NAMES
+    assert not [entry for entry in _FALSE_FRIENDS if entry[1] not in offered]
 
 
 @pytest.mark.parametrize(

@@ -963,7 +963,7 @@ offers them), so mathematics may use them as variable names (`eval = ...`,
 | The `sage` package itself | Caller code may not traverse it **at all** --- not `sage.misc.lazy_import.LazyImport(...)`, not `sage.functions.log.exp(1)`, not a bare `sage`. A list of dangerous path segments would always be one Sage release behind, so the root is refused instead. Everything you need has a direct spelling --- write `exp(1)`, not `sage.functions.log.exp(1)` --- and the refusal message says so. It costs about 950 of SageMath's own doctest examples, priced deliberately |
 | Forbidden modules | **Every** attribute of `os`, `sys`, `subprocess`, `shutil`, `socket`, `pathlib`, `builtins`, `operator`, `warnings`, `pari`, `oeis` --- at any depth under any offered root, so `codes.databases.os` is caught as well as a bare `os` (a `sage`-rooted spelling is refused one step earlier, by the row above). `pari` is the PARI *library* interface, which the external-CAS scrub missed because it comes from `sage.libs.pari`; `pari('system("id")')` ran a shell command |
 | Sage sub-packages that execute | `cython`, `persist`, `remote_file`, `interfaces`, `inline_fortran`, `repl`, `package`, `temporary_file`, `attached_files`, `explain_pickle`, `edit_module`, `dev_tools`, `trace`, `sh` --- at any depth. Blocked as a *path*, so `A.trace()` is ordinary mathematics and is not refused. A `sage`-rooted spelling like `sage.misc.trace.trace(...)` is caught one step earlier, by the root rule above; this row governs the same names under any other offered root |
-| Imports | **Refused by default.** An import is how you get back a helper the worker removed, and the namespace already has Sage loaded. Two narrow exceptions change nothing reachable: an import of names already offered, and `from <module> import *` for a curated set of internal SageMath modules whose public names are all ordinary mathematics --- screened clean as a whole and generated into `star_exports.py`, with any re-exported module object dropped so it cannot become a pivot. Nothing is added to the allowlist |
+| Imports | **Refused by default.** An import is how you get back a helper the worker removed, and the namespace already has Sage loaded. Two narrow exceptions change nothing reachable: an import of names already offered (unless a name means something else in SageMath, such as itertools' `product`, which is refused with what to write instead), and `from <module> import *` for a curated set of internal SageMath modules whose public names are all ordinary mathematics --- screened clean as a whole and generated into `star_exports.py`, with any re-exported module object dropped so it cannot become a pivot. Nothing is added to the allowlist |
 | Scope manipulation | `global` and `nonlocal` statements (configurable) |
 | Namespace removal | The worker's `__builtins__` omits `open`, `eval`, `exec`, `compile`, `input`, `breakpoint`, `globals`, `locals`, `vars`, `memoryview`, `help`, `exit` and `quit` outright --- a backstop for spellings the AST pass misses. `__import__` deliberately stays, because Sage imports lazily during ordinary mathematics; it is unreachable from caller code, which cannot name any dunder. |
 
@@ -1071,8 +1071,9 @@ import, because the worker starts with `from sage.all import *` already done.
 
 The import allowlist below applies **only to the snippets this server generates**.
 Caller code gets a much narrower door --- the imports that would change nothing
-(a name already offered, or `from <curated module> import *` expanded to its
-screened names), and nothing else --- see the Imports row above:
+(a name already offered and meaning the same in SageMath, or `from <curated
+module> import *` expanded to its screened names), and nothing else --- see the
+Imports row above:
 
 | Import | Used by |
 |--------|---------|

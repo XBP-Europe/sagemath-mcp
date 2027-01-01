@@ -30,6 +30,24 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `__main__`. Every unit and integration test keeps its outcome and the corpus
   fingerprint is unchanged.
 
+### Fixed
+
+- **An import whose name means something else in SageMath is refused with
+  what to write, instead of silently binding SageMath's object.** An import
+  that names only offered names is dropped as changing nothing, so
+  `from itertools import product` handed over SageMath's symbolic `product`
+  and `list(product([1, 2], [3, 4]))` answered `[3, 4, 3, 4]`. Likewise
+  `mod` from `operator`, `numpy` or `gmpy2` made `mod(7, 3) + 5` zero,
+  NumPy's `std` became the sample deviation, `random.seed(1)` seeded nothing,
+  and `beta(2, 3)` from `numpy.random` was the Beta function, not a draw.
+  28 such names, and every name from `numpy.random` and `scipy.stats`, are
+  now refused with SageMath's meaning and a spelling that works, such as
+  `cartesian_product([A, B])`, `a % n`, `std(v, bias=True)`,
+  `set_random_seed(n)` and `log(x, 2)`. Names SageMath computes the same
+  way, exactly, are still dropped (`from math import sqrt`). The advice for a
+  refused `itertools` import no longer points at SageMath's `product`, and
+  `operator` gets advice of its own (item 137).
+
 ### Security
 
 - **No vetted import binds SageMath's object past the worker's guard on

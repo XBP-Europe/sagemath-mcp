@@ -884,6 +884,9 @@ def test_mpmath_and_functools_imports_name_an_alternative():
     assert "RealField" in import_alternative("mpmath")
     assert "RealField" in import_alternative("mpmath.mp")
     assert "reduce" in import_alternative("functools")
+    # Not Sage's `product`, which is the symbolic product (item 137).
+    assert "cartesian_product" in import_alternative("itertools")
+    assert "a % n" in import_alternative("operator")
     assert import_alternative("no_such_module") is None
     with pytest.raises(SecurityViolation, match="RealField"):
         validate_code("import mpmath\nmpmath.mp.dps = 50\nmpmath.pi")

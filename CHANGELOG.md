@@ -48,6 +48,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refused `itertools` import no longer points at SageMath's `product`, and
   `operator` gets advice of its own (item 137).
 
+### Security
+
+- **No vetted import binds SageMath's object past the worker's guard on
+  `factor` or `sage_wraps` (high).** Two star-export modules re-export
+  `factor` and one `sage_wraps`, and their unguarded objects reopened the
+  routes items 129 and 124 closed: `from sage.modular.dims import factor,
+  CO_delta` and the dotted `sage.modular.dims.factor` bound the module's
+  `factor`, whose `dontfactor` reaches Maxima unchecked, and
+  `from sage.structure.element import *` bound Sage's own `sage_wraps`. Every
+  spelling a star-export list authorizes now leaves the names the worker
+  guards to the namespace; the explicit import keeps working with the guarded
+  `factor` (item 138).
+
 ## [0.19.0] - 2027-01-01
 
 **Fewer wrong refusals, and a server that cleans up after itself.**

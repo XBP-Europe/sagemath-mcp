@@ -878,8 +878,8 @@ _NAMESPACE_RULES: dict[str, Callable[[tuple[Any, ...], dict[str, Any]], None]] =
     "taylor": _taylor,
     "factor": _factor,
 }
-# The names guarded in the namespace: a vetted star import (`imports.py`) does
-# not rebind them to the module's unguarded object.
+# The names guarded in the namespace: no vetted import or dotted spelling
+# rebinds them to the module's unguarded object (`imports.GUARDED_NAMES`).
 NAMESPACE_GUARDED = frozenset(_NAMESPACE_RULES)
 
 

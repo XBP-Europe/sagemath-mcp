@@ -547,6 +547,96 @@ def test_a_vetted_star_import_keeps_the_namespace_guards():
     assert [alias.name for alias in imports[0].names] == ["helper"]
 
 
+def test_a_vetted_import_never_binds_a_name_the_worker_guards():
+    """Item 138. The worker's namespace holds its own guard over `factor` (item
+    129) and over `sage_wraps` (item 124), and a vetted module that re-exports
+    one holds Sage's unguarded object. Only the star expansion left
+    NAMESPACE_GUARDED out, and not `sage_wraps`: an explicit import naming a
+    guarded name beside another listed one, and the dotted spelling, bound the
+    module's object. Every spelling now leaves the guarded name to the
+    namespace, which holds the same function behind its guard."""
+    import ast
+
+    policy = _policy_with_star(
+        {"my.safe.module": frozenset({"factor", "sage_wraps", "attrcall", "helper"})}
+    )
+    offered = frozenset({"factor", "sage_wraps"})
+
+    def rewritten(code):
+        return rewrite_permitted_imports(ast.parse(code), offered=offered, policy=policy)
+
+    def imported(tree):
+        return [
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        ]
+
+    # The star and the explicit spelling keep only the unguarded name.
+    for code in ("from my.safe.module import *",
+                 "from my.safe.module import factor, sage_wraps, helper"):
+        tree = rewritten(code)
+        assert imported(tree) == ["helper"], code
+        validate_module(tree, code=code, policy=policy)
+    # An alias binds the namespace's guarded object under the new name.
+    tree = rewritten("from my.safe.module import factor as f, helper")
+    assert imported(tree) == ["helper"]
+    assert "f = factor" in ast.unparse(tree)
+    # Only guarded names: nothing is imported at all, offered or not (`attrcall`
+    # is read only as a screened literal call, which the validator judges).
+    for code in ("from my.safe.module import factor", "from my.safe.module import attrcall"):
+        assert imported(rewritten(code)) == [], code
+    # The validator is the second lock, for a tree the rewrite did not see.
+    for code in ("from my.safe.module import factor, helper",
+                 "from my.safe.module import sage_wraps",
+                 "from my.safe.module import attrcall"):
+        with pytest.raises(SecurityViolation):
+            validate_module(ast.parse(code), code=code, policy=policy)
+    # And the dotted spelling of a guarded name is no star-export spelling.
+    for code in ("my.safe.module.factor(12)", "my.safe.module.sage_wraps"):
+        with pytest.raises(SecurityViolation):
+            validate_module(ast.parse(code), code=code, policy=policy)
+    validate_module(ast.parse("my.safe.module.helper(12)"),
+                    code="my.safe.module.helper(12)", policy=policy)
+
+
+@pytest.mark.parametrize("artifact", ["star_exports", "star_exports_passagemath"])
+def test_no_shipped_star_export_binds_a_guarded_name(artifact):
+    """The shipped lists do name guarded names -- `factor` in
+    `sage.modular.dims` and `sage.rings.qqbar`, `sage_wraps` in
+    `sage.structure.element` -- so this is live, not hypothetical."""
+    import ast
+    import importlib
+
+    from sagemath_mcp.imports import GUARDED_NAMES
+    from sagemath_mcp.policy import SecurityPolicy
+
+    exports = importlib.import_module(f"sagemath_mcp.{artifact}").STAR_EXPORTS
+    policy = SecurityPolicy(star_export_modules=exports)
+    listed = {(module, name) for module, names in exports.items()
+              for name in names & GUARDED_NAMES}
+    assert ("sage.modular.dims", "factor") in listed
+    assert ("sage.structure.element", "sage_wraps") in listed
+    for module, name in sorted(listed):
+        others = sorted(exports[module] - GUARDED_NAMES)
+        code = f"from {module} import {name}, {others[0]}"
+        tree = rewrite_permitted_imports(
+            ast.parse(code), offered=frozenset({name}), policy=policy
+        )
+        names = [alias.name for node in ast.walk(tree)
+                 if isinstance(node, ast.ImportFrom) for alias in node.names]
+        assert names == [others[0]], code
+        star = rewrite_permitted_imports(
+            ast.parse(f"from {module} import *"), offered=frozenset(), policy=policy
+        )
+        assert name not in {alias.name for node in ast.walk(star)
+                            if isinstance(node, ast.ImportFrom) for alias in node.names}
+        dotted = f"{module}.{name}"
+        with pytest.raises(SecurityViolation):
+            validate_module(ast.parse(dotted), code=dotted, policy=policy)
+
+
 def test_a_vetted_module_permits_only_its_screened_names_explicitly():
     """A caller may also name the members directly. The screened ones pass; a
     name the screen dropped -- or would drop -- does not, so a dirty member of

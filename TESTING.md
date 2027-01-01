@@ -19,7 +19,7 @@ that gap.
 | `test_config.py` | no | Environment overrides and invalid values |
 | `test_generated_code_lint.py` | no | Static checks over the Sage code the package generates, and the guard that every caller string reaching a template passes a validation gate |
 | `test_codegen.py` | no | The code-building helpers: validation gates (`gates.py`), matrix and integer guards (`numeric.py`), the prelude, result reconstruction (`transport.py`), distribution moments |
-| `test_sage_worker.py` | no | Worker protocol, the streaming stdout buffer, interrupt and startup-failure paths |
+| `test_sage_worker.py` | no | Worker protocol (`worker_frames.py`), the streaming stdout buffer, error hints and result formatting (`worker_replies.py`), interrupt and startup-failure paths |
 | `test_security_bypass.py` | no | Every sandbox escape found so far, each one a regression test |
 | `test_cache_isolation.py` | no | Two clients must not share cached tool responses |
 | `test_workspace_handles.py` | no | Portable workspace handles: issuance, resolution independent of the transport session, fail-closed on unknown/revoked handles, and no leakage through listings or the session resource |

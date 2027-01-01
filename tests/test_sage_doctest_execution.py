@@ -123,10 +123,11 @@ _DO_NOT_COMPARE = re.compile(
 )
 # Sage's REPL lays a sequence of matrices out side by side, in columns, and for
 # a while this server stacked them and these comparisons were skipped. They are
-# not skipped any more: `_format_result` renders a sequence through Sage's own
-# `format_list`, so the layout is the one the doctests record. The pattern is
-# kept as an assertion instead -- the suite should now be *comparing* these, and
-# a run where none appears means the harness has stopped reaching them.
+# not skipped any more: `worker_replies.format_result` renders a sequence
+# through Sage's own `format_list`, so the layout is the one the doctests
+# record. The pattern is kept as an assertion instead -- the suite should now
+# be *comparing* these, and a run where none appears means the harness has
+# stopped reaching them.
 _MATRIX_COLUMNS = re.compile(r"\]\s\s+\[")
 
 

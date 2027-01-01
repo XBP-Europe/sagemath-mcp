@@ -7,6 +7,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The worker's replies and its side of the protocol are modules of their
+  own; nothing a client sees changed.** `worker_replies.py` builds the error
+  payload with its hints and renders a result and its LaTeX;
+  `worker_frames.py` reads a request line, keeps a response below the
+  reader's frame limit and captures stdout within the same budget.
+  `_sage_worker.py` passes in its mode and its protocol stream and reads
+  every name through the module, so a test patch left on the worker fails
+  instead of silently missing. The stdout capture classes are now bound where
+  their module says, not `__main__`'s as the worker's own classes are, so the
+  boundary no longer takes them for caller code's. Every unit and integration
+  test keeps its outcome, and the tool inventory, the generated-code snapshot
+  and the corpus fingerprint are unchanged.
+
 ## [0.19.0] - 2027-01-01
 
 **Fewer wrong refusals, and a server that cleans up after itself.**

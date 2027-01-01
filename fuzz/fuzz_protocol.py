@@ -16,8 +16,8 @@ It was one bug in that file away from a dead session with no diagnosis, which
 is the same argument the namespace scrub gets: the second lock is worth having
 even when the first one holds.
 
-This fuzzes `_read_frame`, the pure part of the loop, so it needs no
-subprocess and runs in the unit suite.
+This fuzzes `worker_frames.read_frame`, the pure part of the loop, so it
+needs no subprocess and runs in the unit suite.
 
     uv run python fuzz/fuzz_protocol.py --iterations 200000
 """
@@ -61,10 +61,10 @@ def _frames(rng: random.Random) -> str:
 def check(line: str) -> None:
     """One iteration. The parser must answer, and must not raise."""
     global JUDGED
-    from sagemath_mcp._sage_worker import _read_frame
+    from sagemath_mcp.worker_frames import read_frame
 
     try:
-        frame, error = _read_frame(line)
+        frame, error = read_frame(line)
     except Exception as exc:
         raise AssertionError(
             f"the protocol parser raised {type(exc).__name__} on {line!r}: {exc}"

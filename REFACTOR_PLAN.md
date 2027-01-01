@@ -227,6 +227,14 @@ the SageMath 10.9 container.
   `_GREEK_NAMES`. Renaming them was not needed for any step, and each is a
   one-line change when it is.
 - **The rest of the worker**, for the module-state reasons in step 6.
+  Revisited after 0.19.0: the replies and the protocol framing moved to
+  `worker_replies.py` and `worker_frames.py` once the worker passed them its
+  mode and protocol stream and read every name through the module, so a patch
+  left on `_sage_worker` fails instead of landing where nothing reads it. The
+  guards and the namespace construction stay for now: the boundary tells the
+  worker's own functions and classes from caller code's partly by their
+  module being `__main__`, so each of those checks needs review before they
+  move.
 - **`star_export_screen`, `dangerous_sage_names`, `rewrite_permitted_imports`
   and `_execute`** are the largest functions now (114-146 lines). None is a
   loop of independent rules the way `validate_module` was, so no mechanical

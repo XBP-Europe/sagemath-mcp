@@ -168,23 +168,21 @@ def test_execute_returns_error_on_validation_failure(monkeypatch):
 
 
 def test_latex_handles_none(monkeypatch):
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import worker_replies
 
-    assert _sage_worker._latex(None) is None
+    assert worker_replies.latex(None, pure_python=False) is None
 
-    # Exercise PURE_PYTHON branch with a stub sympy module
+    # Exercise the pure-Python branch with a stub sympy module
     fake_sympy = types.SimpleNamespace(latex=lambda value: str(value))
     monkeypatch.setitem(sys.modules, "sympy", fake_sympy)
-    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
-    assert _sage_worker._latex(2) == "2"
+    assert worker_replies.latex(2, pure_python=True) == "2"
 
     # Exercise Sage branch by mocking sage.all.latex
     fake_sage_all = types.SimpleNamespace(latex=lambda value: f"latex({value})")
     fake_sage = types.SimpleNamespace(all=fake_sage_all)
     monkeypatch.setitem(sys.modules, "sage", fake_sage)
     monkeypatch.setitem(sys.modules, "sage.all", fake_sage_all)
-    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", False)
-    assert _sage_worker._latex(3) == "latex(3)"
+    assert worker_replies.latex(3, pure_python=False) == "latex(3)"
 
 
 def test_build_namespace_without_preload(monkeypatch):
@@ -985,13 +983,15 @@ def test_main_returns_zero_on_exhausted_input(monkeypatch):
 
 def test_execute_with_want_latex(monkeypatch):
     """Test that want_latex=True produces a non-None latex field."""
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import _sage_worker, worker_replies
 
     monkeypatch.setattr(_sage_worker, "PURE_PYTHON", True)
     monkeypatch.setattr(_sage_worker, "_STARTUP_ERROR", None)
 
-    # Stub _latex to return a known value
-    monkeypatch.setattr(_sage_worker, "_latex", lambda result: f"\\mathrm{{{result}}}")
+    # Stub the LaTeX renderer to return a known value
+    monkeypatch.setattr(
+        worker_replies, "latex", lambda result, pure_python: f"\\mathrm{{{result}}}"
+    )
 
     ns: dict[str, object] = {"__builtins__": __builtins__}
     response = _sage_worker._execute("2 + 3", True, False, ns)
@@ -999,6 +999,35 @@ def test_execute_with_want_latex(monkeypatch):
     assert response["result_type"] == "expression"
     assert response["result"] == "5"
     assert response["latex"] == "\\mathrm{5}"
+
+
+@pytest.mark.parametrize("pure_python", [True, False])
+def test_execute_hands_the_worker_mode_to_the_reply_renderers(monkeypatch, pure_python):
+    """`format_result` and `latex` live in `worker_replies` and take the mode as
+    an argument, so the worker's own `PURE_PYTHON` -- the flag tests patch --
+    is what must reach them, read when the call runs."""
+    from sagemath_mcp import _sage_worker, worker_replies
+
+    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", pure_python)
+    monkeypatch.setattr(_sage_worker, "_STARTUP_ERROR", None)
+    # Sage's preparser is not what this pins, and the unit suite has no Sage.
+    monkeypatch.setattr(_sage_worker, "_preparse", lambda code: code)
+    seen: list[tuple[str, bool]] = []
+
+    def format_result(value, *, pure_python):
+        seen.append(("format", pure_python))
+        return repr(value)
+
+    def latex(value, *, pure_python):
+        seen.append(("latex", pure_python))
+        return "5"
+
+    monkeypatch.setattr(worker_replies, "format_result", format_result)
+    monkeypatch.setattr(worker_replies, "latex", latex)
+
+    response = _sage_worker._execute("2 + 3", True, False, {"__builtins__": __builtins__})
+    assert response["ok"] is True and response["result"] == "5"
+    assert seen == [("format", pure_python), ("latex", pure_python)]
 
 
 def test_execute_with_want_latex_false(monkeypatch):
@@ -1070,10 +1099,10 @@ def _events(sink: _Sink) -> list[dict]:
 
 def test_streaming_stdout_emits_one_event_per_completed_line() -> None:
     """The point of streaming: a line is emitted when it completes, not at the end."""
-    from sagemath_mcp._sage_worker import _StreamingStdout
+    from sagemath_mcp.worker_frames import StreamingStdout
 
     sink = _Sink()
-    buffer = _StreamingStdout("req-1", sink)
+    buffer = StreamingStdout("req-1", sink)
     buffer.write("first\nsecond\n")
 
     assert [e["text"] for e in _events(sink)] == ["first", "second"]
@@ -1084,10 +1113,10 @@ def test_streaming_stdout_emits_one_event_per_completed_line() -> None:
 
 
 def test_streaming_stdout_holds_a_partial_line_until_it_completes() -> None:
-    from sagemath_mcp._sage_worker import _StreamingStdout
+    from sagemath_mcp.worker_frames import StreamingStdout
 
     sink = _Sink()
-    buffer = _StreamingStdout("req-2", sink)
+    buffer = StreamingStdout("req-2", sink)
     buffer.write("half ")
     assert sink.lines == [], "a partial line was emitted before it ended"
     buffer.write("done\n")
@@ -1096,10 +1125,10 @@ def test_streaming_stdout_holds_a_partial_line_until_it_completes() -> None:
 
 def test_streaming_stdout_flush_emits_a_trailing_line_without_a_newline() -> None:
     """print(..., end='') would otherwise be lost entirely."""
-    from sagemath_mcp._sage_worker import _StreamingStdout
+    from sagemath_mcp.worker_frames import StreamingStdout
 
     sink = _Sink()
-    buffer = _StreamingStdout("req-3", sink)
+    buffer = StreamingStdout("req-3", sink)
     buffer.write("no newline here")
     buffer.flush()
     assert [e["text"] for e in _events(sink)] == ["no newline here"]
@@ -1396,7 +1425,7 @@ def test_an_injecting_call_hands_its_new_names_to_the_caller() -> None:
 
 
 def test_a_list_result_is_formatted_the_way_sage_prints_it(monkeypatch) -> None:
-    """`_format_result` reaches for Sage's own list formatter, and copes without it.
+    """`format_result` reaches for Sage's own list formatter, and copes without it.
 
     Both halves need a namespace the unit suite does not build: the formatter
     lives in `sage.repl.display.util`, and the branch is skipped entirely in
@@ -1408,9 +1437,10 @@ def test_a_list_result_is_formatted_the_way_sage_prints_it(monkeypatch) -> None:
     import sys
     import types
 
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import worker_replies
 
-    monkeypatch.setattr(_sage_worker, "PURE_PYTHON", False)
+    def format_result(value):
+        return worker_replies.format_result(value, pure_python=False)
 
     formatter = types.ModuleType("sage.repl.display.util")
     formatter.format_list = lambda value: "<tall>"
@@ -1424,21 +1454,21 @@ def test_a_list_result_is_formatted_the_way_sage_prints_it(monkeypatch) -> None:
 
     # Sage only lays a sequence out in columns when an element asks for it, so
     # ordinary values are untouched however multi-line they are...
-    assert _sage_worker._format_result([1, 2, 3]) == repr([1, 2, 3])
-    assert _sage_worker._format_result((1, 2)) == repr((1, 2))
-    assert _sage_worker._format_result([]) == "[]"
+    assert format_result([1, 2, 3]) == repr([1, 2, 3])
+    assert format_result((1, 2)) == repr((1, 2))
+    assert format_result([]) == "[]"
 
     # ...and one that asks goes through Sage's formatter.
-    assert _sage_worker._format_result([AsciiArt()]) == "<tall>"
-    assert _sage_worker._format_result((AsciiArt(), AsciiArt())) == "<tall>"
+    assert format_result([AsciiArt()]) == "<tall>"
+    assert format_result((AsciiArt(), AsciiArt())) == "<tall>"
 
     # A non-sequence never goes near it.
-    assert _sage_worker._format_result(42) == "42"
+    assert format_result(42) == "42"
 
     # And when the import fails, the value still comes back.
     broken = types.ModuleType("sage.repl.display.util")
     monkeypatch.setitem(sys.modules, "sage.repl.display.util", broken)
-    assert _sage_worker._format_result([AsciiArt()]).startswith("[<")
+    assert format_result([AsciiArt()]).startswith("[<")
 
 
 def test_tall_layout_is_declined_when_an_element_says_no() -> None:
@@ -1451,7 +1481,7 @@ def test_tall_layout_is_declined_when_an_element_says_no() -> None:
     so the branch where the first probe is falsy and the loop tries the second,
     then exhausts, went uncovered. That is the ordinary object: it answers no.
     """
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import worker_replies
 
     class Parent:
         def _repr_option(self, key):
@@ -1464,7 +1494,7 @@ def test_tall_layout_is_declined_when_an_element_says_no() -> None:
         def parent(self):
             return Parent()
 
-    assert _sage_worker._wants_tall_layout([Element(), Element()]) is False
+    assert worker_replies._wants_tall_layout([Element(), Element()]) is False
 
     # And it still says yes when an element opts in, so the no-path did not
     # break the yes-path.
@@ -1472,7 +1502,7 @@ def test_tall_layout_is_declined_when_an_element_says_no() -> None:
         def _repr_option(self, key):
             return key == "ascii_art"
 
-    assert _sage_worker._wants_tall_layout([Element(), AsciiArt()]) is True
+    assert worker_replies._wants_tall_layout([Element(), AsciiArt()]) is True
 
 
 def test_the_scrub_reaches_sage_all_where_sage_eval_resolves(monkeypatch) -> None:
@@ -2073,19 +2103,19 @@ def test_a_backslash_solve_gets_the_solve_right_hint(pure_python_worker):
 def test_sage_only_errors_are_hinted_by_message_text():
     """The rational-conversion and precision errors only arise in Sage; the
     table matches on text, so the pure-Python suite can still pin them."""
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import worker_replies
 
-    hint = _sage_worker._hint_for(TypeError("unable to convert '6.62607015e-34' to a rational"))
+    hint = worker_replies._hint_for(TypeError("unable to convert '6.62607015e-34' to a rational"))
     assert "RR('6.62607015e-34')" in hint
-    hint = _sage_worker._hint_for(
+    hint = worker_replies._hint_for(
         TypeError("cannot approximate to a precision of 70 bits, use at most 53 bits")
     )
     assert "N(exact_expression, digits=...)" in hint
-    hint = _sage_worker._hint_for(
+    hint = worker_replies._hint_for(
         TypeError("'sage.rings.real_mpfr.RealLiteral' object is not callable")
     )
-    assert hint == _sage_worker._NUMBER_CALLED_HINT
-    hint = _sage_worker._hint_for(TypeError(
+    assert hint == worker_replies._NUMBER_CALLED_HINT
+    hint = worker_replies._hint_for(TypeError(
         "unsupported format string passed to sage.symbolic.expression.Expression.__format__"
     ))
     assert "N(value, digits=...)" in hint
@@ -2093,32 +2123,32 @@ def test_sage_only_errors_are_hinted_by_message_text():
 
 
 def test_every_runtime_hint_row_is_reachable():
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import worker_replies
 
-    for exc_type, needle, hint in _sage_worker._RUNTIME_HINTS:
+    for exc_type, needle, hint in worker_replies._RUNTIME_HINTS:
         exc = {"AttributeError": AttributeError, "TypeError": TypeError,
                "SyntaxError": SyntaxError, "RuntimeError": RuntimeError,
                }[exc_type](f"prefix {needle} suffix")
-        resolved = _sage_worker._hint_for(exc)
+        resolved = worker_replies._hint_for(exc)
         expected = {
-            "NUMBER_CALLED": _sage_worker._NUMBER_CALLED_HINT,
+            "NUMBER_CALLED": worker_replies._NUMBER_CALLED_HINT,
             # A SyntaxError built from a message alone has no line to read.
-            "STRAY_BACKSLASH": _sage_worker._DOUBLE_ESCAPE_HINT,
+            "STRAY_BACKSLASH": worker_replies._DOUBLE_ESCAPE_HINT,
         }.get(hint, hint)
         assert resolved == expected
         # The same text under another exception type is not the same error.
-        assert _sage_worker._hint_for(ValueError(f"prefix {needle} suffix")) is None
+        assert worker_replies._hint_for(ValueError(f"prefix {needle} suffix")) is None
 
 
 def test_an_error_nobody_has_a_hint_for_is_reported_unchanged(pure_python_worker):
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import _sage_worker, worker_replies
 
     response = _sage_worker._execute("1/0", False, False, {})
     assert response["ok"] is False
     assert response["error"]["type"] == "ZeroDivisionError"
     assert response["error"]["message"] == "division by zero"
     assert "Hint" not in response["error"]["message"]
-    assert _sage_worker._hint_for(ValueError("something else")) is None
+    assert worker_replies._hint_for(ValueError("something else")) is None
 
 
 def test_star_export_screen_drops_only_the_names_the_review_listed(monkeypatch):
@@ -2388,9 +2418,9 @@ def test_a_frame_that_is_not_an_object_is_refused_not_fatal(line: str) -> None:
     caller -- it was one bug in that file away from a dead session with no
     diagnosis. Found by fuzzing the protocol (REVIEW_ACTIONS 91).
     """
-    from sagemath_mcp._sage_worker import _read_frame
+    from sagemath_mcp.worker_frames import read_frame
 
-    frame, error = _read_frame(line)
+    frame, error = read_frame(line)
     assert frame is None
     assert error is not None and error["ok"] is False
     assert error["error"]["type"] == "InvalidFrame"
@@ -2399,9 +2429,9 @@ def test_a_frame_that_is_not_an_object_is_refused_not_fatal(line: str) -> None:
 def test_an_execute_frame_without_code_is_refused_not_fatal() -> None:
     """The same crash by a different route: the loop indexed `message["code"]`
     directly, so a frame missing it raised KeyError out of the loop."""
-    from sagemath_mcp._sage_worker import _read_frame
+    from sagemath_mcp.worker_frames import read_frame
 
-    frame, error = _read_frame('{"type": "execute", "id": 7}')
+    frame, error = read_frame('{"type": "execute", "id": 7}')
     assert frame is None
     assert error is not None and error["error"]["type"] == "InvalidFrame"
     assert error["id"] == 7, "the refusal must be attributable to the request"
@@ -2412,17 +2442,17 @@ def test_a_blank_line_is_skipped(line: str) -> None:
     """Neither a frame nor an error: the loop reads on. A blank line answered
     with an error frame would desynchronise the parent's request/response
     pairing."""
-    from sagemath_mcp._sage_worker import _read_frame
+    from sagemath_mcp.worker_frames import read_frame
 
-    assert _read_frame(line) == (None, None)
+    assert read_frame(line) == (None, None)
 
 
 def test_a_well_formed_frame_still_passes() -> None:
     """The counter-property. A parser that refused everything would satisfy
     every test above."""
-    from sagemath_mcp._sage_worker import _read_frame
+    from sagemath_mcp.worker_frames import read_frame
 
-    frame, error = _read_frame('{"type": "execute", "code": "1+1", "id": 3}')
+    frame, error = read_frame('{"type": "execute", "code": "1+1", "id": 3}')
     assert error is None
     assert frame == {"type": "execute", "code": "1+1", "id": 3}
 
@@ -2593,10 +2623,10 @@ def test_a_symbol_named_after_itself_is_not_a_value_on_real_sage():
 
 
 def test_stdout_capture_has_an_encoded_budget(monkeypatch):
-    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp import worker_frames as worker
 
     monkeypatch.setattr(worker, "_MAX_CAPTURED_STDOUT_JSON_BYTES", 12)
-    buffer = worker._BoundedStdout()
+    buffer = worker.BoundedStdout()
     assert buffer.write("ab😀cd") == 5
     assert buffer.getvalue() == "ab" + worker._CAPTURE_TRUNCATION_MARKER
     assert buffer.write("xyz") == 3
@@ -2606,11 +2636,11 @@ def test_stdout_capture_has_an_encoded_budget(monkeypatch):
 
 
 def test_streamed_stdout_stays_within_the_encoded_budget(monkeypatch):
-    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp import worker_frames as worker
 
     monkeypatch.setattr(worker, "_MAX_CAPTURED_STDOUT_JSON_BYTES", 8)
     sink = _Sink()
-    buffer = worker._StreamingStdout("req", sink)
+    buffer = worker.StreamingStdout("req", sink)
     assert buffer.write("abc\ndefghijkl") == 13
     buffer.flush()
     assert [event["text"] for event in _events(sink)] == ["abc", "def"]
@@ -2618,21 +2648,40 @@ def test_streamed_stdout_stays_within_the_encoded_budget(monkeypatch):
 
 
 def test_discarded_stdout_is_not_buffered():
-    from sagemath_mcp._sage_worker import _DiscardStdout
+    from sagemath_mcp.worker_frames import DiscardStdout
 
-    buffer = _DiscardStdout()
+    buffer = DiscardStdout()
     assert buffer.write("x" * 10000) == 10000
     assert buffer.getvalue() == ""
     with pytest.raises(TypeError):
         buffer.write(None)
 
 
+def test_the_stdout_capture_is_the_workers_never_caller_codes():
+    """The capture classes live in `worker_frames`, bound where their module
+    says. Defined in the worker they were `__main__`'s when it runs -- the
+    module caller code's classes report too -- so the boundary's refusal
+    checks took them for caller code's. It now takes them for the worker's
+    whichever way it asks, and still lets nothing store on them."""
+    from sagemath_mcp import arguments, worker_frames
+
+    captures = (
+        worker_frames.BoundedStdout(),
+        worker_frames.DiscardStdout(),
+        worker_frames.StreamingStdout("req", _Sink()),
+    )
+    for capture in captures:
+        assert arguments.certainly_theirs(type(capture))
+        assert not arguments.caller_made(capture)
+        assert not arguments.made_here(capture)
+
+
 def test_streamed_stdout_limits_progress_events(monkeypatch):
-    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp import worker_frames as worker
 
     monkeypatch.setattr(worker, "_MAX_STDOUT_EVENTS", 2)
     sink = _Sink()
-    buffer = worker._StreamingStdout("req", sink)
+    buffer = worker.StreamingStdout("req", sink)
     buffer.write("a\nb\nc\nd\n")
     buffer.write("e\n")
     buffer.flush()
@@ -2641,17 +2690,17 @@ def test_streamed_stdout_limits_progress_events(monkeypatch):
 
 
 def test_worker_bounds_protocol_responses_without_losing_small_metadata(monkeypatch):
-    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp import worker_frames as worker
 
     monkeypatch.setattr(worker, "_MAX_RESPONSE_JSON_BYTES", 200)
     small = {"ok": True, "id": "req", "result": "2", "names": ["x"], "symbols": []}
-    assert json.loads(worker._encode_response(small)) == small
+    assert json.loads(worker.encode_response(small)) == small
     oversized = {**small, "result": "x" * 1000}
-    limited = json.loads(worker._encode_response(oversized))
+    limited = json.loads(worker.encode_response(oversized))
     assert limited["error"]["type"] == "OutputTooLarge"
     assert limited["names"] == ["x"] and limited["symbols"] == []
     oversized["names"] = ["x" * 1000]
-    assert "names" not in json.loads(worker._encode_response(oversized))
+    assert "names" not in json.loads(worker.encode_response(oversized))
 
 
 # --- item 112: the runtime boundary around interpreter objects -----------------

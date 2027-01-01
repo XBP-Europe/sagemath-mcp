@@ -7,6 +7,22 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] - 2027-01-01
+
+**Fewer wrong refusals, and a server that cleans up after itself.**
+`.sage()` on a computed value is no longer refused as the `sage` module, and
+32 Python `math` names Sage does not bind are no longer offered, so they are
+refused with their Sage spelling instead of failing after validation. Over
+SSE a client can no longer choose its own workspace (low). A call the client
+cancels keeps its session's variables, a worker's shutdown finishes when it
+is cut short, and fastmcp 4.2.12, now the minimum, runs the server's shutdown
+on SIGTERM wherever the server is not PID 1. Journals no longer outlive the
+server, which could never read them back. Minor, not patch: refusals and
+their messages change, and CONTRIBUTING bumps the minor version whenever a
+tool's output does. On SageMath 11.0 the corpus verdict fingerprint moves
+from 2c8722e7... to 96578a5a... (98.8904%); the tool inventory is as in
+0.18.0, and the generated code differs only in declaring `tau` as a symbol.
+
 ### Security
 
 - **Over SSE, a client no longer picks its own workspace.** Where the

@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 
 from .arguments import NAMESPACE_GUARDED
 from .policy import SECURITY_POLICY, SecurityPolicy
+from .refusals import false_friend
 
 
 def rewrite_permitted_imports(
@@ -38,7 +39,10 @@ def rewrite_permitted_imports(
        module is never touched, so what it is does not matter: the caller ends
        up with the object they could already read. An alias is checked against
        the name being *imported*, not the alias, so `from sage.all import os as
-       m` is still refused -- that was a real bypass.
+       m` is still refused -- that was a real bypass. Not when a name means
+       something else here (`refusals.false_friend`, item 137): the caller
+       asked for itertools' `product` and would get Sage's symbolic one, so
+       that import stays in place and is refused with what to write instead.
     2. `from sage.all import *`, which is what the namespace already is.
     3. A plain `import X` whose bound name is never read in this snippet.
 
@@ -109,7 +113,9 @@ def rewrite_permitted_imports(
 
         if isinstance(node, ast.ImportFrom):
             wanted = [alias.name for alias in node.names]
-            if all(name in offered for name in wanted):
+            if all(name in offered for name in wanted) and not any(
+                false_friend(node.module, name) for name in wanted
+            ):
                 # Bind the object the caller could already read. Only an alias
                 # needs a statement; without one the name is already correct.
                 return [

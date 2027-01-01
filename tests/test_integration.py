@@ -993,6 +993,92 @@ async def test_every_sage_spelling_hint_computes():
 
 @requires_sage
 @pytest.mark.asyncio
+async def test_every_false_friend_import_is_refused_and_its_spelling_computes():
+    """An import kept for refusal because its name means something else in
+    Sage (item 137) has to be one: the module's object is not the one the
+    namespace offers. The worker must refuse it with the entry's words, and
+    every spelling the entries recommend must compute -- the discipline
+    `test_every_sage_spelling_hint_computes` applies to its table."""
+    import builtins
+    import importlib
+
+    import sage.all
+
+    from sagemath_mcp.refusals import _FALSE_FRIEND_MODULES, _FALSE_FRIENDS
+
+    for module, name in _FALSE_FRIENDS:
+        theirs = getattr(importlib.import_module(module), name)
+        ours = getattr(sage.all, name, getattr(builtins, name, None))
+        assert ours is not None and theirs is not ours, (module, name)
+    for module in _FALSE_FRIEND_MODULES:
+        importlib.import_module(module)
+
+    session = SageSession(
+        "false-friends", SageSettings(force_python_worker=False, eval_timeout=120.0)
+    )
+
+    async def value(code: str) -> str:
+        result = await session.evaluate(code, want_latex=False, capture_stdout=False)
+        return (result.result or "").strip()
+
+    try:
+        refusals = [
+            (f"from {module} import {name}\n1", meaning)
+            for (module, name), meaning in _FALSE_FRIENDS.items()
+        ] + [
+            (f"from {module} import beta\n1", meaning)
+            for module, meaning in _FALSE_FRIEND_MODULES.items()
+        ]
+        for code, meaning in refusals:
+            with pytest.raises(SageEvaluationError) as excinfo:
+                await session.evaluate(code, want_latex=False, capture_stdout=False)
+            assert meaning in str(excinfo.value), code
+
+        # One computation per spelling the entries recommend.
+        pairs = "[(1, 3), (1, 4), (2, 3), (2, 4)]"
+        assert await value("list(cartesian_product([[1, 2], [3, 4]]))") == pairs
+        assert await value("A = [1, 2]; B = [3, 4]; [(a, b) for a in A for b in B]") == pairs
+        assert await value("a, b = 2, 3; a + b, add([a, b]), a * b, prod([a, b])") == (
+            "(5, 5, 6, 6)"
+        )
+        assert await value("7 % 3 + 5") == "6"
+        assert await value("log(8, 2)") == "3"
+        assert await value(
+            "set_random_seed(1); r = random(); set_random_seed(1); r == random()"
+        ) == "True"
+        assert await value("v = [3, 1, 1, 2, 2]; max(v, key=v.count)") == "1"
+        assert await value("std([1, 2, 3, 4], bias=True)") == "1/2*sqrt(5)"
+        assert await value("variance([1, 2, 3, 4], bias=True)") == "5/4"
+        assert await value("TimeSeries([1, 2, 2, 3]).histogram(3)[0]") == "[1, 2, 1]"
+        assert await value("len([random() for _ in range(3)])") == "3"
+        assert await value("set_random_seed(0); sorted({randint(1, 2) for _ in range(50)})") == (
+            "[1, 2]"
+        )
+        assert await value("v = [1, 4, 9, 16]; [b - a for a, b in zip(v, v[1:])]") == "[3, 5, 7]"
+        assert (await value("numerical_integral(lambda t: t**2, 0, 1)[0]")).startswith("0.3333333")
+        assert (await value(
+            "y = var('y'); RR(desolve_odeint(-y, [1], [0, 1], y)[-1][0])"
+        )).startswith("0.36787")
+        await value("T = RealDistribution('gaussian', 1)")
+        assert (await value("T.distribution_function(0)")).startswith("0.398942")
+        assert await value("T.cum_distribution_function(0)") == "0.5"
+        assert (await value("T.cum_distribution_function_inv(0.975)")).startswith("1.95996")
+        assert await value("T.get_random_element() in RR") == "True"
+        assert await value("diff(x**2, x).subs(x=3)") == "6"
+        assert await value("limit(sin(x)/x, x=0)") == "1"
+        assert await value("taylor(exp(x), x, 0, 3)") == "1/6*x^3 + 1/2*x^2 + x + 1"
+        assert await value("norm(vector([3, 4]))") == "5"
+        assert await value(
+            "M = matrix(QQ, [[2, 0], [0, 4]]); M.solve_right(vector(QQ, [2, 4]))"
+        ) == "(1, 1)"
+        assert await value("Permutations([1, 2, 3], 2).cardinality()") == "6"
+        assert await value("Combinations([1, 2, 3], 2).cardinality()") == "3"
+    finally:
+        await session.shutdown()
+
+
+@requires_sage
+@pytest.mark.asyncio
 async def test_runtime_hints_fire_on_real_sage():
     """The Sage-specific error texts the hints match must be what this
     Sage actually says, or the hints never fire."""

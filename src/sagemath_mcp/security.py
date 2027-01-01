@@ -14,6 +14,7 @@ from .imports import attribute_segments
 from .policy import SECURITY_POLICY, SecurityPolicy, SecurityViolation
 from .refusals import (
     LOST_VARIABLE_HINT,
+    false_friend,
     format_violation,
     import_alternative,
     native_equivalent,
@@ -436,17 +437,37 @@ def _refuse_import(node: ast.Import | ast.ImportFrom, ctx: _ValidationContext) -
             )
             # `from math import log10` is how Python spells what Sage spells
             # `log(x, 10)`: name that, as a bare `log10` is told (item 135).
+            source = node.module if isinstance(node, ast.ImportFrom) else None
+            imported = node.names if isinstance(node, ast.ImportFrom) else []
             spelled = [
                 f"'{alias.name}' as {spelling}"
-                for alias in (node.names if isinstance(node, ast.ImportFrom) else [])
+                for alias in imported
                 if (spelling := sage_spelling(alias.name))
             ]
+            spelled_text = f"SageMath spells {'; '.join(spelled)}. " if spelled else ""
+            # A name that means something else in Sage was kept for this
+            # refusal rather than dropped (item 137): say what it is here. Each
+            # answer once, as a sampling module gives one for all its names.
+            friends = list(dict.fromkeys(
+                meaning
+                for alias in imported
+                if (meaning := false_friend(source, alias.name))
+            ))
+            if friends:
+                _raise_violation(
+                    "Import statements are disabled for Sage executions. This one "
+                    "is refused, not dropped, because a name it imports means "
+                    f"something else in SageMath. {'; '.join(friends)}."
+                    + (f" {spelled_text.rstrip()}" if spelled else ""),
+                    code=code,
+                    policy=policy,
+                )
             _raise_violation(
                 "Import statements are disabled for Sage executions. "
                 + (f"Use {advice}. " if advice else
                    "SageMath is already loaded: use matrix, vector, RDF, srange, "
                    "numerical_integral, desolve_odeint and the rest directly. ")
-                + (f"SageMath spells {'; '.join(spelled)}. " if spelled else "")
+                + spelled_text
                 + "An import that would change nothing is dropped rather than "
                 "refused, so this one is asking for something the server does "
                 "not offer",

@@ -9377,3 +9377,90 @@ The integration suite ran in the SageMath 11.0 container.
 ### Status
 
 Fixed 2026-12-31, found by a code review of #421.
+
+## 137. An import of offered names bound SageMath's object where the module's meant something else — low — DONE
+
+### What was wrong
+
+`rewrite_permitted_imports` drops `from X import a, b` when every name is
+already offered, on the argument that nothing is imported, so nothing new
+becomes reachable. That argument holds. But the caller then gets SageMath's
+object under the name, and for some names SageMath's object is a different
+function. On SageMath 11.0, through a real worker:
+
+- `from itertools import product; list(product([1, 2], [3, 4]))` answered
+  `[3, 4, 3, 4]`. SageMath's `product` is the symbolic product.
+- `from operator import mod; mod(7, 3) + 5` answered 0, not 6: SageMath's
+  `mod` is a residue class in Z/3Z. The same for `numpy.mod` and
+  `gmpy2.mod`.
+- `from numpy import std; std([1, 2, 3, 4])` answered `sqrt(5/3)`, the
+  sample deviation. NumPy's default divides by n and gives 1.118.
+- `from random import seed; seed(1)` returned a generator state and seeded
+  nothing.
+- `from numpy.random import beta; beta(2, 3)` answered 1/12, the Beta
+  function, not a draw.
+- `statistics.mode` returned a list; `numpy.histogram` a plot.
+- Others failed with errors that point away from the import: `log2(8)` from
+  `math`, `numpy`, `gmpy2` or `mpmath` (SageMath's `log2` is the constant
+  log 2), `operator.add`/`mul`, `numpy.var`/`diff`/`random`,
+  `scipy.integrate`/`stats`, `mpmath.diff`/`limit`/`taylor`/`norm` and
+  `numpy.linalg.solve`.
+
+The advice for a refused `itertools` import named SageMath's `product` as
+the alternative, the same wrong function.
+
+Found 2027-01-01 by the refusal pass, in the import lines the corpus sweep
+excludes.
+
+### Why low
+
+Nothing became reachable: the caller got an object the namespace already
+offered. The cost was wrong answers, some of them silent, which is worse
+for a mathematics server than a refusal.
+
+### The fix
+
+- `refusals._FALSE_FRIENDS` lists 28 (module, name) pairs whose SageMath
+  object answers the module's usual call differently, each with what the
+  name is in SageMath and a spelling that works.
+  `refusals._FALSE_FRIEND_MODULES` covers every name from `numpy.random`
+  and `scipy.stats`, whose names are samplers and distributions there and
+  often special functions here.
+- The rewrite keeps such an import instead of dropping it. The validator
+  then refuses it, saying it is refused rather than dropped and why:
+  "SageMath's product is the symbolic product, not the Cartesian one: use
+  cartesian_product([A, B]) or [(a, b) for a in A for b in B]". Keeping an
+  import can only refuse more, so the rewrite's safety argument is
+  unchanged.
+- Names SageMath computes the same way, exactly where the module would
+  round, are still dropped by design: `math.sqrt`, `statistics.mean`,
+  `scipy.special.gamma`.
+- The `itertools` advice names `cartesian_product`, `Permutations` and
+  `Combinations`; `operator` gets advice of its own.
+
+### How to verify
+
+Written first, and failing against the code before the fix:
+
+- `tests/test_security_bypass.py::test_an_import_whose_name_means_something_else_in_sage_is_refused`
+  checks every entry, plain and aliased: the rewrite keeps the import and
+  the refusal carries the entry's words. Companion tests cover the two
+  sampling modules, a false friend beside a name with a spelling
+  (`from math import log2, log10`), and that every entry's name is offered
+  on both allowlists.
+- `test_an_import_that_changes_nothing_is_dropped` no longer lists
+  `from itertools import product` as a no-op.
+
+On real Sage, `test_every_false_friend_import_is_refused_and_its_spelling_computes`
+checks that each entry's module object is not the namespace's, that the
+worker refuses each import with the entry's words, and that every
+recommended spelling computes.
+
+### Corpus
+
+Unchanged: the sweep excludes every example holding an import, so no
+verdict or message it counts can move.
+
+### Status
+
+Fixed 2027-01-01.

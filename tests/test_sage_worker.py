@@ -657,12 +657,12 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
     import copy
     import functools
 
-    from sagemath_mcp import _sage_worker
+    from sagemath_mcp import _sage_worker, copies
 
     monkeypatch.setattr(copy, "_reconstruct", copy._reconstruct)
     monkeypatch.setattr(functools, "update_wrapper", functools.update_wrapper)
     _sage_worker._guard_attribute_copiers([])
-    assert copy._reconstruct is _sage_worker._guarded_reconstruct
+    assert copy._reconstruct is copies.guarded_reconstruct
 
     target = types.ModuleType("sage.coding.decoders_catalog")
 
@@ -903,7 +903,7 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
         def __reduce__(self):
             return (Described, (), {"v": 1})
 
-    assert _sage_worker._sets_state_itself(Described)
+    assert copies._sets_state_itself(Described)
 
     # nor an interface hook, which Sage asks for when it writes an object
     # into another interpreter (item 132)
@@ -914,10 +914,10 @@ def test_a_copy_applies_state_only_to_its_own_class(monkeypatch):
     class Static:  # a staticmethod hands back what it holds: copy finds it
         __setstate__ = staticmethod(lambda state: None)
 
-    assert _sage_worker._sets_state_itself(Static)
+    assert copies._sets_state_itself(Static)
     # a mutable class named as pybind11's method kind is caller code's, not C's
     posing_kind = type("instancemethod", (), {"__get__": lambda self, obj, kind=None: 1})
-    assert not _sage_worker._plain_method(posing_kind)
+    assert not copies._plain_method(posing_kind)
 
     class Inheriting:  # an inherited `__setstate__` may set each key as an attribute
         def __reduce__(self):
@@ -2676,6 +2676,52 @@ def test_the_stdout_capture_is_the_workers_never_caller_codes():
         assert not arguments.made_here(capture)
 
 
+def test_what_caller_code_can_hold_stays_in_the_workers_module():
+    """The worker runs as `-m`, so what it defines is `__main__`'s, and the
+    boundary's verdicts on what holds it are keyed on that: a `__main__`
+    class holding a function of the worker's is the worker's, not caller
+    code's (`arguments._from_the_worker`), and the `attrcall` class, defined
+    in a function, is never spared, so an expression holding one is looked
+    into. So what caller code can hold or reach -- the shims, `sage_wraps`
+    and its decorator, the guarded `update_wrapper`, the class `attrcall`
+    builds, the caller's `__build_class__`, its builtins and the templates'
+    `sage_eval` -- stays in the worker's own module. Moving one means
+    reviewing those checks first (REFACTOR_PLAN.md)."""
+    from sagemath_mcp import _sage_worker
+
+    held = [
+        *_sage_worker._CALLER_SHIMS.values(),
+        _sage_worker._bounded_attrcall_class,
+        _sage_worker._guarded_sage_wraps,
+        _sage_worker._guarded_update_wrapper,
+        _sage_worker._caller_build_class,
+        _sage_worker._restricted_builtins,
+        _sage_worker._guarded_sage_eval,
+    ]
+    for function in held:
+        assert function.__module__ == _sage_worker.__name__, function
+
+
+def test_what_the_worker_installs_from_its_modules_is_withheld_off_a_sage_module():
+    """The copy guard and the Sage hardening live in modules of their own, so
+    what they install -- `copy._reconstruct`, the read-only `sqlite3` Sage's
+    SQL layer holds -- comes from `sagemath_mcp`, not `__main__`. Read off one
+    of Sage's modules, either origin is withheld, as anything from outside
+    Sage but a vetted few is (item 119)."""
+    import sqlite3
+
+    from sagemath_mcp import boundary, copies, sage_hardening
+
+    workers: dict[str, Any] = {"__name__": "__main__"}
+    exec(compile("def f():\n    pass\nclass C:\n    pass", "/srv/_sage_worker.py", "exec"),
+         workers)
+    assert boundary._withheld_origin(workers["f"]) == "__main__"
+    assert boundary._withheld_origin(workers["C"]()) == "__main__"
+    assert boundary._withheld_origin(copies.guarded_reconstruct) == "sagemath_mcp.copies"
+    read_only = sage_hardening._ReadOnlySQLite(sqlite3)
+    assert boundary._withheld_origin(read_only) == "sagemath_mcp.sage_hardening"
+
+
 def test_streamed_stdout_limits_progress_events(monkeypatch):
     from sagemath_mcp import worker_frames as worker
 
@@ -2896,7 +2942,7 @@ def test_the_templates_sage_eval_is_guarded(monkeypatch) -> None:
 
 def test_the_worker_switches_pari_to_secure_mode(monkeypatch) -> None:
     """PARI's own `secure` default refuses system(), extern(), writes and install()."""
-    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp import sage_hardening
 
     class Pari:
         def __init__(self, secure):
@@ -2914,13 +2960,13 @@ def test_the_worker_switches_pari_to_secure_mode(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "sage.libs.pari", pari_module)
 
     pari_module.pari = Pari(0)
-    worker._secure_pari()
+    sage_hardening.secure_pari()
     assert pari_module.pari.secure == 1
 
     # Already secure: setting it again would ask PARI for a confirmation it
     # cannot get in library mode, so it is left alone.
     pari_module.pari = Pari(1)
-    worker._secure_pari()
+    sage_hardening.secure_pari()
     assert pari_module.pari.calls == [("secure", None)]
 
 
@@ -2929,7 +2975,7 @@ def test_the_worker_refuses_to_build_an_external_sat_solver(monkeypatch) -> None
     runs a command it is given. Sage's own `solve(algorithm='sat', solver=SAT,
     s_solver='kissat', s_command=...)` builds and calls one where no guard
     runs, so the constructor itself refuses, whoever calls it."""
-    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp import sage_hardening
     from sagemath_mcp.policy import SecurityViolation
 
     class DIMACS:
@@ -2943,7 +2989,7 @@ def test_the_worker_refuses_to_build_an_external_sat_solver(monkeypatch) -> None
     dimacs.DIMACS = DIMACS
     monkeypatch.setitem(sys.modules, "sage.sat.solvers.dimacs", dimacs)
     monkeypatch.setattr(DIMACS, "__init__", DIMACS.__init__)  # restored afterwards
-    worker._refuse_external_sat_solvers()
+    sage_hardening.refuse_external_sat_solvers()
     for cls in (DIMACS, Kissat):
         with pytest.raises(SecurityViolation, match=r"SAT\(\)"):
             cls(command="prog {input}", filename="out.cnf")
@@ -2957,7 +3003,7 @@ def test_the_worker_opens_sages_sql_databases_read_only(monkeypatch, tmp_path) -
     Sage's own database classes may open one."""
     import sqlite3
 
-    from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp import sage_hardening
     from sagemath_mcp.policy import SecurityViolation
 
     shipped = tmp_path / "graphs.db"
@@ -2994,12 +3040,12 @@ def test_the_worker_opens_sages_sql_databases_read_only(monkeypatch, tmp_path) -
     Forged = type(
         "GraphDatabase", (SQLDatabase,), {"__module__": "sage.graphs.graph_database"}
     )
-    worker._secure_sql_databases()
+    sage_hardening.secure_sql_databases()
     guard = SQLDatabase.__init__
     # A reset rebuilds the namespace in the same worker and runs this again; a
     # second wrapper per reset would stack until GraphQuery hit the recursion
     # limit (review of #363).
-    worker._secure_sql_databases()
+    sage_hardening.secure_sql_databases()
     assert SQLDatabase.__init__ is guard
 
     for build in (
@@ -3046,16 +3092,17 @@ def test_the_worker_starts_on_a_python_without_sqlite() -> None:
 
 def test_a_runtime_without_pari_or_sage_all_skips_those_steps(monkeypatch) -> None:
     from sagemath_mcp import _sage_worker as worker
+    from sagemath_mcp import sage_hardening
 
     monkeypatch.setitem(sys.modules, "sage", None)
     monkeypatch.setitem(sys.modules, "sage.libs.pari", None)
     monkeypatch.setitem(sys.modules, "sage.all", None)
     monkeypatch.setitem(sys.modules, "sage.sat.solvers.dimacs", None)
     monkeypatch.setitem(sys.modules, "sage.databases.sql_db", None)
-    worker._secure_pari()
+    sage_hardening.secure_pari()
     worker._install_guarded_sage_eval()
-    worker._refuse_external_sat_solvers()
-    worker._secure_sql_databases()
+    sage_hardening.refuse_external_sat_solvers()
+    sage_hardening.secure_sql_databases()
 
 
 def test_a_worker_without_landlock_says_so_and_can_be_made_to_refuse(monkeypatch, capsys):

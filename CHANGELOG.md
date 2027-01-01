@@ -21,6 +21,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   boundary no longer takes them for caller code's. Every unit and integration
   test keeps its outcome, and the tool inventory, the generated-code snapshot
   and the corpus fingerprint are unchanged.
+- **The copy guard and Sage's hardening are modules of their own too;
+  nothing a client sees changed.** `copies.py` holds what `copy` may apply as
+  an object's state; `sage_hardening.py` PARI's `secure` mode, the refused
+  DIMACS solver and Sage's read-only SQL databases. What caller code can hold
+  stays in the worker, where a test keeps it: the boundary's verdicts on the
+  worker's own functions and classes are keyed on its module being
+  `__main__`. Every unit and integration test keeps its outcome and the corpus
+  fingerprint is unchanged.
 
 ## [0.19.0] - 2027-01-01
 

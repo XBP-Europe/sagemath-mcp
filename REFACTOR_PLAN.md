@@ -230,11 +230,18 @@ the SageMath 10.9 container.
   Revisited after 0.19.0: the replies and the protocol framing moved to
   `worker_replies.py` and `worker_frames.py` once the worker passed them its
   mode and protocol stream and read every name through the module, so a patch
-  left on `_sage_worker` fails instead of landing where nothing reads it. The
-  guards and the namespace construction stay for now: the boundary tells the
-  worker's own functions and classes from caller code's partly by their
-  module being `__main__`, so each of those checks needs review before they
-  move.
+  left on `_sage_worker` fails instead of landing where nothing reads it.
+  Then the copy guard and Sage's hardening moved to `copies.py` and
+  `sage_hardening.py`, after a review of every check keyed on `__main__`:
+  nothing they define reaches caller code (what they install goes onto
+  `copy` and onto Sage classes bound where they say, and the one class,
+  `_ReadOnlySQLite`, is reachable only as a Sage module's attribute, which is
+  withheld from either module). What caller code can hold stays, and a test
+  keeps it there: a `__main__` class holding one of the worker's functions is
+  the worker's (`arguments._from_the_worker`), and the `attrcall` class,
+  never spared in `__main__`, would be spared elsewhere, so an expression
+  holding one would no longer be looked into. The namespace construction
+  stays for the module state of step 6.
 - **`star_export_screen`, `dangerous_sage_names`, `rewrite_permitted_imports`
   and `_execute`** are the largest functions now (114-146 lines). None is a
   loop of independent rules the way `validate_module` was, so no mechanical
